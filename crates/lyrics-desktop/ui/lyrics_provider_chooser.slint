@@ -1,0 +1,1297 @@
+import { Theme } from "theme.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
+import { IconButton, TextField, CoverTile } from "components.slint";
+import { LyricLine } from "side_lyrics_panel.slint";
+
+/// One provider's offered lyrics for the selected track.
+export struct ProviderCandidate {
+    provider: string,
+    /// "synced" | "plain"
+    kind: string,
+    /// Confidence of this candidate against the track metadata, 0-100.
+    score: int,
+    /// Why the engine ranked it that way, in one sentence.
+    reason: string,
+    title: string,
+    artist: string,
+    /// Provider-reported duration, e.g. "3:42" (empty when unknown).
+    duration: string,
+    /// The lyric body that would be written to disk (synced when available).
+    body: string,
+    /// The timestamped body (empty when the provider returned plain lyrics).
+    synced-body: string,
+    /// The same lyrics without timestamps, for the plain preview.
+    plain-body: string,
+    /// True when the candidate's artist does not match the track.
+    artist-mismatch: bool,
+    /// True when the provider returned time-synced (LRC) lyrics.
+    has-timestamps: bool,
+}
+
+/// Live state for one enabled provider while a comparison search runs.
+export struct ProviderSearchState {
+    provider: string,
+    /// "queued" | "searching" | "retrying" | "found" | "empty" | "error"
+    state: string,
+    detail: string,
+}
+
+/// Browse every provider's answer for one track, audition each against the
+/// actual audio, and choose which one to write. Nothing is saved until the user
+/// presses "Use These Lyrics".
+export component LyricsProviderChooser inherits Rectangle {
+    background: Theme.scrim-dialog;
+
+    in-out property <string> track-title: "";
+    in-out property <string> track-artist: "";
+    in-out property <string> track-album: "";
+    in-out property <image> track-cover;
+    in-out property <bool> has-cover: false;
+    in-out property <string> search-title: "";
+    in-out property <string> search-artist: "";
+    in-out property <string> search-album: "";
+    in-out property <string> selected-platform: "all";
+    in-out property <bool> is-searching: false;
+    in-out property <bool> is-applying: false;
+    in-out property <string> search-status: "";
+    in-out property <[ProviderCandidate]> candidates: [];
+    in-out property <[ProviderSearchState]> provider-states: [];
+    in-out property <int> selected-index: 0;
+    /// The lyrics currently on disk, so the user can compare against them.
+    in-out property <string> current-lyrics: "";
+
+    // ---- Preview player -------------------------------------------------
+    /// 0 = synced preview, 1 = plain preview. Driven by the segmented control.
+    in-out property <int> body-mode: 0;
+    in-out property <[LyricLine]> preview-lines: [];
+    in-out property <float> preview-position: 0.0;
+    in-out property <float> preview-duration: 0.0;
+    in-out property <bool> preview-playing: false;
+    in-out property <int> preview-active-line: -1;
+
+    callback close();
+    callback select-candidate(int);
+    callback apply-selected();
+    callback re-search();
+    callback custom-search(string, string, string, string);
+    callback identify-track();
+    callback toggle-preview();
+    callback seek-preview(float);
+
+    private property <bool> has-selection:
+        root.selected-index >= 0 && root.selected-index < root.candidates.length;
+    private property <bool> selection-has-timestamps:
+        root.has-selection ? root.candidates[root.selected-index].has-timestamps : false;
+    private property <bool> synced-view: root.selection-has-timestamps && root.body-mode == 0;
+    private property <float> preview-progress:
+        root.preview-duration > 0
+            ? min(1.0, max(0.0, root.preview-position / root.preview-duration))
+            : 0.0;
+
+    function format-time(sec: float) -> string {
+        let total = Math.floor(Math.max(0.0, sec));
+        let mins = Math.floor(total / 60);
+        let secs = total - mins * 60;
+        return (mins < 10 ? "0" + mins : mins) + ":" + (secs < 10 ? "0" + secs : secs);
+    }
+
+    function run-search() {
+        root.custom-search(root.search-title, root.search-artist, root.search-album, root.selected-platform);
+    }
+
+    function platform-id(name: string) -> string {
+        return name == "LRCLib" ? "lrclib"
+            : name == "NetEase" ? "netease"
+            : name == "Megalobiz" ? "megalobiz"
+            : name == "Genius" ? "genius"
+            : name == "Musixmatch" ? "musixmatch"
+            : "all";
+    }
+
+    // Blank the backdrop; the card below carries all content.
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.close(); }
+    }
+
+    card := Rectangle {
+        width: min(1120px, parent.width - 48px);
+        height: min(800px, parent.height - 48px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Theme.bg-dialog;
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.stroke-strong;
+        drop-shadow-blur: 48px;
+        drop-shadow-color: Theme.shadow-strong;
+        clip: true;
+
+        // Swallow clicks so the backdrop handler does not fire.
+        TouchArea { width: 100%; height: 100%; }
+
+        VerticalLayout {
+            padding: 0;
+            spacing: 0;
+
+            // ---- Header -------------------------------------------------
+            Rectangle {
+                height: 70px;
+                z: 10;
+                background: Theme.bg-elevated;
+
+                HorizontalLayout {
+                    padding-left: 20px;
+                    padding-right: 16px;
+                    spacing: 12px;
+                    cross-axis-alignment: center;
+
+                    CoverTile {
+                        cover: root.track-cover;
+                        has-cover: root.has-cover;
+                        tile-size: 40px;
+                        icon-size: 18px;
+                        tile-radius: 10px;
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 3px;
+                        Text {
+                            text: "Compare Lyrics Across Providers";
+                            color: Theme.text-primary;
+                            font-size: 16px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: root.track-title != ""
+                                ? root.track-title
+                                    + (root.track-artist != "" ? "  ·  " + root.track-artist : "")
+                                    + (root.track-album != "" ? "  ·  " + root.track-album : "")
+                                : "No track selected";
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            overflow: elide;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: end;
+
+                        if !root.is-searching && !root.is-applying: Rectangle {
+                            height: 32px;
+                            border-radius: 16px;
+                            background: research_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                            border-width: 1px;
+                            border-color: research_ta.has-hover ? Theme.stroke-strong : Theme.stroke-soft;
+                            animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+                            HorizontalLayout {
+                                padding-left: 13px;
+                                padding-right: 13px;
+                                spacing: 7px;
+                                alignment: center;
+                                cross-axis-alignment: center;
+                                Image {
+                                    source: @image-url("../assets/refresh.svg");
+                                    width: 12px;
+                                    height: 12px;
+                                    vertical-alignment: center;
+                                    colorize: Theme.text-muted;
+                                }
+                                Text {
+                                    text: "Search Again";
+                                    color: Theme.text-primary;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            research_ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.re-search(); }
+                            }
+                        }
+
+                        IconButton {
+                            icon: @image-url("../assets/close.svg");
+                            icon-size: 14px;
+                            icon-color: Theme.text-muted;
+                            icon-hover-color: Theme.accent-red;
+                            clicked => { root.close(); }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.divider; }
+
+            VerticalLayout {
+                padding: 16px;
+                spacing: 12px;
+                vertical-stretch: 1;
+
+                // ---- Search bar -----------------------------------------
+                Rectangle {
+                    height: 108px;
+                    background: Theme.bg-surface;
+                    border-radius: Theme.radius-md;
+                    border-width: 1px;
+                    border-color: Theme.stroke-soft;
+
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+
+                        HorizontalLayout {
+                            height: 50px;
+                            spacing: 10px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 3px;
+                                Text { text: "TITLE"; color: Theme.text-dim; font-size: 9px; font-weight: 700; letter-spacing: 0.5px; }
+                                TextField {
+                                    placeholder: "Track title";
+                                    text <=> root.search-title;
+                                    accepted => { root.run-search(); }
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 3px;
+                                Text { text: "ARTIST"; color: Theme.text-dim; font-size: 9px; font-weight: 700; letter-spacing: 0.5px; }
+                                TextField {
+                                    placeholder: "Artist";
+                                    text <=> root.search-artist;
+                                    accepted => { root.run-search(); }
+                                }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 3px;
+                                Text { text: "ALBUM"; color: Theme.text-dim; font-size: 9px; font-weight: 700; letter-spacing: 0.5px; }
+                                TextField {
+                                    placeholder: "Album (optional)";
+                                    text <=> root.search-album;
+                                    accepted => { root.run-search(); }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            height: 28px;
+                            spacing: 8px;
+                            alignment: center;
+
+                            Text {
+                                text: "Searches every enabled provider · click a provider result below to retry just that one";
+                                color: Theme.text-dim;
+                                font-size: 10px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                            }
+
+                            Rectangle {
+                                height: 28px;
+                                border-radius: 14px;
+                                background: !root.is-searching
+                                    ? (search_btn_ta.pressed ? Theme.accent-violet-active
+                                        : (search_btn_ta.has-hover ? Theme.accent-violet-hover : Theme.accent-violet))
+                                    : Theme.bg-active;
+                                animate background { duration: Theme.motion-fast; easing: ease-out; }
+                                drop-shadow-blur: search_btn_ta.has-hover ? 12px : 0px;
+                                drop-shadow-color: Theme.accent-violet-soft;
+
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 16px;
+                                    alignment: center;
+                                    cross-axis-alignment: center;
+                                    spacing: 7px;
+                                    Image {
+                                        source: @image-url("../assets/search.svg");
+                                        width: 12px;
+                                        height: 12px;
+                                        vertical-alignment: center;
+                                        colorize: Theme.text-on-accent;
+                                    }
+                                    Text {
+                                        text: "SEARCH";
+                                        color: Theme.text-on-accent;
+                                        font-size: 10px;
+                                        font-weight: 800;
+                                        letter-spacing: 0.6px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                search_btn_ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    enabled: !root.is-searching;
+                                    clicked => {
+                                        root.selected-platform = "all";
+                                        root.run-search();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ---- Live provider states ------------------------------
+                // Status only: once answers exist the list below is the single
+                // place an answer is chosen, so this strip never competes with
+                // it or looks like a second set of provider options.
+                if root.provider-states.length > 0 && (root.is-searching || root.candidates.length == 0): VerticalLayout {
+                    spacing: 4px;
+
+                    Text {
+                        text: "PROVIDER STATUS";
+                        color: Theme.text-dim;
+                        font-size: 9px;
+                        font-weight: 700;
+                        letter-spacing: 0.5px;
+                    }
+
+                    HorizontalLayout {
+                        height: 30px;
+                        spacing: 6px;
+
+                        for provider in root.provider-states: Rectangle {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            height: 30px;
+                            border-radius: Theme.radius-sm;
+                            background: provider.state == "searching" || provider.state == "retrying"
+                                ? Theme.accent-violet-soft
+                                : Theme.bg-surface;
+                            border-width: 1px;
+                            border-color: provider.state == "searching" || provider.state == "retrying"
+                                ? Theme.row-editing-border
+                                : Theme.stroke-soft;
+
+                            HorizontalLayout {
+                                padding-left: 9px;
+                                padding-right: 9px;
+                                spacing: 6px;
+                                alignment: start;
+
+                                Rectangle {
+                                    width: 6px;
+                                    height: 6px;
+                                    border-radius: 3px;
+                                    y: (parent.height - self.height) / 2;
+                                    background: provider.state == "found" ? Theme.status-synced
+                                        : (provider.state == "error" ? Theme.status-missing
+                                        : (provider.state == "empty" ? Theme.text-dim
+                                        : Theme.accent-violet));
+                                }
+                                Text {
+                                    text: provider.provider;
+                                    color: Theme.text-primary;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    text: provider.detail;
+                                    color: provider.state == "found" ? Theme.status-synced
+                                        : (provider.state == "error" ? Theme.status-missing : Theme.text-dim);
+                                    font-size: 10px;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ---- Searching / empty --------------------------------
+                if root.is-searching: Rectangle {
+                    vertical-stretch: 1;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 12px;
+
+                        HorizontalLayout {
+                            width: 100%;
+                            alignment: center;
+                            Rectangle {
+                                width: 52px;
+                                height: 52px;
+                                border-radius: 26px;
+                                background: Theme.accent-violet-soft;
+                                border-width: 1px;
+                                border-color: Theme.row-editing-border;
+                                Image {
+                                    source: @image-url("../assets/search.svg");
+                                    width: 20px;
+                                    height: 20px;
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    colorize: Theme.accent-violet;
+                                }
+                            }
+                        }
+                        Text {
+                            text: "Searching every enabled provider";
+                            color: Theme.text-primary;
+                            font-size: 15px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: "LRCLib, NetEase, Megalobiz and Genius are being asked in parallel.";
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                        }
+                    }
+                }
+
+                if !root.is-searching && root.candidates.length == 0: Rectangle {
+                    vertical-stretch: 1;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 10px;
+
+                        HorizontalLayout {
+                            width: 100%;
+                            alignment: center;
+                            Rectangle {
+                                width: 52px;
+                                height: 52px;
+                                border-radius: 26px;
+                                background: Theme.bg-surface;
+                                border-width: 1px;
+                                border-color: Theme.stroke-soft;
+                                Image {
+                                    source: @image-url("../assets/music_note.svg");
+                                    width: 20px;
+                                    height: 20px;
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    colorize: Theme.text-dim;
+                                }
+                            }
+                        }
+                        Text {
+                            text: "No provider had lyrics for this track";
+                            color: Theme.text-primary;
+                            font-size: 15px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                        }
+                        Text {
+                            text: root.search-status != ""
+                                ? root.search-status
+                                : "Every enabled provider came back empty. Check the track tags, or try again later.";
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            width: 100%;
+                            alignment: center;
+                            Rectangle {
+                                height: 34px;
+                                border-radius: 17px;
+                                background: identify_ta.has-hover ? Theme.accent-violet-hover : Theme.accent-violet;
+                                border-width: 1px;
+                                border-color: Theme.accent-violet-strong;
+                                HorizontalLayout {
+                                    padding-left: 18px;
+                                    padding-right: 18px;
+                                    alignment: center;
+                                    Text {
+                                        text: "Identify Track";
+                                        color: Theme.text-on-accent;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                identify_ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.identify-track(); }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ---- Candidate list + audition -------------------------
+                if !root.is-searching && root.candidates.length > 0: HorizontalLayout {
+                    vertical-stretch: 1;
+                    spacing: 12px;
+
+                    // Left: one card per provider answer.
+                    left_panel := Rectangle {
+                        width: 348px;
+                        background: Theme.bg-surface;
+                        border-radius: Theme.radius-md;
+                        border-width: 1px;
+                        border-color: Theme.stroke-soft;
+                        clip: true;
+
+                        private property <length> candidate-row-height: 88px;
+                        private property <int> watched-selection: root.selected-index;
+                        private property <int> watched-count: root.candidates.length;
+
+                        // Keyboard selection must not leave the highlighted answer
+                        // off-screen.
+                        function ensure-candidate-visible() {
+                            if root.candidates.length > 0 && candidate_list.height > 0px {
+                                let row-top = root.selected-index * left_panel.candidate-row-height;
+                                let row-height = left_panel.candidate-row-height;
+                                let view-top = -candidate_list.content-y;
+                                let view-height = candidate_list.height;
+                                let content-height = root.candidates.length * row-height;
+                                let max-scroll = max(0px, content-height - view-height);
+                                let target = row-top < view-top
+                                    ? row-top
+                                    : (row-top + row-height > view-top + view-height
+                                        ? row-top + row-height - view-height
+                                        : view-top);
+                                candidate_list.content-y = -max(0px, min(max-scroll, target));
+                            }
+                        }
+
+                        changed watched-selection => {
+                            left_panel.ensure-candidate-visible();
+                        }
+
+                        changed watched-count => {
+                            left_panel.ensure-candidate-visible();
+                        }
+
+                        VerticalLayout {
+                            padding: 0;
+                            spacing: 0;
+
+                            Rectangle {
+                                height: 34px;
+                                background: Theme.bg-card;
+                                HorizontalLayout {
+                                    padding-left: 14px;
+                                    padding-right: 14px;
+                                    alignment: space-between;
+                                    Text {
+                                        text: "ANSWERS";
+                                        color: Theme.text-dim;
+                                        font-size: 9px;
+                                        font-weight: 800;
+                                        letter-spacing: 0.8px;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: root.candidates.length + (root.candidates.length == 1 ? " result" : " results");
+                                        color: Theme.text-dim;
+                                        font-size: 10px;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                            Rectangle { height: 1px; background: Theme.divider; }
+
+                            candidate_list := ListView {
+                                vertical-stretch: 1;
+
+                                for candidate[i] in root.candidates: Rectangle {
+                                    height: 88px;
+
+                                    cand_ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.select-candidate(i); }
+                                    }
+
+                                    Rectangle {
+                                        x: 8px;
+                                        y: 3px;
+                                        width: parent.width - 16px;
+                                        height: 82px;
+                                        border-radius: 8px;
+                                        background: root.selected-index == i
+                                            ? Theme.accent-violet-soft
+                                            : (cand_ta.has-hover ? Theme.bg-hover : transparent);
+                                        border-width: 1px;
+                                        border-color: root.selected-index == i ? Theme.accent-violet : transparent;
+                                        animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+                                        Rectangle {
+                                            x: 0;
+                                            y: 18px;
+                                            width: 3px;
+                                            height: 46px;
+                                            border-radius: 1.5px;
+                                            background: Theme.accent-violet;
+                                            opacity: root.selected-index == i ? 1.0 : 0.0;
+                                            animate opacity { duration: Theme.motion-fast; easing: ease-out; }
+                                        }
+
+                                        VerticalLayout {
+                                            padding-left: 12px;
+                                            padding-right: 10px;
+                                            padding-top: 8px;
+                                            padding-bottom: 6px;
+                                            spacing: 3px;
+
+                                            HorizontalLayout {
+                                                height: 18px;
+                                                spacing: 6px;
+                                                cross-axis-alignment: center;
+
+                                                Text {
+                                                    text: candidate.provider;
+                                                    color: Theme.text-primary;
+                                                    font-size: 12px;
+                                                    font-weight: 700;
+                                                    vertical-alignment: center;
+                                                }
+
+                                                Rectangle {
+                                                    height: 15px;
+                                                    border-radius: 7.5px;
+                                                    background: candidate.has-timestamps ? Theme.status-synced-bg : Theme.status-plain-bg;
+                                                    border-width: 1px;
+                                                    border-color: candidate.has-timestamps ? Theme.badge-green-border : Theme.badge-blue-border;
+                                                    HorizontalLayout {
+                                                        height: 100%;
+                                                        padding-left: 6px;
+                                                        padding-right: 6px;
+                                                        alignment: center;
+                                                        cross-axis-alignment: center;
+                                                        Text {
+                                                            text: candidate.has-timestamps ? "SYNCED" : "PLAIN";
+                                                            color: candidate.has-timestamps ? Theme.status-synced : Theme.status-plain;
+                                                            font-size: 8px;
+                                                            font-weight: 800;
+                                                            letter-spacing: 0.4px;
+                                                            vertical-alignment: center;
+                                                        }
+                                                    }
+                                                }
+
+                                                Rectangle { horizontal-stretch: 1; }
+
+                                                Text {
+                                                    text: candidate.score + "%";
+                                                    color: candidate.score >= 75 ? Theme.status-synced
+                                                        : (candidate.score >= 55 ? Theme.status-suspicious : Theme.status-missing);
+                                                    font-size: 11px;
+                                                    font-weight: 800;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+
+                                            HorizontalLayout {
+                                                height: 15px;
+                                                spacing: 8px;
+                                                cross-axis-alignment: center;
+
+                                                Text {
+                                                    horizontal-stretch: 1;
+                                                    min-width: 0px;
+                                                    text: candidate.title + (candidate.artist != "" ? "  ·  " + candidate.artist : "");
+                                                    color: Theme.text-muted;
+                                                    font-size: 10px;
+                                                    overflow: elide;
+                                                    vertical-alignment: center;
+                                                }
+
+                                                if candidate.duration != "": Text {
+                                                    text: candidate.duration;
+                                                    color: Theme.text-dim;
+                                                    font-size: 9px;
+                                                    font-family: Theme.font-mono;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+
+                                            Text {
+                                                text: candidate.artist-mismatch
+                                                    ? "Different artist — verify before using"
+                                                    : candidate.reason;
+                                                color: candidate.artist-mismatch ? Theme.status-suspicious : Theme.text-dim;
+                                                font-size: 9px;
+                                                overflow: elide;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Right: audition the selected answer against the audio.
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        background: Theme.bg-canvas;
+                        border-radius: Theme.radius-md;
+                        border-width: 1px;
+                        border-color: Theme.stroke-soft;
+                        clip: true;
+
+                        if root.has-selection: VerticalLayout {
+                            padding: 0;
+                            spacing: 0;
+
+                            // Detail header
+                            Rectangle {
+                                height: 62px;
+
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 12px;
+                                    spacing: 10px;
+                                    cross-axis-alignment: center;
+
+                                    VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        alignment: center;
+                                        spacing: 2px;
+
+                                        HorizontalLayout {
+                                            spacing: 7px;
+                                            Text {
+                                                text: root.candidates[root.selected-index].provider;
+                                                color: Theme.text-primary;
+                                                font-size: 13px;
+                                                font-weight: 700;
+                                                vertical-alignment: center;
+                                            }
+                                            Text {
+                                                text: "·  " + root.candidates[root.selected-index].score + "% match";
+                                                color: root.candidates[root.selected-index].score >= 75 ? Theme.status-synced
+                                                    : (root.candidates[root.selected-index].score >= 55 ? Theme.status-suspicious : Theme.status-missing);
+                                                font-size: 10px;
+                                                font-weight: 700;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        Text {
+                                            text: root.candidates[root.selected-index].reason;
+                                            color: Theme.text-muted;
+                                            font-size: 10px;
+                                            overflow: elide;
+                                        }
+                                    }
+
+                                    // Synced / plain segmented control
+                                    Rectangle {
+                                        height: 26px;
+                                        border-radius: 13px;
+                                        background: Theme.bg-surface;
+                                        border-width: 1px;
+                                        border-color: Theme.stroke-soft;
+
+                                        HorizontalLayout {
+                                            padding: 3px;
+                                            spacing: 2px;
+                                            cross-axis-alignment: center;
+
+                                            if root.candidates[root.selected-index].has-timestamps: Rectangle {
+                                                height: 20px;
+                                                border-radius: 10px;
+                                                background: root.synced-view ? Theme.accent-violet : transparent;
+                                                HorizontalLayout {
+                                                    height: 100%;
+                                                    padding-left: 10px;
+                                                    padding-right: 10px;
+                                                    alignment: center;
+                                                    cross-axis-alignment: center;
+                                                    Text {
+                                                        text: "Synced";
+                                                        color: root.synced-view ? Theme.text-emphasis : Theme.text-dim;
+                                                        font-size: 10px;
+                                                        font-weight: 700;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                                synced_ta := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => { root.body-mode = 0; }
+                                                }
+                                            }
+
+                                            Rectangle {
+                                                height: 20px;
+                                                border-radius: 10px;
+                                                background: !root.synced-view ? Theme.accent-violet : transparent;
+                                                HorizontalLayout {
+                                                    height: 100%;
+                                                    padding-left: 10px;
+                                                    padding-right: 10px;
+                                                    alignment: center;
+                                                    cross-axis-alignment: center;
+                                                    Text {
+                                                        text: "Plain";
+                                                        color: !root.synced-view ? Theme.text-emphasis : Theme.text-dim;
+                                                        font-size: 10px;
+                                                        font-weight: 700;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                                plain_ta := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => { root.body-mode = 1; }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Rectangle { height: 1px; background: Theme.divider; }
+
+                            // Transport: audition the provider's timing against
+                            // the real audio instead of trusting a percentage.
+                            Rectangle {
+                                height: 60px;
+                                background: Theme.bg-surface;
+
+                                HorizontalLayout {
+                                    padding-left: 16px;
+                                    padding-right: 16px;
+                                    spacing: 10px;
+                                    cross-axis-alignment: center;
+
+                                    Rectangle {
+                                        width: 34px;
+                                        height: 34px;
+                                        border-radius: 17px;
+                                        background: preview_play_ta.pressed
+                                            ? Theme.accent-violet-active
+                                            : (preview_play_ta.has-hover ? Theme.accent-violet-hover : Theme.accent-violet);
+                                        drop-shadow-blur: preview_play_ta.has-hover ? 10px : 0px;
+                                        drop-shadow-color: Theme.accent-violet-soft;
+                                        animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                                        Image {
+                                            source: root.preview-playing
+                                                ? @image-url("../assets/pause.svg")
+                                                : @image-url("../assets/play.svg");
+                                            width: 13px;
+                                            height: 13px;
+                                            x: (parent.width - self.width) / 2;
+                                            y: (parent.height - self.height) / 2;
+                                            colorize: Theme.text-on-accent;
+                                        }
+
+                                        preview_play_ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.toggle-preview(); }
+                                        }
+                                    }
+
+                                    Text {
+                                        width: 40px;
+                                        text: root.format-time(root.preview-position);
+                                        color: Theme.text-primary;
+                                        font-size: 11px;
+                                        font-weight: 700;
+                                        font-family: Theme.font-mono;
+                                        vertical-alignment: center;
+                                    }
+
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        height: 22px;
+
+                                        Rectangle {
+                                            x: 0;
+                                            y: (parent.height - self.height) / 2;
+                                            height: 4px;
+                                            border-radius: 2px;
+                                            width: parent.width;
+                                            background: Theme.track-idle;
+                                        }
+
+                                        Rectangle {
+                                            x: 0;
+                                            y: (parent.height - self.height) / 2;
+                                            height: 4px;
+                                            border-radius: 2px;
+                                            width: parent.width * root.preview-progress;
+                                            background: Theme.accent-violet;
+                                        }
+
+                                        Rectangle {
+                                            x: max(0px, min(parent.width - self.width,
+                                                parent.width * root.preview-progress - self.width / 2));
+                                            y: (parent.height - self.height) / 2;
+                                            width: scrub_ta.has-hover ? 12px : 10px;
+                                            height: scrub_ta.has-hover ? 12px : 10px;
+                                            border-radius: 6px;
+                                            background: Theme.toggle-knob;
+                                            border-width: 2px;
+                                            border-color: Theme.accent-violet;
+                                            animate width, height { duration: 90ms; easing: ease-out; }
+                                        }
+
+                                        scrub_ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => {
+                                                if (self.width > 0 && root.preview-duration > 0) {
+                                                    root.seek-preview((self.mouse-x / self.width) * root.preview-duration);
+                                                }
+                                            }
+                                            moved => {
+                                                if (self.pressed && self.width > 0 && root.preview-duration > 0) {
+                                                    root.seek-preview((self.mouse-x / self.width) * root.preview-duration);
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Text {
+                                        width: 40px;
+                                        text: root.format-time(root.preview-duration);
+                                        color: Theme.text-dim;
+                                        font-size: 11px;
+                                        font-family: Theme.font-mono;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            Rectangle { height: 1px; background: Theme.divider; }
+
+                            // Synced lyrics, following the audition playback.
+                            lyric_area := Rectangle {
+                                vertical-stretch: 1;
+                                clip: true;
+
+                                // Uniform synced-line height keeps the whole reel
+                                // gliding instead of re-flowing while it scrolls.
+                                private property <length> line-height: 44px;
+                                private property <length> content-height:
+                                    root.preview-lines.length * lyric_area.line-height;
+                                private property <length> max-scroll:
+                                    max(0px, lyric_area.content-height - lyric_viewport.height);
+                                private property <length> auto-scroll: min(
+                                    lyric_area.max-scroll,
+                                    max(0px, root.preview-active-line * lyric_area.line-height
+                                        + lyric_area.line-height / 2
+                                        - lyric_viewport.height / 2)
+                                );
+                                private property <length> manual-scroll: 0px;
+                                private property <bool> user-scrolled: false;
+                                private property <int> current-selection: root.selected-index;
+                                private property <length> scroll-offset:
+                                    lyric_area.user-scrolled ? lyric_area.manual-scroll : lyric_area.auto-scroll;
+
+                                // Jumping to another answer should not keep the old
+                                // candidate's manual scroll position.
+                                changed current-selection => {
+                                    lyric_area.user-scrolled = false;
+                                }
+
+                                function handle-scroll(delta-y: length) {
+                                    if (!lyric_area.user-scrolled) {
+                                        lyric_area.manual-scroll = lyric_area.scroll-offset;
+                                        lyric_area.user-scrolled = true;
+                                    }
+                                    lyric_area.manual-scroll = max(0px, min(lyric_area.max-scroll, lyric_area.manual-scroll - delta-y));
+                                }
+
+                                function resume-sync() {
+                                    lyric_area.user-scrolled = false;
+                                }
+
+                                lyric_viewport := Rectangle {
+                                    width: 100%;
+                                    height: 100%;
+                                    clip: true;
+                                    visible: root.synced-view;
+
+                                    TouchArea {
+                                        width: 100%;
+                                        height: 100%;
+                                        scroll-event(e) => {
+                                            lyric_area.handle-scroll(e.delta-y);
+                                            EventResult.accept
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        width: parent.width;
+                                        height: lyric_area.content-height;
+                                        y: -lyric_area.scroll-offset;
+                                        animate y { duration: lyric_area.user-scrolled ? 0ms : 360ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+
+                                        for line[idx] in root.preview-lines: Rectangle {
+                                            width: parent.width;
+                                            height: lyric_area.line-height;
+                                            y: idx * lyric_area.line-height;
+                                            background: idx == root.preview-active-line ? Theme.accent-violet-soft : transparent;
+
+                                            Rectangle {
+                                                x: 0;
+                                                y: (parent.height - self.height) / 2;
+                                                width: 3px;
+                                                height: 22px;
+                                                border-radius: 1.5px;
+                                                background: Theme.accent-violet;
+                                                opacity: idx == root.preview-active-line ? 1.0 : 0.0;
+                                                animate opacity { duration: 200ms; easing: ease-out; }
+                                            }
+
+                                            HorizontalLayout {
+                                                padding-left: 18px;
+                                                padding-right: 18px;
+                                                spacing: 12px;
+                                                alignment: center;
+
+                                                Text {
+                                                    width: 38px;
+                                                    text: root.format-time(line.timestamp);
+                                                    color: idx == root.preview-active-line ? Theme.accent-violet : Theme.text-dim;
+                                                    font-size: 9px;
+                                                    font-family: Theme.font-mono;
+                                                    vertical-alignment: center;
+                                                    opacity: idx == root.preview-active-line ? 1.0 : 0.7;
+                                                }
+
+                                                Text {
+                                                    horizontal-stretch: 1;
+                                                    min-width: 0px;
+                                                    text: line.text;
+                                                    color: idx == root.preview-active-line ? Theme.lyrics-active : Theme.lyrics-inactive;
+                                                    font-size: 14px;
+                                                    font-weight: 600;
+                                                    overflow: elide;
+                                                    vertical-alignment: center;
+                                                    opacity: idx == root.preview-active-line ? 1.0 : 0.7;
+                                                    animate color, opacity { duration: 180ms; easing: ease-out; }
+                                                }
+                                            }
+
+                                            line_ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    lyric_area.resume-sync();
+                                                    root.seek-preview(line.timestamp);
+                                                }
+                                                scroll-event(e) => {
+                                                    lyric_area.handle-scroll(e.delta-y);
+                                                    EventResult.accept
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        y: 0;
+                                        width: 100%;
+                                        height: 22px;
+                                        background: @linear-gradient(180deg, Theme.bg-canvas 0%, transparent 100%);
+                                    }
+
+                                    Rectangle {
+                                        y: parent.height - self.height;
+                                        width: 100%;
+                                        height: 22px;
+                                        background: @linear-gradient(0deg, Theme.bg-canvas 0%, transparent 100%);
+                                    }
+                                }
+
+                                if root.synced-view && lyric_area.user-scrolled && root.preview-active-line >= 0: Rectangle {
+                                    x: (parent.width - self.width) / 2;
+                                    y: parent.height - self.height - 12px;
+                                    height: 28px;
+                                    border-radius: 14px;
+                                    background: Theme.bg-tooltip;
+                                    border-width: 1px;
+                                    border-color: Theme.stroke-strong;
+                                    drop-shadow-blur: 10px;
+                                    drop-shadow-color: Theme.shadow-medium;
+
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 12px;
+                                        alignment: center;
+                                        Text {
+                                            text: "Sync to song";
+                                            color: Theme.text-primary;
+                                            font-size: 10px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    sync_ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { lyric_area.resume-sync(); }
+                                    }
+                                }
+
+                                if root.synced-view && root.preview-lines.length == 0: VerticalLayout {
+                                    width: 100%;
+                                    height: 100%;
+                                    alignment: center;
+                                    spacing: 6px;
+                                    Text {
+                                        text: "No timed lyrics in this answer";
+                                        color: Theme.text-primary;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    Text {
+                                        text: "Switch to Plain, or choose another provider to compare timings.";
+                                        color: Theme.text-muted;
+                                        font-size: 11px;
+                                        horizontal-alignment: center;
+                                        wrap: word-wrap;
+                                    }
+                                }
+
+                                if !root.synced-view: ScrollView {
+                                    width: 100%;
+                                    height: 100%;
+
+                                    VerticalLayout {
+                                        padding: 16px;
+                                        spacing: 0;
+
+                                        Text {
+                                            vertical-stretch: 0;
+                                            text: root.selection-has-timestamps
+                                                ? "Reading the plain version of this answer."
+                                                : "This answer has no timestamps, so it will be saved as plain lyrics.";
+                                            color: Theme.text-dim;
+                                            font-size: 10px;
+                                            wrap: word-wrap;
+                                        }
+
+                                        Rectangle { height: 10px; vertical-stretch: 0; }
+
+                                        Text {
+                                            vertical-stretch: 0;
+                                            text: root.selection-has-timestamps
+                                                ? root.candidates[root.selected-index].plain-body
+                                                : root.candidates[root.selected-index].body;
+                                            color: Theme.text-primary;
+                                            font-size: 14px;
+                                            wrap: word-wrap;
+                                        }
+
+                                        Rectangle { vertical-stretch: 1; }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.divider; }
+
+            // ---- Footer -------------------------------------------------
+            Rectangle {
+                height: 58px;
+                background: Theme.bg-elevated;
+
+                HorizontalLayout {
+                    padding-left: 18px;
+                    padding-right: 18px;
+                    spacing: 12px;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: root.search-status != ""
+                            ? root.search-status
+                            : root.candidates.length > 0
+                            ? (root.candidates.length + (root.candidates.length == 1 ? " provider answered" : " providers answered")
+                               + " · Space previews · ↑↓ switch · Enter uses · Esc closes")
+                            : "";
+                        color: root.search-status != "" && !root.is-searching && !root.is-applying
+                            ? Theme.status-missing
+                            : Theme.text-dim;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: end;
+
+                        Rectangle {
+                            height: 34px;
+                            border-radius: 17px;
+                            background: cancel_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.stroke-soft;
+                            HorizontalLayout {
+                                padding-left: 20px;
+                                padding-right: 20px;
+                                alignment: center;
+                                Text {
+                                    text: "Cancel";
+                                    color: Theme.text-primary;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            cancel_ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.close(); }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 34px;
+                            border-radius: 17px;
+                            background: !root.can-apply
+                                ? Theme.bg-card
+                                : (apply_ta.pressed ? Theme.accent-violet-active
+                                    : (apply_ta.has-hover ? Theme.accent-violet-hover : Theme.accent-violet));
+                            border-width: 1px;
+                            border-color: root.can-apply ? Theme.accent-violet-strong : Theme.stroke-soft;
+                            drop-shadow-blur: root.can-apply && apply_ta.has-hover ? 14px : 0px;
+                            drop-shadow-color: Theme.accent-violet-soft;
+                            animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+                            HorizontalLayout {
+                                padding-left: 22px;
+                                padding-right: 22px;
+                                alignment: center;
+                                Text {
+                                    text: root.is-applying ? "Saving…" : "Use These Lyrics";
+                                    color: root.can-apply ? Theme.text-emphasis : Theme.text-dim;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            apply_ta := TouchArea {
+                                enabled: root.can-apply;
+                                mouse-cursor: root.can-apply ? pointer : default;
+                                clicked => { root.apply-selected(); }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private property <bool> can-apply:
+        !root.is-searching && !root.is-applying && root.has-selection;
+}

@@ -13,11 +13,97 @@ use std::sync::{Arc, Mutex};
 // Shared application state
 // ---------------------------------------------------------------------------
 
+/// What a batch download is allowed to touch. The Download button in the header
+/// works on the whole library; the buttons on an album card and an artist page
+/// only make sense if the batch is limited to that album or artist.
+///
+/// The concrete set of audio paths covered by the scope is captured when the
+/// dialog opens, because the batch worker rescans the library before it filters
+/// and that rescan can rewrite album/artist tags (especially for files without
+/// embedded tags). Matching on the path set first means the run still downloads
+/// exactly the songs the user asked for instead of silently matching nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) enum BatchScope {
+    #[default]
+    Library,
+    Album {
+        name: String,
+        paths: std::collections::HashSet<String>,
+    },
+    Artist {
+        name: String,
+        paths: std::collections::HashSet<String>,
+    },
+}
+
+impl BatchScope {
+    /// Build a scope for an album, capturing the audio paths of the tracks that
+    /// belong to it so the run survives a later rescan.
+    pub(crate) fn for_album(name: impl Into<String>, tracks: &[Track]) -> Self {
+        let name = name.into();
+        let paths = tracks
+            .iter()
+            .filter(|t| t.album.eq_ignore_ascii_case(&name))
+            .map(|t| t.audio_path.clone())
+            .collect();
+        Self::Album { name, paths }
+    }
+
+    /// Build a scope for an artist, capturing the audio paths of the tracks that
+    /// belong to it so the run survives a later rescan.
+    pub(crate) fn for_artist(name: impl Into<String>, tracks: &[Track]) -> Self {
+        let name = name.into();
+        let paths = tracks
+            .iter()
+            .filter(|t| t.artist.eq_ignore_ascii_case(&name))
+            .map(|t| t.audio_path.clone())
+            .collect();
+        Self::Artist { name, paths }
+    }
+
+    pub(crate) fn matches(&self, track: &Track) -> bool {
+        match self {
+            BatchScope::Library => true,
+            BatchScope::Album { name, paths } => {
+                if paths.contains(&track.audio_path) {
+                    return true;
+                }
+                // Fallback for tracks that appeared (or whose tags changed) after
+                // the dialog opened: tolerate case/whitespace drift in the name.
+                track.album.trim().eq_ignore_ascii_case(name.trim())
+            }
+            BatchScope::Artist { name, paths } => {
+                if paths.contains(&track.audio_path) {
+                    return true;
+                }
+                track.artist.trim().eq_ignore_ascii_case(name.trim())
+            }
+        }
+    }
+
+    /// Suffix for the batch dialog title, e.g. ` — anxious`.
+    #[allow(dead_code)]
+    pub(crate) fn label(&self) -> Option<(&'static str, &str)> {
+        match self {
+            BatchScope::Library => None,
+            BatchScope::Album { name, .. } => Some(("Album", name.as_str())),
+            BatchScope::Artist { name, .. } => Some(("Artist", name.as_str())),
+        }
+    }
+}
+
 pub(crate) struct AppState {
     pub(crate) all_tracks: Vec<Track>,
+    /// Album / artist the next batch is limited to, set by the card buttons and
+    /// cleared as soon as a batch starts.
+    pub(crate) batch_scope: BatchScope,
     pub(crate) filtered_tracks: Vec<usize>, // indices into all_tracks
     pub(crate) current_filtered_row: Option<usize>,
     pub(crate) was_playing: bool,
+    /// 0 = library order, 1 = title, 2 = artist, 3 = album, 4 = duration,
+    /// 5 = lyrics status.
+    pub(crate) sort_mode: i32,
+    pub(crate) sort_ascending: bool,
     /// Track indices of the open album / artist, in the order the detail lists
     /// show them, so a click on row N can find its track.
     pub(crate) album_detail_tracks: Vec<usize>,
@@ -28,17 +114,26 @@ impl AppState {
     pub(crate) fn new() -> Self {
         Self {
             all_tracks: Vec::new(),
+            batch_scope: BatchScope::Library,
             filtered_tracks: Vec::new(),
             current_filtered_row: None,
             was_playing: false,
+            sort_mode: 0,
+            sort_ascending: true,
             album_detail_tracks: Vec::new(),
             artist_detail_tracks: Vec::new(),
         }
     }
 
-    pub(crate) fn rebuild_filter(&mut self, search: &str, status_filter: i32) {
+    pub(crate) fn rebuild_filter(
+        &mut self,
+        search: &str,
+        status_filter: i32,
+        sort_mode: i32,
+        sort_ascending: bool,
+    ) {
         let search_lower = search.to_ascii_lowercase();
-        self.filtered_tracks = self
+        let mut filtered: Vec<usize> = self
             .all_tracks
             .iter()
             .enumerate()
@@ -58,11 +153,47 @@ impl AppState {
                     1 => track.status == LyricsStatus::Missing,
                     2 => track.status == LyricsStatus::Plain,
                     3 => track.status == LyricsStatus::Synced,
+                    4 => track.status == LyricsStatus::Suspicious,
                     _ => true,
                 }
             })
             .map(|(i, _)| i)
             .collect();
+
+        match sort_mode {
+            1..=3 => {
+                let mut keyed: Vec<(usize, String)> = filtered
+                    .iter()
+                    .map(|&i| {
+                        let track = &self.all_tracks[i];
+                        let key = match sort_mode {
+                            2 => track.artist.to_lowercase(),
+                            3 => track.album.to_lowercase(),
+                            _ => track.title.to_lowercase(),
+                        };
+                        (i, key)
+                    })
+                    .collect();
+                keyed.sort_by(|a, b| a.1.cmp(&b.1).then(a.0.cmp(&b.0)));
+                filtered = keyed.into_iter().map(|(i, _)| i).collect();
+            }
+            4 => filtered.sort_by(|&a, &b| {
+                let da = self.all_tracks[a].duration_seconds.unwrap_or(0.0);
+                let db = self.all_tracks[b].duration_seconds.unwrap_or(0.0);
+                da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+            }),
+            5 => filtered.sort_by_key(|&i| match self.all_tracks[i].status {
+                LyricsStatus::Missing => 0,
+                LyricsStatus::Plain => 1,
+                LyricsStatus::Synced => 2,
+                LyricsStatus::Suspicious => 3,
+            }),
+            _ => {}
+        }
+        if sort_mode != 0 && !sort_ascending {
+            filtered.reverse();
+        }
+        self.filtered_tracks = filtered;
     }
 }
 
@@ -249,21 +380,31 @@ pub(crate) fn build_artist_data(tracks: &[Track]) -> Vec<ArtistData> {
 }
 
 pub(crate) fn build_summary(tracks: &[Track]) -> String {
-    let (mut synced, mut plain, mut missing) = (0, 0, 0);
+    let (mut synced, mut plain, mut missing, mut audit) = (0, 0, 0, 0);
     for t in tracks {
         match t.status {
             LyricsStatus::Synced => synced += 1,
             LyricsStatus::Plain => plain += 1,
-            _ => missing += 1,
+            LyricsStatus::Missing => missing += 1,
+            LyricsStatus::Suspicious => audit += 1,
         }
     }
-    format!(
+    // `suspicious` used to be folded into "missing", so a library whose lyrics were
+    // all present but flagged read as "10 missing" and sent people looking for
+    // files that were already there. Audit is its own bucket, and it is only shown
+    // when it is non-zero so the common case stays short.
+    let base = format!(
         "{} tracks | {} synced | {} plain | {} missing",
         tracks.len(),
         synced,
         plain,
         missing
-    )
+    );
+    if audit > 0 {
+        format!("{base} | {audit} audit")
+    } else {
+        base
+    }
 }
 
 pub(crate) fn format_time(secs: f64) -> String {
@@ -345,7 +486,13 @@ pub(crate) fn load_library_into_ui(
 
     let (visible_tracks, display_summary) = if let Ok(mut state) = app_state.lock() {
         state.all_tracks = all_tracks.clone();
-        state.rebuild_filter(search_text.as_str(), status_filter);
+        let (sort_mode, sort_ascending) = (state.sort_mode, state.sort_ascending);
+        state.rebuild_filter(
+            search_text.as_str(),
+            status_filter,
+            sort_mode,
+            sort_ascending,
+        );
         let filtered = UI_LIBRARY.with(|lib| lib.borrow().get_filtered(&state.filtered_tracks));
         let sum_text = if status_filter == 0 && search_text.is_empty() {
             summary
@@ -369,13 +516,22 @@ pub(crate) fn load_library_into_ui(
     index_library_art(&all_tracks, art_loader);
     crate::load_health_into_ui(window, &all_tracks);
 
-    let has_directories = !dirs.is_empty();
     window.set_settings_music_dirs(ModelRc::new(VecModel::from(
         dirs.into_iter().map(SharedString::from).collect::<Vec<_>>(),
     )));
-    if has_directories {
-        window.set_directories_open(false);
-    }
+}
+
+fn publish_filtered_tracks(window: &MainWindow, state: &AppState, loader: &ArtLoader) {
+    let filtered: Vec<TrackData> =
+        UI_LIBRARY.with(|lib| lib.borrow().get_filtered(&state.filtered_tracks));
+    loader.remember_library_rows(&filtered);
+    window.set_tracks(ModelRc::new(VecModel::from(filtered)));
+    let summary_text = if window.get_status_filter() == 0 && window.get_search_text().is_empty() {
+        build_summary(&state.all_tracks)
+    } else {
+        format!("{} tracks (filtered)", state.filtered_tracks.len())
+    };
+    window.set_tracks_summary(summary_text.into());
 }
 
 pub(crate) fn wire_search_and_filters(
@@ -389,17 +545,14 @@ pub(crate) fn wire_search_and_filters(
         let loader = Arc::clone(art_loader);
         window.on_search_changed(move |text| {
             if let (Some(w), Ok(mut s)) = (weak.upgrade(), state.lock()) {
-                s.rebuild_filter(text.as_str(), w.get_status_filter());
-                let filtered: Vec<TrackData> =
-                    UI_LIBRARY.with(|lib| lib.borrow().get_filtered(&s.filtered_tracks));
-                loader.remember_library_rows(&filtered);
-                w.set_tracks(ModelRc::new(VecModel::from(filtered)));
-                let summary_text = if w.get_status_filter() == 0 && text.is_empty() {
-                    build_summary(&s.all_tracks)
-                } else {
-                    format!("{} tracks (filtered)", s.filtered_tracks.len())
-                };
-                w.set_tracks_summary(summary_text.into());
+                let (sort_mode, sort_ascending) = (s.sort_mode, s.sort_ascending);
+                s.rebuild_filter(
+                    text.as_str(),
+                    w.get_status_filter(),
+                    sort_mode,
+                    sort_ascending,
+                );
+                publish_filtered_tracks(&w, &s, &loader);
             }
         });
     }
@@ -409,17 +562,33 @@ pub(crate) fn wire_search_and_filters(
         let loader = Arc::clone(art_loader);
         window.on_filter_changed(move |filter_idx| {
             if let (Some(w), Ok(mut s)) = (weak.upgrade(), state.lock()) {
-                s.rebuild_filter(w.get_search_text().as_str(), filter_idx);
-                let filtered: Vec<TrackData> =
-                    UI_LIBRARY.with(|lib| lib.borrow().get_filtered(&s.filtered_tracks));
-                loader.remember_library_rows(&filtered);
-                w.set_tracks(ModelRc::new(VecModel::from(filtered)));
-                let summary_text = if filter_idx == 0 && w.get_search_text().is_empty() {
-                    build_summary(&s.all_tracks)
-                } else {
-                    format!("{} tracks (filtered)", s.filtered_tracks.len())
-                };
-                w.set_tracks_summary(summary_text.into());
+                let (sort_mode, sort_ascending) = (s.sort_mode, s.sort_ascending);
+                s.rebuild_filter(
+                    w.get_search_text().as_str(),
+                    filter_idx,
+                    sort_mode,
+                    sort_ascending,
+                );
+                publish_filtered_tracks(&w, &s, &loader);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        let loader = Arc::clone(art_loader);
+        window.on_sort_changed(move |sort_mode, ascending| {
+            if let (Some(w), Ok(mut s)) = (weak.upgrade(), state.lock()) {
+                s.sort_mode = sort_mode;
+                s.sort_ascending = ascending;
+                let (sort_mode, sort_ascending) = (s.sort_mode, s.sort_ascending);
+                s.rebuild_filter(
+                    w.get_search_text().as_str(),
+                    w.get_status_filter(),
+                    sort_mode,
+                    sort_ascending,
+                );
+                publish_filtered_tracks(&w, &s, &loader);
             }
         });
     }
@@ -490,11 +659,15 @@ pub(crate) fn wire_album_and_artist_views(
     {
         let weak = window.as_weak();
         let state = Arc::clone(app_state);
-        let cache = Arc::clone(art_loader);
-        window.on_download_album(move |_album_idx| {
-            if let Some(w) = weak.upgrade() {
-                load_library_into_ui(&w, &state, &cache);
+        window.on_download_album(move |album_idx| {
+            let Some(w) = weak.upgrade() else { return };
+            let Some(album) = w.get_albums().row_data(album_idx as usize) else {
+                return;
+            };
+            if let Ok(mut s) = state.lock() {
+                s.batch_scope = BatchScope::for_album(album.name.to_string(), &s.all_tracks);
             }
+            crate::downloads::open_batch_dialog(&w, &state);
         });
     }
     {
@@ -530,11 +703,15 @@ pub(crate) fn wire_album_and_artist_views(
     {
         let weak = window.as_weak();
         let state = Arc::clone(app_state);
-        let cache = Arc::clone(art_loader);
-        window.on_download_artist(move |_artist_idx| {
-            if let Some(w) = weak.upgrade() {
-                load_library_into_ui(&w, &state, &cache);
+        window.on_download_artist(move |artist_idx| {
+            let Some(w) = weak.upgrade() else { return };
+            let Some(artist) = w.get_artists().row_data(artist_idx as usize) else {
+                return;
+            };
+            if let Ok(mut s) = state.lock() {
+                s.batch_scope = BatchScope::for_artist(artist.name.to_string(), &s.all_tracks);
             }
+            crate::downloads::open_batch_dialog(&w, &state);
         });
     }
 }
@@ -542,6 +719,75 @@ pub(crate) fn wire_album_and_artist_views(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn summary_separates_flagged_lyrics_from_missing_ones() {
+        let track = |status: LyricsStatus| Track {
+            audio_path: String::new(),
+            lrc_path: String::new(),
+            artist: "A".into(),
+            title: "T".into(),
+            album: String::new(),
+            duration_seconds: None,
+            status,
+            mtime: None,
+            last_checked: None,
+            suspicious_reason: None,
+            lyrics_offset_ms: 0,
+            audit_approved: false,
+        };
+        let tracks = vec![
+            track(LyricsStatus::Synced),
+            track(LyricsStatus::Suspicious),
+            track(LyricsStatus::Suspicious),
+            track(LyricsStatus::Missing),
+        ];
+        // Flagged lyrics are present, so they must not be reported as missing.
+        assert_eq!(
+            build_summary(&tracks),
+            "4 tracks | 1 synced | 0 plain | 1 missing | 2 audit"
+        );
+
+        // No flagged tracks: the summary stays as short as it used to be.
+        assert_eq!(
+            build_summary(&[track(LyricsStatus::Missing)]),
+            "1 tracks | 0 synced | 0 plain | 1 missing"
+        );
+    }
+
+    #[test]
+    fn audit_status_filter_matches_suspicious_tracks() {
+        let track = |status: LyricsStatus| Track {
+            audio_path: String::new(),
+            lrc_path: String::new(),
+            artist: "A".into(),
+            title: "T".into(),
+            album: String::new(),
+            duration_seconds: None,
+            status,
+            mtime: None,
+            last_checked: None,
+            suspicious_reason: None,
+            lyrics_offset_ms: 0,
+            audit_approved: false,
+        };
+        let mut state = AppState::new();
+        state.all_tracks = vec![
+            track(LyricsStatus::Synced),
+            track(LyricsStatus::Suspicious),
+            track(LyricsStatus::Plain),
+            track(LyricsStatus::Missing),
+        ];
+
+        state.rebuild_filter("", 4, 0, true);
+
+        // Only the suspicious row survives the Audit filter.
+        assert_eq!(state.filtered_tracks, vec![1]);
+        assert_eq!(
+            state.all_tracks[state.filtered_tracks[0]].status,
+            LyricsStatus::Suspicious
+        );
+    }
 
     #[test]
     fn format_time_formats_correctly() {
@@ -580,6 +826,7 @@ pub(crate) mod tests {
                 last_checked: None,
                 suspicious_reason: None,
                 lyrics_offset_ms: 0,
+                audit_approved: false,
             },
             Track {
                 audio_path: "b.mp3".into(),
@@ -593,6 +840,7 @@ pub(crate) mod tests {
                 last_checked: None,
                 suspicious_reason: None,
                 lyrics_offset_ms: 0,
+                audit_approved: false,
             },
         ];
         let loader = ArtLoader::new();
@@ -617,6 +865,7 @@ pub(crate) mod tests {
             last_checked: None,
             suspicious_reason: None,
             lyrics_offset_ms: 0,
+            audit_approved: false,
         }];
         let artists = build_artist_data(&tracks);
         assert_eq!(artists.len(), 1);

@@ -804,6 +804,7 @@ pub(crate) mod tests {
             last_checked: None,
             suspicious_reason: None,
             lyrics_offset_ms: 0,
+            audit_approved: false,
         }
     }
 
@@ -1142,6 +1143,7 @@ pub(crate) mod tests {
             last_checked: None,
             suspicious_reason: None,
             lyrics_offset_ms: 0,
+            audit_approved: false,
         };
 
         let full_stamp =

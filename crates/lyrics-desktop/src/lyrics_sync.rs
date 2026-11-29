@@ -14,6 +14,26 @@ use std::sync::{Arc, Mutex};
 // Word & Line Synchronization
 // ---------------------------------------------------------------------------
 
+/// Mirrors a lyrics write into the audio file's tags when the user opted in.
+///
+/// Every manual save path (chooser, editor, offset fixes) calls this *after* the
+/// authoritative `.lrc` write has succeeded. Embedding is best-effort: a format
+/// or permission that refuses the tag is logged and never fails the save.
+/// Callers pass the settings they already loaded, so a batch loop never re-reads
+/// the settings file per track.
+pub(crate) fn embed_lyrics_if_enabled(
+    settings: &lyrics_core::AppSettings,
+    audio_path: &str,
+    lrc_text: &str,
+) {
+    if !settings.embed_lyrics_in_tags || lrc_text.trim().is_empty() {
+        return;
+    }
+    if let Err(error) = lyrics_core::embed_lyrics_in_audio_tags(audio_path, lrc_text) {
+        eprintln!("Could not embed lyrics into tags for {audio_path}: {error}");
+    }
+}
+
 pub(crate) fn update_ui_words(
     window: &MainWindow,
     words: &[LrcWord],
@@ -77,7 +97,8 @@ pub(crate) fn setup_lyrics_for_track(
     window: &MainWindow,
     lyric_state: &Arc<Mutex<Vec<LrcLine>>>,
 ) -> bool {
-    let mut is_suspicious = track.status == LyricsStatus::Suspicious;
+    window.set_lyrics_track_path(track.audio_path.clone().into());
+    let mut is_suspicious = track.status == LyricsStatus::Suspicious && !track.audit_approved;
     let mut suspicious_reason = track.suspicious_reason.clone().unwrap_or_default();
     let mut has_offset = false;
     let mut estimated_offset = 0.0f32;
@@ -98,7 +119,9 @@ pub(crate) fn setup_lyrics_for_track(
 
             let report =
                 lyrics_core::audit_lrc(&contents, track.duration_seconds, &track.title, &[]);
-            if report.is_suspicious() {
+            // A song the user already marked as good keeps its warning quiet
+            // even if the audit would still flag it.
+            if report.is_suspicious() && !track.audit_approved {
                 is_suspicious = true;
                 if suspicious_reason.is_empty() {
                     suspicious_reason = report.reason_summary().unwrap_or_default();
@@ -192,10 +215,14 @@ fn write_offset_to_file(
         .and_then(|s| s.all_tracks.iter().find(|t| t.audio_path == path).cloned());
     let Some(track) = track_opt else { return };
 
+    // One settings read per user action; embedding is opt-in and applies to the
+    // .lrc file we are about to rewrite.
+    let settings = lyrics_core::load_settings().unwrap_or_default();
     if let Ok(content) = fs::read_to_string(&track.lrc_path) {
         let offset_sec = offset_ms as f64 / 1000.0;
         let updated = lyrics_core::apply_offset_tag(&content, offset_sec);
         if fs::write(&track.lrc_path, &updated).is_ok() {
+            embed_lyrics_if_enabled(&settings, &track.audio_path, &updated);
             if let Ok(db) = open_database() {
                 let _ = db.update_track_offset(&path, 0);
             }
@@ -247,6 +274,7 @@ fn fix_offset_action(
     };
     let Some(track) = track_opt else { return };
 
+    let settings = lyrics_core::load_settings().unwrap_or_default();
     if let Ok(contents) = fs::read_to_string(&track.lrc_path) {
         let fixed = if use_tag {
             lyrics_core::apply_offset_tag(&contents, offset_sec)
@@ -254,6 +282,7 @@ fn fix_offset_action(
             lyrics_core::rewrite_timestamps_with_offset(&contents, offset_sec)
         };
         if fs::write(&track.lrc_path, &fixed).is_ok() {
+            embed_lyrics_if_enabled(&settings, &track.audio_path, &fixed);
             track.status = LyricsStatus::Synced;
             track.suspicious_reason = None;
             if let Ok(db) = open_database() {
@@ -294,7 +323,16 @@ pub(crate) fn wire_lyrics_sync(
         window.on_seek_to_line(move |line_idx| {
             let Some(w) = weak.upgrade() else { return };
             let offset_ms = w.get_lyrics_offset_ms() as i64;
+            let displayed_path = w.get_lyrics_track_path().to_string();
             if let (Ok(lines), Ok(mut eng)) = (lyrics.lock(), engine.lock()) {
+                if !displayed_path.is_empty()
+                    && eng.current_path.as_deref() != Some(displayed_path.as_str())
+                {
+                    w.set_lyrics_action_status(
+                        "Those lyrics belong to a different track. Play it first.".into(),
+                    );
+                    return;
+                }
                 if let Some(line) = lines.get(line_idx as usize) {
                     let target = (line.timestamp_seconds - (offset_ms as f64 / 1000.0)).max(0.0);
                     let _ = eng.seek(target);
@@ -378,13 +416,26 @@ pub(crate) fn wire_lyrics_sync(
     {
         let lyrics = Arc::clone(lyric_state);
         window.on_copy_lyrics(move || {
-            if let Ok(lines) = lyrics.lock() {
-                let text: String = lines
-                    .iter()
-                    .map(|l| l.text.clone())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let _ = text;
+            // Timestamps are for the player, not for the clipboard: paste the plain
+            // text exactly like the drawer shows it.
+            let Ok(lines) = lyrics.lock() else { return };
+            let text = lines
+                .iter()
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>()
+                .join(
+                    "
+",
+                );
+            drop(lines);
+            if text.trim().is_empty() {
+                return;
+            }
+            match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(text)) {
+                Ok(()) => {}
+                // No display or no clipboard owner (headless CI): the button must not
+                // take the app down, and the reason has to be findable in the log.
+                Err(error) => eprintln!("Could not copy lyrics to the clipboard: {error}"),
             }
         });
     }

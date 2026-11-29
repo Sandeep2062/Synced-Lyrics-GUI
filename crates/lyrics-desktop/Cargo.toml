@@ -6,6 +6,9 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+# System clipboard for "Copy lyrics". Already in the lock file as a Slint
+# dependency, so this adds no new crate to the build.
+arboard.workspace = true
 image.workspace = true
 lofty.workspace = true
 lyrics-core = { path = "../lyrics-core" }
@@ -20,6 +23,25 @@ tracing.workspace = true
 
 [build-dependencies]
 slint-build = "1.9"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# MPRIS media keys. Desktop environments (Wayland and X11 alike) route the
+# keyboard's media keys over the session D-Bus, so the app exports the standard
+# MPRIS interfaces. `zbus` is pure Rust, which keeps `libdbus-1-dev` out of the
+# Linux build dependencies.
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+
+# macOS media keys and the Control Center "Now Playing" tile, via Apple's
+# built-in MediaPlayer.framework (no extra system packages).
+[target.'cfg(target_os = "macos")'.dependencies]
+souvlaki = { version = "0.8", default-features = false }
 
 [target.'cfg(windows)'.build-dependencies]
 winres = "0.1"

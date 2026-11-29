@@ -4,7 +4,7 @@
 
 <img src="assets/icon.png" alt="Synced Lyrics GUI Logo" width="80" height="80" />
 
-### Fast, Minimalist, Pure-Black Native Desktop Lyrics Manager & Karaoke Player
+### Fast, Minimalist Native Desktop Lyrics Manager & Karaoke Player
 
 [![GitHub Release](https://img.shields.io/github/v/release/Sandeep2062/Synced-Lyrics-GUI?color=8b5cf6&style=flat-square)](https://github.com/Sandeep2062/Synced-Lyrics-GUI/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
@@ -13,7 +13,7 @@
 [![Platforms](https://img.shields.io/badge/Platforms-Windows_%7C_macOS_%7C_Linux-22c55e.svg?style=flat-square)](#-installers--pre-built-binaries)
 [![Build Status](https://img.shields.io/github/actions/workflow/status/Sandeep2062/Synced-Lyrics-GUI/rust.yml?branch=main&style=flat-square)](https://github.com/Sandeep2062/Synced-Lyrics-GUI/actions)
 
-*A blazing-fast, lightweight native desktop application built with **Rust** and **Slint** featuring a modern pure-black UI for discovering, downloading, editing, and playing time-synchronized (`.lrc`) and plain-text lyrics for your local music collection.*
+*A blazing-fast, lightweight native desktop application built with **Rust** and **Slint** featuring dark & light themes for discovering, auditing, editing, embedding, and playing time-synchronized (`.lrc`) and plain-text lyrics for your local music collection.*
 
 [**Features**](#features) • [**App Showcase**](#app-showcase) • [**How It Works**](#how-it-works) • [**Getting Started**](#getting-started) • [**Git & Contribution Guide**](#git-workflow) • [**Releases**](#releases)
 
@@ -26,55 +26,84 @@
 
 <div align="center">
   <img src="assets/screenshot.png" alt="Synced Lyrics GUI Main Library" width="100%" />
-  <p><em>Pure-black high-contrast dark theme, live library metrics, instant search & status filters, cover art thumbnails, and integrated audio playback.</em></p>
+  <p><em>Layered dark theme with WCAG AA contrast, instant search & status filters (including Audit), 144-bar waveform scrubbing, Shuffle & Repeat, and integrated playback.</em></p>
 </div>
 
 <br/>
 
 ### Interface Highlights
 
-| Synchronized Karaoke Drawer | Live Batch Download Dashboard |
+| Fullscreen Now Playing Stage | Synchronized Karaoke Drawer |
 | :---: | :---: |
-| <img src="assets/screenshot-lyrics.png" alt="Synchronized Lyrics Drawer" width="100%" /> | <img src="assets/screenshot-batch.png" alt="Batch Download Dashboard" width="100%" /> |
-| *Real-time auto-scrolling synced lyrics, active line highlighting, click-to-seek, and live audio waveform visualizer.* | *Real-time download stats, provider status pills, live activity logs, and pause/resume controls.* |
+| <img src="assets/screenshot-now-playing.png" alt="Fullscreen Now Playing Stage" width="100%" /> | <img src="assets/screenshot-lyrics.png" alt="Synchronized Lyrics Drawer" width="100%" /> |
+| *Immersive stage with cover-tinted ambient backdrop, 144-bar waveform scrubber, and centered auto-scrolling lyrics.* | *Real-time auto-scrolling synced lyrics, active line highlighting, click-to-seek, and offset fine-tuning.* |
 
-| Multi-Provider Settings | Album & Artist Views |
+| Lyrics Health Dashboard | Live Batch Download & Rejection Reasons |
+| :---: | :---: |
+| <img src="assets/screenshot-health.png" alt="Lyrics Health Dashboard" width="100%" /> | <img src="assets/screenshot-batch.png" alt="Live Batch Download Dashboard" width="100%" /> |
+| *Library-wide audit for wrong-song, timing offset, and length issues with diff previews before touching disk.* | *Per-provider status, explicit rejection reasons (`artist mismatch`, low score, bad timing), and clickable rows to open the provider chooser.* |
+
+| Compare Lyrics Across Providers | Synced Lyrics Editor |
+| :---: | :---: |
+| <img src="assets/screenshot-chooser.png" alt="Compare Lyrics Across Providers" width="100%" /> | <img src="assets/screenshot-editor.png" alt="Synced Lyrics Editor" width="100%" /> |
+| *Query every enabled provider live, compare match scores and durations side by side, and audition synced or plain candidates before saving.* | *Line-by-line timestamping with live audio scrubbing, one-click playhead stamping, per-line nudges, and bulk timing shifts.* |
+
+| Multi-Provider Settings | Album Grid |
 | :---: | :---: |
 | <img src="assets/screenshot-settings.png" alt="Settings View" width="100%" /> | <img src="assets/screenshot-albums.png" alt="Albums Grid" width="100%" /> |
-| *Toggle providers (LRCLib, Musixmatch, NetEase, Megalobiz, Genius), configure custom instances and API keys.* | *Browse your collection by albums and artists with automatic cover extraction and sync completion badges.* |
+| *Toggle providers (LRCLib, Musixmatch, NetEase, Megalobiz, Genius), switch Dark/Light themes, and enable optional audio tag embedding.* | *Browse your collection by albums and artists with automatic cover extraction and sync completion badges.* |
+
+| Crisp Light Mode |
+| :---: |
+| <img src="assets/screenshot-light.png" alt="Light Mode Theme" width="100%" /> |
+| *Full WCAG AA light palette toggleable live from Settings and persisted across sessions.* |
 
 ---
 
 <a id="features"></a>
 ## ✨ Features
 
-- 🖤 **Pure-Black Modern UI**: Native desktop GUI built using [Slint](https://slint.dev/) with a clean, high-contrast dark theme inspired by LRCGET. Fluid 60fps performance, zero webview, zero electron bloat, and a small memory footprint: **~71 MB private / ~126 MB working set when idle** (measured on Windows with a 10-track library, flat over 50 s of idle time; CPU stays under 1 % of a single core).
+- 🎨 **Dark & Light Themes**: Native desktop GUI built using [Slint](https://slint.dev/) with a high-contrast layered dark palette (`#0D1117` canvas) and a full light theme, switchable live in Settings and persisted across sessions. Fluid 60fps performance, zero webview, zero electron bloat, and a small memory footprint: **~71 MB private / ~126 MB working set when idle** (measured on Windows with a 10-track library, flat over 50 s of idle time; CPU stays under 1 % of a single core).
 - 🎤 **Karaoke Player & Lyrics Viewer**:
   - Built-in native audio engine powered by [Rodio](https://github.com/RustAudio/rodio) and [Symphonia](https://github.com/pdeljanov/Symphonia).
   - Smooth auto-scrolling lyrics with cubic-bezier easing, active line highlighting, word-level karaoke transitions, and click-to-seek playback.
   - Manual-scroll pause: browsing away pauses auto-scroll and displays a floating "Jump to current" recovery pill.
-  - Fullscreen Now Playing Stage (`F`): immersive visual stage with waveform scrubber, large cover art, and synced lyrics.
+  - Fullscreen Now Playing Stage (`F`): immersive visual stage with 144-bar RMS/peak waveform scrubber, large cover art, and synced lyrics.
   - Floating Mini-Player Mode (`P`): compact corner widget with cover, transport controls, and real-time active lyric ticker.
-  - Slide-Out Play Queue Drawer (`Q`): view upcoming tracks with track numbers, durations, and click-to-play.
-  - Interactive audio waveform scrubber with live audio amplitude reactive bars.
-  - Pinned Per-Track Offset Toolbar: adjust timing on-the-fly (`-500ms`, `-100ms`, `+100ms`, `+500ms`, `Reset`) and write directly to `.lrc` with one click (`S`).
-  - Persistent volume and mute state saved to disk across app sessions.
-  - Comprehensive keyboard navigation (`Space`, `Left`/`Right` 10s skip, `Up`/`Down` volume, `M` mute, `P` mini player, `F` fullscreen, `Esc` dismiss).
+  - Slide-Out Play Queue Drawer (`Q`): view upcoming tracks with track numbers, durations, Shuffle/Repeat toggles, and click-to-play.
+  - **Shuffle & Repeat (`Off` / `All` / `One`)**: accessible from both the player bar and queue drawer, persisted across sessions.
+  - Interactive 144-bar audio waveform scrubber cached in SQLite across sessions.
+  - Pinned Per-Track Offset Toolbar: adjust timing on-the-fly (`[`/`]` or `-`/`+` for `±100ms`, `{`/`}` for `±500ms`, `0` to reset) and write directly to `.lrc` with one click (`Shift+S`).
+  - Persistent volume and mute state saved to disk across app sessions, plus system-wide **Global Media Keys** (Windows `RegisterHotKey`, Linux MPRIS via `zbus`, macOS `MPRemoteCommandCenter`).
+  - Comprehensive keyboard navigation (`Space` play/pause, `S` stop, `Left`/`Right` 10s skip, `N`/`B` or `,`/`.` or `Ctrl+Left`/`Right` prev/next track, `Up`/`Down` volume, `M` mute, `L` lyrics drawer, `Q` queue, `P` mini player, `F` fullscreen, `Ctrl+F` focus search, `1`–`5` switch tabs, `Esc` dismiss).
+- 🏷️ **Track Identification & Optional Audio Tag Embedding**:
+  - Identifies mistagged or filename-only tracks without automatically altering your audio files; shows suggested artist, title, and album with confidence score for one-click approval.
+  - Optional **"Embed Lyrics in Audio Tags"** setting writes synced/plain lyrics directly into `ID3` / `Vorbis` / `MP4` metadata tags alongside `.lrc` files so lyrics travel with your music to external players.
+- 🔍 **Instant Filtering (`All`, `Missing`, `Plain`, `Synced`, `Audit`)**:
+  - Filter tracks directly by lyrics status — including flagged `Audit` tracks — or jump straight to search with `Ctrl+F`.
 - 🔄 **5 Intelligent Download Modes**:
   - **Missing Only**: Searches lyrics exclusively for tracks lacking an `.lrc` file.
   - **Smart Update**: Downloads missing lyrics, upgrades plain text to time-synced lyrics, and audits suspicious tracks.
-  - **Upgrade Plain → Synced**: Detects plain `.lrc` files without timestamps and searches for synchronized versions.
+  - **Upgrade Plain → Synced**: Detects plain `.lrc` files without timestamps and searches for synchronized versions. When no synced version exists, the original plain lyrics stay intact on disk and the track is logged as `KEPT PLAIN`.
   - **Fix Suspicious**: Audits your library for mismatched lyrics (timestamps exceeding audio duration, ending too early, or mismatched titles) and cross-checks all providers for the best version.
   - **Replace All**: Force re-downloads and updates lyrics for all tracks.
+- 🩺 **Lyrics Health Dashboard & Repair Preview**:
+  - Audits the whole library for synced, plain, missing, suspicious, and timing-offset issues in one scan.
+  - Previews unified diffs for every proposed fix before anything touches disk (`Review safe fixes`), so you can approve the exact line changes.
+  - Adjusts detected timing offsets in place, and persists crash-resumable repair batches in SQLite so an interrupted run picks up where it stopped.
+- 🔍 **Compare Lyrics Across Providers ("Search All Platforms")**:
+  - Queries every enabled provider live, showing per-provider status and match scoring side by side.
+  - Synced/Plain toggle with a live audio audition of any candidate before you commit it to disk.
+- ✍️ **Dedicated Synced Lyrics Editor**:
+  - LRCGET-style line-by-line timestamping, bulk timing shifts for whole-song corrections, and freeform plain-text editing.
 - ⚡ **Multi-Platform Search & Native Lyrics Aggregation**:
-  - Queries **LRCLib**, **Musixmatch**, **NetEase**, **Megalobiz**, and **Genius** in priority order.
-  - Native Musixmatch token rotation for 100% full synced lyrics out-of-the-box without requiring an API key.
+  - Queries **LRCLib**, **NetEase**, **Megalobiz**, and **Genius** (plus **Musixmatch** when a personal API key is configured) and ranks every candidate by match score, timing agreement, and LRC quality.
   - Configurable self-hosted LRCLib instance URL support.
-  - Adaptive per-provider rate limiting, exponential backoff, and circuit breaking on HTTP 429.
+  - Adaptive per-provider rate limiting, exponential backoff, and non-blocking cooldowns on HTTP 429.
 - 📊 **Live Download Dashboard & Progress**:
-  - Real-time provider status pills (🔍 Searching, ✅ Synced found, 📝 Plain found, ❌ Not found, ⏸ Rate limited).
-  - Activity log with full download details, ETA timer, and one-click log export.
-  - Pause, resume, and cancel batch operations at any time.
+  - Real-time provider status pills (🔍 Searching, ✅ Synced found, 📝 Plain found, ❌ Not found / rejection reason, ⏸ Rate limited).
+  - Activity log shows why rejected candidates failed (`artist mismatch`, `score X% < Y%`, `bad timing audit`), and clicking any `NOT FOUND`, `KEPT PLAIN`, or `ERROR` row opens **Compare Lyrics Across Providers** directly for manual audition.
+  - Live `Elapsed` and `Remaining` (ETA) timers, pause/resume/cancel controls, auto-dismissing completion pill, and native OS desktop notifications when a run finishes.
 - 🗄️ **Persistent Library & Instant Incremental Scanning**:
   - Embedded SQLite database (`WAL` mode) tracking directories, tracks, lyrics status, and query history.
   - Fast incremental `mtime` diffing: skips unchanged files during directory rescans for near-instant library updates.
@@ -90,11 +119,11 @@
 
 | Provider | Lyrics Type | Authentication | Default Speed | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| **LRCLib** | Synced & Plain | None (Public) | ~60 req/min | Primary provider; high quality community database. Supports custom self-hosted instance URLs. |
-| **Musixmatch** | Synced & Plain | Built-in or API Key | ~30 req/min | Built-in desktop token rotation provides full synced lyrics out-of-the-box. Optional API key support. |
-| **NetEase** | Synced & Plain | None | ~40 req/min | Excellent international and Asian music catalog coverage. |
-| **Megalobiz** | Synced | None | ~30 req/min | Community LRC database for popular tracks. |
-| **Genius** | Plain only | Built-in or Client Token | ~10 req/min | Final fallback for plain text lyrics when no synced lyrics exist. |
+| **LRCLib** | Synced & Plain | None (Public) | ~120 req/min | Primary provider with fast synced/plain coverage. Supports custom self-hosted instance URLs. |
+| **NetEase** | Synced & Plain | None | ~90 req/min | Strong international and Asian catalog coverage. |
+| **Megalobiz** | Synced | None | ~30 req/min (1,000/day) | Community LRC fallback. Automatically pauses/cools down when the daily quota (`HTTP 429`) is reached without stalling the batch. |
+| **Genius** | Plain only | Public Web Search + Optional Token | ~60 req/min | Plain-text fallback using public web search (with native TLS/`curl` fallback on Cloudflare challenges) or an optional Client Access Token in Settings. |
+| **Musixmatch** | Synced & Plain | Personal API Key (Optional) | ~40 req/min | Upstream retired anonymous desktop tokens; only queried when enabled with a personal API key in Settings. |
 
 ---
 
@@ -118,21 +147,21 @@ Synced-Lyrics-GUI/
 ```mermaid
 flowchart TD
     subgraph UI ["Desktop Frontend (crates/lyrics-desktop)"]
-        Slint["Slint UI 1.9 (MainWindow)\n• Tracks, Albums, Artists, Settings\n• Side Lyrics Karaoke Drawer\n• Batch Download Modal"]
-        PlayerLoop["Playback & Waveform Loop\n• 100ms position timer\n• Reactive waveform level\n• Auto-scroll lyrics"]
+        Slint["Slint UI 1.9 (MainWindow)\n• Tracks, Albums, Artists, Health, Settings\n• Side Lyrics & Queue Drawers\n• Now Playing Stage & Mini-Player\n• Provider Chooser, Lyrics Editor & Health Diff Modals"]
+        PlayerLoop["Playback & Waveform Loop\n• 100ms position timer\n• 144-bar RMS/peak waveform\n• Auto-scroll & word-level karaoke\n• Global media keys (Win/MPRIS/macOS)"]
     end
 
     subgraph Core ["Core Engine (crates/lyrics-core)"]
         Scanner["Incremental Scanner\n• mtime cache diffing\n• Audio metadata parsing (Lofty)"]
         ArtLoader["Parallel Art Loader\n• Embedded ID3/Vorbis tags\n• Folder covers\n• Disk thumbnail store"]
-        DB[(SQLite Database - WAL mode\n• Tracks, directories, lyrics status)]
-        AudioEngine["Rodio Audio Engine\n• Symphonia decoders\n• RMS waveform sampler"]
-        DownloadEngine["Batch Download Pipeline\n• 5 Intelligent modes\n• Rate limiter & backoff"]
+        DB[(SQLite Database - WAL mode\n• Tracks, dirs, waveform cache\n• Resumable health repair batches)]
+        AudioEngine["Rodio Audio Engine\n• Symphonia decoders\n• RMS/peak waveform sampler"]
+        DownloadEngine["Batch Download & Health Pipeline\n• 5 Intelligent modes + Health auditor\n• Adaptive rate limiter & backoff"]
     end
 
     subgraph Providers ["External Lyrics Providers"]
         LRCLib["LRCLib API"]
-        Musixmatch["Musixmatch (Auto-token)"]
+        Musixmatch["Musixmatch (API key)"]
         NetEase["NetEase Cloud Music"]
         Megalobiz["Megalobiz LRC"]
         Genius["Genius (Plain text fallback)"]
@@ -156,11 +185,13 @@ When scanning a music directory, Synced Lyrics GUI reads file modified timestamp
 - Synced timestamps (`[mm:ss.xx]`) are parsed into centisecond integer offsets.
 - During audio playback, the audio engine synchronizes with the active line using binary search interpolation, keeping the active lyric line centered in the drawer with smooth scrolling.
 
-### 3. Provider Fallback Pipeline
+### 3. Provider Fallback & Batch Execution Pipeline
+Batch runs execute with **4 concurrent track workers** that reuse shared HTTP client pools — one TLS stack per provider per batch, not per track.
 When searching lyrics for a song:
-1. Provider queries are dispatched sequentially in order of preference (`LRCLib` → `Musixmatch` → `NetEase` → `Megalobiz` → `Genius`).
-2. Synced lyrics always take priority over plain text.
-3. If a provider hits a rate limit (HTTP 429), an adaptive exponential backoff is triggered automatically without crashing or stalling the queue.
+1. **Fast synced-first short-circuit**: fast synced providers (`LRCLib`, `NetEase`, `Musixmatch`) are checked first. As soon as one returns a high-confidence synced match, the slower/quota-limited fallbacks (`Megalobiz`, `Genius`) are skipped automatically for that track.
+2. Synced lyrics always take priority over plain text, and every candidate is ranked by match score, timing agreement across providers, and LRC quality audit.
+3. **Adaptive per-provider rate limiting & non-blocking `Retry-After` cooldowns**: when a provider answers `HTTP 429` with a long `Retry-After` (such as Megalobiz's daily limit), it enters cooldown and is skipped immediately while the remaining providers finish the batch. Live rate-limit status is shown in the batch UI, so a quota-exhausted provider never stalls the queue.
+4. In `Upgrade Plain → Synced`, when no synced version exists the original plain lyrics stay intact on disk and the track is logged as `KEPT PLAIN`.
 
 ---
 
@@ -402,13 +433,13 @@ Then navigate to [GitHub Pull Requests](https://github.com/Sandeep2062/Synced-Ly
 <a id="releases"></a>
 ## 🏷️ Installers & Pre-Built Binaries
 
-Pushing a version tag (`git tag v1.2.0 && git push origin v1.2.0`) triggers automated multi-platform GitHub Actions workflows that publish release assets for Windows, macOS, and Linux:
+Pushing a version tag (`git tag v1.3.0 && git push origin v1.3.0`) triggers automated multi-platform GitHub Actions workflows that publish release assets for Windows, macOS, and Linux:
 
 | Platform | Installer | Portable Package | Description |
 | :--- | :--- | :--- | :--- |
 | **Windows** | `Synced-Lyrics-windows-x86_64-setup.exe` | `Synced-Lyrics-windows-x86_64-portable.zip` | Inno Setup modern dark wizard, desktop shortcut, console suppressed. |
 | **macOS** | `Synced-Lyrics-macos.dmg` | `Synced-Lyrics-macos-portable.tar.gz` | Drag-and-drop DMG installer with high-DPI icon bundle. |
-| **Linux** | `Synced-Lyrics-linux-amd64.deb` & `Synced-Lyrics-linux-x86_64.AppImage` | `Synced-Lyrics-linux-x86_64-portable.tar.gz` | Debian package with desktop entry, universal AppImage, and standalone tarball. |
+| **Linux** | `Synced-Lyrics-linux-amd64.deb` & `Synced-Lyrics-linux-x86_64.rpm` & `Synced-Lyrics-linux-x86_64.AppImage` | `Synced-Lyrics-linux-x86_64-portable.tar.gz` | Debian package, Fedora/RHEL RPM, universal AppImage, and standalone tarball. |
 
 ### 🔒 User Data Retention & Portable Mode
 - **Automatic Upgrade Retention**: Upgrading via installer or replacing binaries retains all settings, music directory paths, credentials, and SQLite track indices.

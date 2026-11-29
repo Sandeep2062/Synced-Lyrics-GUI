@@ -1,5 +1,34 @@
 import { Theme } from "theme.slint";
 
+// ---------------------------------------------------------------------------
+// TooltipHost — app-level hover label.
+//
+// Tooltips used to be children of their buttons, so any clipping parent (a
+// ListView viewport, a header, a card with `clip: true`) cut them off. The
+// host stores only the text and the anchor point; MainWindow draws the label
+// as its last child, above every view and modal.
+// ---------------------------------------------------------------------------
+export global TooltipHost {
+    in-out property <bool> visible: false;
+    in-out property <string> text: "";
+    in-out property <length> anchor-x: 0px;
+    in-out property <length> anchor-y: 0px;
+    in-out property <bool> above: true;
+
+    public function show(message: string, anchor_x: length, anchor_y: length, is_above: bool) {
+        root.text = message;
+        root.anchor-x = anchor_x;
+        root.anchor-y = anchor_y;
+        root.above = is_above;
+        root.visible = true;
+    }
+
+    public function hide() {
+        root.visible = false;
+    }
+}
+
+
 // Shared building blocks.
 //
 // Layout note: Slint aligns fixed-size items to the *start* of a layout's cross
@@ -21,11 +50,14 @@ export component IconButton inherits Rectangle {
     in property <color> icon-color: Theme.text-muted;
     in property <color> icon-hover-color: Theme.text-primary;
     in property <bool> enabled: true;
+    in property <string> tooltip: "";
+    in property <bool> tooltip-above: true;
     callback clicked();
 
     width: root.button-size;
     vertical-stretch: 1;
     background: transparent;
+    z: ta.has-hover ? 50 : 0;
 
     VerticalLayout {
         alignment: center;
@@ -38,9 +70,9 @@ export component IconButton inherits Rectangle {
                 height: root.button-size;
                 border-radius: root.button-size / 2;
                 opacity: root.enabled ? 1 : 0.45;
-                background: ta.pressed ? Theme.bg-active : (ta.has-hover ? root.hover-tint : root.idle-tint);
+                background: ta.pressed ? Theme.bg-active : ((ta.has-hover || key_focus.has-focus) ? root.hover-tint : root.idle-tint);
                 border-width: 1px;
-                border-color: root.enabled && ta.has-hover ? root.hover-border : root.idle-border;
+                border-color: root.enabled && (ta.has-hover || key_focus.has-focus) ? root.hover-border : root.idle-border;
 
                 animate opacity, background, border-color {
                     duration: Theme.motion-fast;
@@ -54,10 +86,26 @@ export component IconButton inherits Rectangle {
                     horizontal-alignment: center;
                     vertical-alignment: center;
                     colorize: !root.enabled ? Theme.text-dim
-                        : (ta.has-hover ? root.icon-hover-color : root.icon-color);
+                        : ((ta.has-hover || key_focus.has-focus) ? root.icon-hover-color : root.icon-color);
                     animate colorize { duration: Theme.motion-fast; easing: ease-out; }
                 }
             }
+        }
+    }
+
+    key_focus := FocusScope {
+        x: (parent.width - root.button-size) / 2;
+        y: (parent.height - root.button-size) / 2;
+        width: root.button-size;
+        height: root.button-size;
+        enabled: root.enabled;
+        focus-on-tab-navigation: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space {
+                root.clicked();
+                return EventResult.accept;
+            }
+            EventResult.reject
         }
     }
 
@@ -68,7 +116,22 @@ export component IconButton inherits Rectangle {
         y: (parent.height - self.height) / 2;
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
-        clicked => { root.clicked(); }
+        clicked => {
+            key_focus.focus();
+            root.clicked();
+        }
+        changed has-hover => {
+            if (self.has-hover && root.enabled && root.tooltip != "") {
+                TooltipHost.show(
+                    root.tooltip,
+                    self.absolute-position.x + self.width / 2,
+                    root.tooltip-above ? self.absolute-position.y : self.absolute-position.y + self.height,
+                    root.tooltip-above
+                );
+            } else {
+                TooltipHost.hide();
+            }
+        }
     }
 }
 
@@ -276,12 +339,12 @@ export component ToggleSwitch inherits Rectangle {
         height: 24px;
         border-radius: 12px;
         background: !root.enabled
-            ? #1E222D
-            : (root.checked ? #10B981 : (ta.has-hover ? #2F3547 : #1D212D));
+            ? Theme.toggle-track-disabled
+            : (root.checked ? Theme.toggle-on : (ta.has-hover ? Theme.toggle-track-hover : Theme.toggle-track));
         border-width: 1px;
         border-color: !root.enabled
             ? Theme.stroke-soft
-            : (root.checked ? #34D399 : (ta.has-hover ? Theme.stroke-strong : Theme.stroke-soft));
+            : (root.checked ? Theme.toggle-on-border : (ta.has-hover ? Theme.stroke-strong : Theme.stroke-soft));
 
         animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
 
@@ -291,9 +354,9 @@ export component ToggleSwitch inherits Rectangle {
             width: 18px;
             height: 18px;
             border-radius: 9px;
-            background: #FFFFFF;
+            background: Theme.toggle-knob;
             drop-shadow-blur: 4px;
-            drop-shadow-color: #00000080;
+            drop-shadow-color: Theme.shadow-soft;
             drop-shadow-offset-y: 1px;
 
             animate x { duration: Theme.motion-fast; easing: ease-out; }
@@ -323,6 +386,11 @@ export component TextField inherits Rectangle {
     in property <bool> with-search-icon: false;
     out property <bool> has-focus: input.has-focus;
     callback edited(string);
+    callback accepted();
+
+    public function focus-input() {
+        input.focus();
+    }
 
     height: 34px;
     border-radius: Theme.radius-sm;
@@ -367,8 +435,9 @@ export component TextField inherits Rectangle {
         vertical-alignment: center;
         input-type: root.password ? InputType.password : InputType.text;
         selection-background-color: Theme.accent-violet;
-        selection-foreground-color: #FFFFFF;
+        selection-foreground-color: Theme.text-emphasis;
         edited => { root.edited(input.text); }
+        accepted => { root.accepted(); }
     }
 
     // Clear affordance
@@ -406,6 +475,7 @@ export component ToolbarButton inherits Rectangle {
 
     vertical-stretch: 1;
     background: transparent;
+    z: ta.has-hover ? 50 : 0;
 
     VerticalLayout {
         alignment: center;
@@ -432,7 +502,7 @@ export component ToolbarButton inherits Rectangle {
                 y: 0;
                 width: parent.width * Math.min(1.0, Math.max(0.0, root.progress));
                 height: 100%;
-                background: root.accent ? #3D1C68 : #201738;
+                background: root.accent ? Theme.accent-violet-active : Theme.accent-violet-soft;
                 opacity: 0.85;
 
                 animate width { duration: Theme.motion-fast; easing: ease-out; }
@@ -450,15 +520,15 @@ export component ToolbarButton inherits Rectangle {
                     width: 16px;
                     height: 16px;
                     colorize: root.in-progress
-                        ? Theme.accent-violet
-                        : (root.accent ? #E2D7FF : Theme.text-primary);
+                        ? Theme.text-on-accent
+                        : (root.accent ? Theme.text-on-accent : Theme.text-primary);
                 }
 
                 if !root.icon-only: Text {
                     text: root.label;
                     color: root.in-progress
-                        ? #F4F7FB
-                        : (root.accent ? #E2D7FF : Theme.text-primary);
+                        ? Theme.text-on-accent
+                        : (root.accent ? Theme.text-on-accent : Theme.text-primary);
                     font-size: 12px;
                     font-weight: 600;
                     vertical-alignment: center;
@@ -471,27 +541,17 @@ export component ToolbarButton inherits Rectangle {
         enabled: !root.in-progress;
         mouse-cursor: !root.in-progress ? pointer : default;
         clicked => { root.clicked(); }
-    }
-
-    // Floating tooltip on hover when in icon-only mode
-    if root.icon-only && ta.has-hover && root.tooltip != "": Rectangle {
-        x: (parent.width - self.width) / 2;
-        y: parent.height + 6px;
-        width: tt_label.preferred-width + 16px;
-        height: 24px;
-        background: Theme.bg-tooltip;
-        border-radius: Theme.radius-xs;
-        border-width: 1px;
-        border-color: Theme.stroke-strong;
-        z: 100;
-
-        tt_label := Text {
-            text: root.tooltip;
-            color: Theme.text-primary;
-            font-size: 11px;
-            font-weight: 500;
-            horizontal-alignment: center;
-            vertical-alignment: center;
+        changed has-hover => {
+            if (self.has-hover && root.icon-only && root.tooltip != "") {
+                TooltipHost.show(
+                    root.tooltip,
+                    self.absolute-position.x + self.width / 2,
+                    self.absolute-position.y + self.height,
+                    false
+                );
+            } else {
+                TooltipHost.hide();
+            }
         }
     }
 }
@@ -558,7 +618,7 @@ export component VolumeSlider inherits Rectangle {
                 width: track.knob-size;
                 height: track.knob-size;
                 border-radius: track.knob-size / 2;
-                background: #FFFFFF;
+                background: Theme.toggle-knob;
                 animate x, width, height { duration: Theme.motion-fast; easing: ease-out; }
             }
         }

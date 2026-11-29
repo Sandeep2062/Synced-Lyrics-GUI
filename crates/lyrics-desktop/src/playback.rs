@@ -162,12 +162,12 @@ pub(crate) type WaveformCacheMap = Arc<Mutex<HashMap<String, Arc<Vec<f32>>>>>;
 
 /// Bars drawn in the seek bar. Fixed: the model is written in place every tick,
 /// so its length must never change while the UI is bound to it.
-pub(crate) const WAVEFORM_BARS: usize = 72;
+pub(crate) const WAVEFORM_BARS: usize = 144;
 /// Loudness buckets kept per track — about 120 ms each on a 3-minute song, which
 /// is fine enough for the bars to react to a drum hit.
 const ENVELOPE_BUCKETS: usize = 1500;
 /// How far behind the playhead (in track fraction) the live level is applied.
-const PULSE_WIDTH: f32 = 0.12;
+const PULSE_WIDTH: f32 = 0.025;
 
 /// A clean, flat baseline shape used before a track's envelope has been decoded
 /// (and for files that cannot be decoded at all).
@@ -179,9 +179,12 @@ pub(crate) fn default_waveform() -> Vec<f32> {
     synthetic_shape(WAVEFORM_BARS)
 }
 
-/// Peak of each display bar's window of `envelope`. Taking the peak rather than
-/// the mean keeps short, loud hits visible after down-sampling.
+/// Blend average energy with peaks so a sustained loud passage and an isolated
+/// hit do not both become the same flat, full-height bar after down-sampling.
 pub(crate) fn envelope_bars(envelope: &[f32], bars: usize) -> Vec<f32> {
+    if bars == 0 {
+        return Vec::new();
+    }
     if envelope.is_empty() {
         return synthetic_shape(bars);
     }
@@ -189,7 +192,10 @@ pub(crate) fn envelope_bars(envelope: &[f32], bars: usize) -> Vec<f32> {
         .map(|i| {
             let low = i * envelope.len() / bars;
             let high = (((i + 1) * envelope.len() / bars).max(low + 1)).min(envelope.len());
-            envelope[low..high].iter().copied().fold(0.0f32, f32::max)
+            let window = &envelope[low..high];
+            let peak = window.iter().copied().fold(0.0f32, f32::max);
+            let mean = window.iter().sum::<f32>() / window.len() as f32;
+            0.65 * mean + 0.35 * peak
         })
         .collect()
 }
@@ -219,23 +225,19 @@ pub(crate) fn reactive_bars(
     playing: bool,
 ) -> Vec<f32> {
     let mut bars = envelope_bars(envelope, WAVEFORM_BARS);
-    if !playing {
+    if !playing || level < 0.01 {
         return bars;
     }
-    let intensity = level * level;
 
     for (index, bar) in bars.iter_mut().enumerate() {
         let fraction = (index as f32 + 0.5) / WAVEFORM_BARS as f32;
         let base = *bar;
 
-        let floor = 0.08;
-        let height = floor + (base - floor).max(0.0) * intensity;
-
         let dist = (progress - fraction).abs();
         let near = (1.0 - dist / PULSE_WIDTH).clamp(0.0, 1.0);
-        let pulse = near * near * level * 0.5;
+        let pulse = near * near * level * 0.12;
 
-        *bar = (height + pulse).clamp(0.06, 1.0);
+        *bar = (base + pulse).clamp(0.12, 1.0);
     }
     bars
 }
@@ -271,6 +273,7 @@ pub(crate) fn setup_track_for_playback(
     window.set_track_title(track.title.clone().into());
     window.set_track_subtitle(format!("{} • {}", track.artist, track.album).into());
     window.set_track_album(track.album.clone().into());
+    window.set_playing_path(track.audio_path.clone().into());
     window.set_has_track(true);
 
     let cover_opt =
@@ -287,6 +290,7 @@ pub(crate) fn setup_track_for_playback(
 
     let stamp = track.mtime.unwrap_or(0.0) as u64;
     let path = track.audio_path.clone();
+    window.set_waveform_track_path(path.clone().into());
 
     let cached_envelope = {
         let cache = waveform_cache.lock_ignore_poison();
@@ -320,6 +324,11 @@ pub(crate) fn setup_track_for_playback(
             }
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(w) = weak.upgrade() {
+                    // A previous track's slow decode must never replace the
+                    // waveform after the listener has already skipped ahead.
+                    if !w.get_has_track() || w.get_waveform_track_path().as_str() != bg_path {
+                        return;
+                    }
                     set_waveform_bars(&w, &envelope_bars(&envelope, WAVEFORM_BARS));
                 }
             });
@@ -371,19 +380,126 @@ pub(crate) fn prefetch_track_waveform(track: &Track, waveform_cache: &WaveformCa
     });
 }
 
+// ---------------------------------------------------------------------------
+// Queue ordering (repeat / shuffle)
+// ---------------------------------------------------------------------------
+
+/// Nanosecond clock used to seed shuffle selection. Mixing it in `shuffle_index`
+/// keeps repeated manual skips from walking a predictable arithmetic sequence.
+pub(crate) fn shuffle_seed() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_nanos() as u64)
+        .unwrap_or(0)
+}
+
+/// SplitMix64 finaliser: cheap, deterministic, and good enough to scatter the
+/// indices of a playlist without pulling in an RNG dependency.
+fn mix_seed(seed: u64) -> u64 {
+    let mut mixed = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    mixed ^ (mixed >> 31)
+}
+
+/// A pseudo-random index that is never `current` when the queue has more than
+/// one row. The offset is drawn from `1..len`, so the result wraps without ever
+/// repeating the track that just finished.
+fn shuffled_index(len: usize, current: Option<usize>, seed: u64) -> usize {
+    let mixed = mix_seed(seed);
+    match current {
+        Some(current) if len > 1 => {
+            let offset = 1 + (mixed % (len as u64 - 1)) as usize;
+            (current + offset) % len
+        }
+        _ => (mixed % len as u64) as usize,
+    }
+}
+
+/// The row to play after `current`.
+///
+/// * `repeat_mode == 2` replays the current row on natural auto-advance.
+/// * Shuffle picks a different row when there is more than one row.
+/// * `repeat_mode == 1` wraps at the end; with repeat off an auto-advance at
+///   the end stops, while an explicit Next still wraps.
+pub(crate) fn next_queue_index(
+    current: Option<usize>,
+    len: usize,
+    repeat_mode: i32,
+    shuffle_enabled: bool,
+    is_auto_advance: bool,
+    seed: u64,
+) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let Some(current) = current.filter(|&index| index < len) else {
+        return Some(if shuffle_enabled && len > 1 {
+            shuffled_index(len, None, seed)
+        } else {
+            0
+        });
+    };
+
+    if is_auto_advance && repeat_mode == 2 {
+        return Some(current);
+    }
+    if shuffle_enabled && len > 1 {
+        return Some(shuffled_index(len, Some(current), seed));
+    }
+    if current + 1 < len {
+        return Some(current + 1);
+    }
+    if repeat_mode == 1 || !is_auto_advance {
+        return Some(0);
+    }
+    None
+}
+
+/// The row to play before `current`, mirroring [`next_queue_index`].
+pub(crate) fn prev_queue_index(
+    current: Option<usize>,
+    len: usize,
+    repeat_mode: i32,
+    shuffle_enabled: bool,
+    is_auto_advance: bool,
+    seed: u64,
+) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    let Some(current) = current.filter(|&index| index < len) else {
+        return Some(if shuffle_enabled && len > 1 {
+            shuffled_index(len, None, seed)
+        } else {
+            len - 1
+        });
+    };
+
+    if is_auto_advance && repeat_mode == 2 {
+        return Some(current);
+    }
+    if shuffle_enabled && len > 1 {
+        return Some(shuffled_index(len, Some(current), seed));
+    }
+    if current > 0 {
+        return Some(current - 1);
+    }
+    if repeat_mode == 1 || !is_auto_advance {
+        return Some(len - 1);
+    }
+    None
+}
+
 pub(crate) fn prefetch_next_track(
     app_state: &Arc<Mutex<AppState>>,
     waveform_cache: &WaveformCacheMap,
 ) {
     let next_track = {
         let Ok(s) = app_state.lock() else { return };
-        if s.filtered_tracks.is_empty() {
-            return;
-        }
-        let next_row = match s.current_filtered_row {
-            Some(cur) => (cur + 1) % s.filtered_tracks.len(),
-            None => 0,
-        };
+        let total = s.filtered_tracks.len();
+        let next_row =
+            next_queue_index(s.current_filtered_row, total, 1, false, false, 0).unwrap_or(0);
         s.filtered_tracks
             .get(next_row)
             .and_then(|&idx| s.all_tracks.get(idx))
@@ -401,19 +517,25 @@ pub(crate) fn play_next_track(
     lyric_state: &Arc<Mutex<Vec<LrcLine>>>,
     art_loader: &ArtLoader,
     waveform_cache: &WaveformCacheMap,
+    is_auto_advance: bool,
 ) {
+    let repeat_mode = window.get_repeat_mode();
+    let shuffle_enabled = window.get_shuffle_enabled();
     let next_track_opt = {
         let mut s = match app_state.lock() {
             Ok(guard) => guard,
             Err(_) => return,
         };
-        if s.filtered_tracks.is_empty() {
-            return;
-        }
         let total = s.filtered_tracks.len();
-        let next_row = match s.current_filtered_row {
-            Some(cur) => (cur + 1) % total,
-            None => 0,
+        let Some(next_row) = next_queue_index(
+            s.current_filtered_row,
+            total,
+            repeat_mode,
+            shuffle_enabled,
+            is_auto_advance,
+            shuffle_seed(),
+        ) else {
+            return;
         };
         s.current_filtered_row = Some(next_row);
         s.filtered_tracks
@@ -444,24 +566,23 @@ pub(crate) fn play_prev_track(
     art_loader: &ArtLoader,
     waveform_cache: &WaveformCacheMap,
 ) {
+    let repeat_mode = window.get_repeat_mode();
+    let shuffle_enabled = window.get_shuffle_enabled();
     let prev_track_opt = {
         let mut s = match app_state.lock() {
             Ok(guard) => guard,
             Err(_) => return,
         };
-        if s.filtered_tracks.is_empty() {
-            return;
-        }
         let total = s.filtered_tracks.len();
-        let prev_row = match s.current_filtered_row {
-            Some(cur) => {
-                if cur == 0 {
-                    total - 1
-                } else {
-                    cur - 1
-                }
-            }
-            None => 0,
+        let Some(prev_row) = prev_queue_index(
+            s.current_filtered_row,
+            total,
+            repeat_mode,
+            shuffle_enabled,
+            false,
+            shuffle_seed(),
+        ) else {
+            return;
         };
         s.current_filtered_row = Some(prev_row);
         s.filtered_tracks
@@ -497,16 +618,29 @@ pub(crate) fn play_detail_row(
 ) {
     let Some(w) = window.upgrade() else { return };
     let track = {
-        let Ok(s) = state.lock() else { return };
+        let Ok(mut s) = state.lock() else { return };
         let indices = if from_artist_view {
             &s.artist_detail_tracks
         } else {
             &s.album_detail_tracks
         };
-        indices
+        let track = indices
             .get(row_idx as usize)
             .and_then(|&i| s.all_tracks.get(i))
-            .cloned()
+            .cloned();
+        // Keep Next/Previous and the lyrics guard pointed at the track that was
+        // actually started from the album/artist list.
+        if let Some(ref track) = track {
+            if let Some(row) = s.filtered_tracks.iter().position(|&i| {
+                s.all_tracks
+                    .get(i)
+                    .map(|t| t.audio_path == track.audio_path)
+                    .unwrap_or(false)
+            }) {
+                s.current_filtered_row = Some(row);
+            }
+        }
+        track
     };
     if let Some(track) = track {
         setup_track_for_playback(
@@ -525,6 +659,47 @@ pub(crate) fn play_detail_row(
 // ---------------------------------------------------------------------------
 // Wiring helpers (<150 lines each)
 // ---------------------------------------------------------------------------
+
+/// Saves playback modes without touching the UI thread: loading and writing
+/// settings also reaches the OS credential store, which can block.
+fn persist_playback_modes(repeat_mode: i32, shuffle_enabled: bool) {
+    let repeat_mode = repeat_mode.clamp(0, 2) as u8;
+    thread::spawn(move || {
+        let mut settings = match lyrics_core::load_settings() {
+            Ok(settings) => settings,
+            Err(error) => {
+                eprintln!("Could not load settings for playback mode: {error}");
+                return;
+            }
+        };
+        settings.repeat_mode = repeat_mode;
+        settings.shuffle_enabled = shuffle_enabled;
+        if let Err(error) = lyrics_core::save_settings(&settings) {
+            eprintln!("Could not save playback mode: {error}");
+        }
+    });
+}
+
+pub(crate) fn wire_playback_modes(window: &MainWindow) {
+    {
+        let weak = window.as_weak();
+        window.on_cycle_repeat(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let next = (w.get_repeat_mode().clamp(0, 2) + 1) % 3;
+            w.set_repeat_mode(next);
+            persist_playback_modes(next, w.get_shuffle_enabled());
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_toggle_shuffle(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let next = !w.get_shuffle_enabled();
+            w.set_shuffle_enabled(next);
+            persist_playback_modes(w.get_repeat_mode(), next);
+        });
+    }
+}
 
 pub(crate) fn wire_track_triggers(
     window: &MainWindow,
@@ -661,6 +836,26 @@ pub(crate) fn wire_transport_controls(
     }
     {
         let engine = Arc::clone(audio);
+        let weak = window.as_weak();
+        window.on_stop_playback(move || {
+            if let Ok(mut eng) = engine.lock() {
+                eng.stop();
+            }
+            if let Some(w) = weak.upgrade() {
+                w.set_is_playing(false);
+                w.set_playing_path("".into());
+                w.set_playback_icon("▶".into());
+                w.set_seek_position(0.0);
+                w.set_position_text("00:00".into());
+                w.set_active_line_index(-1);
+                w.set_active_has_words(false);
+                w.set_editor_active_line_index(-1);
+                w.set_editor_is_playing(false);
+            }
+        });
+    }
+    {
+        let engine = Arc::clone(audio);
         let lyrics = Arc::clone(lyric_state);
         let weak = window.as_weak();
         window.on_seek(move |fraction| {
@@ -731,7 +926,7 @@ pub(crate) fn wire_transport_controls(
         let wf = Arc::clone(waveform_cache);
         window.on_next_track(move || {
             if let Some(w) = weak.upgrade() {
-                play_next_track(&w, &state, &audio_eng, &lyr, &art, &wf);
+                play_next_track(&w, &state, &audio_eng, &lyr, &art, &wf, false);
             }
         });
     }
@@ -900,6 +1095,7 @@ pub(crate) fn start_playback_timer(
                 &timer_lyrics,
                 &timer_art_loader,
                 &timer_wf_cache,
+                true,
             );
         }
     });
@@ -915,6 +1111,7 @@ pub(crate) fn wire_playback(
     art_loader: &Arc<ArtLoader>,
     waveform_cache: &WaveformCacheMap,
 ) -> Timer {
+    wire_playback_modes(window);
     wire_track_triggers(
         window,
         app_state,
@@ -955,10 +1152,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn envelope_bars_keeps_the_peak_of_each_window() {
+    fn envelope_bars_preserves_dynamics_without_losing_transients() {
         let envelope = [0.1, 0.2, 0.3, 0.9, 0.4, 0.5, 0.6, 0.7];
-        assert_eq!(envelope_bars(&envelope, 2), vec![0.9, 0.7]);
-        assert_eq!(envelope_bars(&envelope, 8), envelope.to_vec());
+        let bars = envelope_bars(&envelope, 2);
+        assert!((bars[0] - 0.55875).abs() < 1e-6);
+        assert!((bars[1] - 0.6025).abs() < 1e-6);
+        for (actual, expected) in envelope_bars(&envelope, 8).iter().zip(envelope) {
+            assert!((actual - expected).abs() < 1e-6);
+        }
+        assert!(envelope_bars(&envelope, 0).is_empty());
         assert_eq!(envelope_bars(&[], WAVEFORM_BARS).len(), WAVEFORM_BARS);
     }
 
@@ -972,9 +1174,69 @@ pub(crate) mod tests {
         let playing = reactive_bars(&envelope, 0.5, 1.0, true);
         let tallest = playing.iter().copied().fold(0.0f32, f32::max);
         assert!(
-            tallest > 0.4,
+            tallest > 0.28 && tallest < 0.33,
             "the bars at the playhead should be boosted by the live level, got {tallest}"
         );
         assert!((playing[0] - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn next_honours_repeat_off_all_and_one() {
+        // Repeat off stops on a natural track end, but an explicit Next wraps.
+        assert_eq!(next_queue_index(Some(2), 3, 0, false, true, 0), None);
+        assert_eq!(next_queue_index(Some(2), 3, 0, false, false, 0), Some(0));
+
+        // Repeat all wraps on both paths.
+        assert_eq!(next_queue_index(Some(2), 3, 1, false, true, 0), Some(0));
+        assert_eq!(next_queue_index(Some(2), 3, 1, false, false, 0), Some(0));
+
+        // Repeat one replays the same row only on auto-advance; Next still moves.
+        assert_eq!(next_queue_index(Some(2), 3, 2, false, true, 0), Some(2));
+        assert_eq!(next_queue_index(Some(2), 3, 2, false, false, 0), Some(0));
+
+        // Ordinary mid-queue advance is unaffected by mode.
+        assert_eq!(next_queue_index(Some(0), 3, 0, false, true, 0), Some(1));
+
+        // Empty queue and missing current row are handled cleanly.
+        assert_eq!(next_queue_index(None, 0, 0, false, true, 0), None);
+        assert_eq!(next_queue_index(None, 3, 0, false, true, 0), Some(0));
+    }
+
+    #[test]
+    fn prev_honours_repeat_off_all_and_one() {
+        assert_eq!(prev_queue_index(Some(0), 3, 0, false, true, 0), None);
+        assert_eq!(prev_queue_index(Some(0), 3, 0, false, false, 0), Some(2));
+        assert_eq!(prev_queue_index(Some(0), 3, 1, false, true, 0), Some(2));
+        assert_eq!(prev_queue_index(Some(0), 3, 1, false, false, 0), Some(2));
+        assert_eq!(prev_queue_index(Some(0), 3, 2, false, true, 0), Some(0));
+        assert_eq!(prev_queue_index(Some(1), 3, 2, false, false, 0), Some(0));
+        assert_eq!(prev_queue_index(Some(1), 3, 0, false, true, 0), Some(0));
+        assert_eq!(prev_queue_index(None, 0, 0, false, true, 0), None);
+    }
+
+    #[test]
+    fn shuffle_never_picks_the_playing_row() {
+        let len = 7;
+        for current in 0..len {
+            for seed in 0..64 {
+                let next = next_queue_index(Some(current), len, 0, true, true, seed)
+                    .expect("shuffle over a non-empty queue always advances");
+                assert_ne!(next, current);
+                assert!(next < len);
+
+                let prev = prev_queue_index(Some(current), len, 1, true, false, seed)
+                    .expect("shuffle over a non-empty queue always moves");
+                assert_ne!(prev, current);
+                assert!(prev < len);
+            }
+        }
+    }
+
+    #[test]
+    fn shuffle_is_deterministic_for_the_same_seed() {
+        let first = next_queue_index(Some(2), 9, 1, true, false, 42);
+        let second = next_queue_index(Some(2), 9, 1, true, false, 42);
+        assert_eq!(first, second);
+        assert_ne!(first, Some(2));
     }
 }

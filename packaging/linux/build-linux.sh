@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Synced Lyrics GUI - Linux Package Builder (.deb, .AppImage, and portable .tar.gz)
-VERSION="${1:-1.1.0}"
+# Synced Lyrics GUI - Linux Package Builder (.deb, .rpm, .AppImage, and portable .tar.gz)
+VERSION="${1:-1.3.0}"
 TARGET_DIR="${2:-target/release}"
 OUTPUT_DIR="${3:-dist}"
 
@@ -61,6 +61,10 @@ cp "${BINARY_PATH}" "${DEB_STAGE}/usr/bin/synced-lyrics"
 chmod +x "${DEB_STAGE}/usr/bin/synced-lyrics"
 
 cp packaging/linux/synced-lyrics.desktop "${DEB_STAGE}/usr/share/applications/"
+# The .deb installs /usr/bin/synced-lyrics, so winit/Slint derive an app_id and
+# WM_CLASS of "synced-lyrics"; the dock only matches the entry when it agrees.
+sed -i 's/^StartupWMClass=.*/StartupWMClass=synced-lyrics/' \
+    "${DEB_STAGE}/usr/share/applications/synced-lyrics.desktop"
 cp assets/icon.png "${DEB_STAGE}/usr/share/icons/hicolor/512x512/apps/synced-lyrics.png"
 cp LICENSE "${DEB_STAGE}/usr/share/doc/synced-lyrics/copyright"
 cp README.md "${DEB_STAGE}/usr/share/doc/synced-lyrics/"
@@ -72,7 +76,7 @@ Section: sound
 Priority: optional
 Architecture: amd64
 Maintainer: Synced Lyrics GUI contributors <https://github.com/Sandeep2062/Synced-Lyrics-GUI>
-Depends: libc6, libasound2, libfontconfig1
+Depends: libc6, libasound2t64 | libasound2, libfontconfig1, libxkbcommon0
 Description: Blazing-fast desktop application for synchronized LRC lyrics
  A lightweight, high-performance native Slint/Rust desktop application for
  managing, searching, and downloading synchronized and plain-text lyrics for
@@ -82,7 +86,86 @@ EOF
 dpkg-deb --build --root-owner-group "${DEB_STAGE}" "${OUTPUT_DIR}/Synced-Lyrics-linux-amd64.deb"
 
 # ---------------------------------------------------------------------------
-# 3. Universal .AppImage
+# 3. Fedora / RHEL .rpm package
+# ---------------------------------------------------------------------------
+# The RPM is built with rpmbuild against a private top-level directory so the
+# system's rpmbuild tree is never touched. Failures are fatal: CI should notice
+# a broken spec instead of silently shipping a release without the RPM.
+echo "Packaging RPM package (.rpm)..."
+if ! command -v rpmbuild &>/dev/null; then
+    echo "Error: rpmbuild not found. Install the 'rpm' and 'rpm-build' packages" >&2
+    echo "       (Debian/Ubuntu: sudo apt-get install rpm) to build the .rpm." >&2
+    exit 1
+fi
+
+RPM_TOP="${BUILD_DIR}/rpmbuild"
+RPM_SOURCES="${RPM_TOP}/SOURCES"
+RPM_SPECS="${RPM_TOP}/SPECS"
+mkdir -p "${RPM_SOURCES}" "${RPM_SPECS}"
+
+cp "${BINARY_PATH}" "${RPM_SOURCES}/synced-lyrics"
+chmod +x "${RPM_SOURCES}/synced-lyrics"
+cp packaging/linux/synced-lyrics.desktop "${RPM_SOURCES}/synced-lyrics.desktop"
+# The RPM installs /usr/bin/synced-lyrics, so the desktop entry must advertise
+# the matching app_id / WM_CLASS for the dock to associate the running window.
+sed -i 's/^StartupWMClass=.*/StartupWMClass=synced-lyrics/' \
+    "${RPM_SOURCES}/synced-lyrics.desktop"
+cp assets/icon.png "${RPM_SOURCES}/synced-lyrics.png"
+cp LICENSE "${RPM_SOURCES}/LICENSE"
+cp README.md "${RPM_SOURCES}/README.md"
+
+cat > "${RPM_SPECS}/synced-lyrics.spec" <<EOF
+%global _build_id_links none
+%global __os_install_post %{nil}
+
+Name:           synced-lyrics
+Version:        ${VERSION}
+Release:        1%{?dist}
+Summary:        Blazing-fast desktop application for synchronized LRC lyrics
+License:        MIT
+URL:            https://github.com/Sandeep2062/Synced-Lyrics-GUI
+BuildArch:      x86_64
+Requires:       alsa-lib, fontconfig, libxkbcommon
+
+%description
+A lightweight, high-performance native Slint/Rust desktop application for
+managing, searching, and downloading synchronized and plain-text lyrics for
+local music libraries.
+
+%install
+mkdir -p %{buildroot}/usr/bin
+mkdir -p %{buildroot}/usr/share/applications
+mkdir -p %{buildroot}/usr/share/icons/hicolor/512x512/apps
+mkdir -p %{buildroot}/usr/share/doc/synced-lyrics
+install -m 0755 %{_sourcedir}/synced-lyrics %{buildroot}/usr/bin/synced-lyrics
+install -m 0644 %{_sourcedir}/synced-lyrics.desktop %{buildroot}/usr/share/applications/synced-lyrics.desktop
+install -m 0644 %{_sourcedir}/synced-lyrics.png %{buildroot}/usr/share/icons/hicolor/512x512/apps/synced-lyrics.png
+install -m 0644 %{_sourcedir}/LICENSE %{buildroot}/usr/share/doc/synced-lyrics/LICENSE
+install -m 0644 %{_sourcedir}/README.md %{buildroot}/usr/share/doc/synced-lyrics/README.md
+
+%files
+/usr/bin/synced-lyrics
+/usr/share/applications/synced-lyrics.desktop
+/usr/share/icons/hicolor/512x512/apps/synced-lyrics.png
+/usr/share/doc/synced-lyrics/LICENSE
+/usr/share/doc/synced-lyrics/README.md
+
+%changelog
+EOF
+
+rpmbuild -bb --target x86_64 \
+    --define "_topdir ${PWD}/${RPM_TOP}" \
+    "${RPM_SPECS}/synced-lyrics.spec"
+
+RPM_BUILT="$(find "${RPM_TOP}/RPMS/x86_64" -maxdepth 1 -name '*.rpm' -print -quit 2>/dev/null || true)"
+if [[ -z "${RPM_BUILT}" ]]; then
+    echo "Error: rpmbuild produced no RPM under ${RPM_TOP}/RPMS/x86_64" >&2
+    exit 1
+fi
+cp "${RPM_BUILT}" "${OUTPUT_DIR}/Synced-Lyrics-linux-x86_64.rpm"
+
+# ---------------------------------------------------------------------------
+# 4. Universal .AppImage
 # ---------------------------------------------------------------------------
 echo "Packaging AppImage..."
 APP_DIR="${BUILD_DIR}/AppDir"
@@ -90,8 +173,12 @@ mkdir -p "${APP_DIR}/usr/bin"
 mkdir -p "${APP_DIR}/usr/share/applications"
 mkdir -p "${APP_DIR}/usr/share/icons/hicolor/512x512/apps"
 
-cp "${BINARY_PATH}" "${APP_DIR}/usr/bin/lyrics-desktop"
-chmod +x "${APP_DIR}/usr/bin/lyrics-desktop"
+# synced-lyrics.desktop declares Exec=synced-lyrics, so the payload binary must
+# live at AppDir/usr/bin/synced-lyrics. A lyrics-desktop symlink keeps the old
+# name working for anyone who looks for it.
+cp "${BINARY_PATH}" "${APP_DIR}/usr/bin/synced-lyrics"
+chmod +x "${APP_DIR}/usr/bin/synced-lyrics"
+ln -sf synced-lyrics "${APP_DIR}/usr/bin/lyrics-desktop"
 cp packaging/linux/synced-lyrics.desktop "${APP_DIR}/synced-lyrics.desktop"
 cp packaging/linux/synced-lyrics.desktop "${APP_DIR}/usr/share/applications/synced-lyrics.desktop"
 cp assets/icon.png "${APP_DIR}/synced-lyrics.png"
@@ -103,24 +190,24 @@ cat > "${APP_DIR}/AppRun" <<'EOF'
 HERE="$(dirname "$(readlink -f "${0}")")"
 export PATH="${HERE}/usr/bin:${PATH}"
 export LD_LIBRARY_PATH="${HERE}/usr/lib:${LD_LIBRARY_PATH:-}"
-exec "${HERE}/usr/bin/lyrics-desktop" "$@"
+exec "${HERE}/usr/bin/synced-lyrics" "$@"
 EOF
-chmod +x "${APP_DIR}/AppRun"
+chmod -R a+rX "${APP_DIR}"
+chmod a+rx "${APP_DIR}/AppRun" "${APP_DIR}/usr/bin/synced-lyrics"
 
-# Download appimagetool if not available
-if ! command -v appimagetool &>/dev/null; then
+# Download appimagetool if not already on PATH. A failed download is fatal:
+# a missing tool must not produce a release without an AppImage.
+APPIMAGETOOL="$(command -v appimagetool || true)"
+if [[ -z "${APPIMAGETOOL}" ]]; then
     echo "Downloading appimagetool..."
-    curl -fsSL -o "${BUILD_DIR}/appimagetool" "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage" || true
-    if [[ -f "${BUILD_DIR}/appimagetool" ]]; then
-        chmod +x "${BUILD_DIR}/appimagetool"
-    fi
+    APPIMAGETOOL="${BUILD_DIR}/appimagetool"
+    curl -fsSL -o "${APPIMAGETOOL}" "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+    chmod +x "${APPIMAGETOOL}"
 fi
 
-if command -v appimagetool &>/dev/null; then
-    ARCH=x86_64 appimagetool "${APP_DIR}" "${OUTPUT_DIR}/Synced-Lyrics-linux-x86_64.AppImage"
-elif [[ -x "${BUILD_DIR}/appimagetool" ]]; then
-    ARCH=x86_64 "${BUILD_DIR}/appimagetool" --appimage-extract-and-run "${APP_DIR}" "${OUTPUT_DIR}/Synced-Lyrics-linux-x86_64.AppImage" || true
-fi
+# APPIMAGE_EXTRACT_AND_RUN=1 lets the tool run on hosts without FUSE (CI
+# containers); failures stay fatal so packaging problems are visible.
+APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 "${APPIMAGETOOL}" "${APP_DIR}" "${OUTPUT_DIR}/Synced-Lyrics-linux-x86_64.AppImage"
 
 echo "Linux packaging complete in ${OUTPUT_DIR}:"
 ls -la "${OUTPUT_DIR}"

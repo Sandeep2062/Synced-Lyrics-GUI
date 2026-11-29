@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { CoverTile, IconButton, StatusPill } from "components.slint";
+import { CoverTile, IconButton, StatusPill, TooltipHost } from "components.slint";
 import { AppHeader } from "header.slint";
 import { PlayerBar } from "player_bar.slint";
 import { SideLyricsPanel, LyricLine, LyricWord } from "side_lyrics_panel.slint";
@@ -9,14 +9,17 @@ import { TracksView, TrackData } from "tracks_view.slint";
 import { AlbumsView, AlbumData } from "albums_view.slint";
 import { ArtistsView, ArtistData } from "artists_view.slint";
 import { SettingsView } from "settings_view.slint";
-import { HealthView, HealthTrackRow, HealthResultLog, PreviewDiffItem } from "health_view.slint";
+import { HealthView, HealthTrackRow, HealthResultLog } from "health_view.slint";
+import { HealthPreviewDialog, PreviewDiffItem } from "health_preview_dialog.slint";
 import { ManageDirectoriesDialog } from "manage_directories.slint";
+import { LyricsProviderChooser, ProviderCandidate, ProviderSearchState } from "lyrics_provider_chooser.slint";
+import { LyricsEditor, EditorSyncedLine, EditorPlainLine } from "lyrics_editor.slint";
 import { BatchDownloadDialog, BatchLogEntry, BatchStats } from "batch_download_dialog.slint";
 import { BatchDownloadPill } from "batch_download_pill.slint";
 import { DownloadsView, ProviderStatus, DownloadStats } from "downloads_view.slint";
 import { LogsView, LogEntry } from "logs_view.slint";
 
-export { TrackData, AlbumData, ArtistData, LyricLine, LyricWord, BatchLogEntry, BatchStats, HealthTrackRow, HealthResultLog, PreviewDiffItem, ProviderStatus, DownloadStats, LogEntry }
+export { TrackData, AlbumData, ArtistData, LyricLine, LyricWord, BatchLogEntry, BatchStats, HealthTrackRow, HealthResultLog, PreviewDiffItem, ProviderStatus, DownloadStats, LogEntry, ProviderCandidate, ProviderSearchState, EditorSyncedLine, EditorPlainLine }
 
 export component MainWindow inherits Window {
     title: "Synced Lyrics";
@@ -44,9 +47,138 @@ export component MainWindow inherits Window {
     private property <length> queue-offset: root.queue-visible ? 340px : 0px;
     animate queue-offset { duration: 260ms; easing: ease-in-out; }
 
+    // Set by Ctrl+F so the Tracks tab can move focus into its search box once it
+    // is the active view (the field does not exist while another tab is shown).
+    private property <bool> tracks-focus-pending: false;
+
+    private property <bool> batch-pill-visible: (root.batch-is-running || (root.batch-is-finished && root.batch-download-stage == 1 && !root.batch-pill-dismissed)) && !root.batch-download-open && !root.chooser-open && !root.editor-open && !root.directories-open && !root.health-preview-modal-open;
+
+    private property <bool> tab-content-ready: true;
+    changed active-tab => {
+        root.tab-content-ready = false;
+        tab_motion_timer.running = false;
+        tab_motion_timer.running = true;
+    }
+    tab_motion_timer := Timer {
+        interval: 1ms;
+        running: false;
+        triggered() => {
+            self.running = false;
+            root.tab-content-ready = true;
+        }
+    }
+
+    // A terminal action message ("No matching lyrics found.", "Track match found.",
+    // "No better track match found.") used to stay on screen until the next action,
+    // which made a finished search look permanently stuck. Keep the message for a
+    // short read window, then clear it. Busy and error states are left to the action
+    // that produced them so a failure is never swallowed.
+    changed lyrics-action-status => {
+        action_status_timer.running = false;
+        sticky_status_timer.running = false;
+        if root.lyrics-action-status != "" && !root.lyrics-action-is-busy && !root.lyrics-action-is-error {
+            if root.lyrics-action-sticky {
+                sticky_status_timer.running = true;
+            } else {
+                action_status_timer.running = true;
+            }
+        }
+    }
+    action_status_timer := Timer {
+        interval: 5s;
+        running: false;
+        triggered() => {
+            self.running = false;
+            if !root.lyrics-action-sticky && !root.lyrics-action-is-busy && !root.lyrics-action-is-error {
+                root.lyrics-action-status = "";
+            }
+        }
+    }
+    sticky_status_timer := Timer {
+        interval: 15s;
+        running: false;
+        triggered() => {
+            self.running = false;
+            if !root.lyrics-action-is-busy && !root.lyrics-action-is-error {
+                root.lyrics-action-status = "";
+                root.lyrics-action-sticky = false;
+            }
+        }
+    }
+
     forward-focus: lyrics_key_scope;
     lyrics_key_scope := FocusScope {
         key-pressed(event) => {
+            // The provider chooser owns transport keys while it is open:
+            // Space auditions, arrows browse/seek, Enter accepts, Esc closes.
+            if root.chooser-open {
+                if event.text == Key.Escape {
+                    root.chooser-close();
+                    return EventResult.accept;
+                }
+                if event.text == " " {
+                    root.chooser-toggle-preview();
+                    return EventResult.accept;
+                }
+                if event.text == Key.UpArrow {
+                    if root.chooser-selected-index > 0 {
+                        root.chooser-select(root.chooser-selected-index - 1);
+                    }
+                    return EventResult.accept;
+                }
+                if event.text == Key.DownArrow {
+                    if root.chooser-selected-index + 1 < root.chooser-candidates.length {
+                        root.chooser-select(root.chooser-selected-index + 1);
+                    }
+                    return EventResult.accept;
+                }
+                if event.text == Key.LeftArrow {
+                    root.chooser-seek-preview(Math.max(0.0, root.chooser-preview-position - 5.0));
+                    return EventResult.accept;
+                }
+                if event.text == Key.RightArrow {
+                    root.chooser-seek-preview(root.chooser-preview-position + 5.0);
+                    return EventResult.accept;
+                }
+                if event.text == Key.Return {
+                    if !root.chooser-is-searching && !root.chooser-is-applying
+                        && root.chooser-candidates.length > 0 {
+                        root.chooser-apply();
+                    }
+                    return EventResult.accept;
+                }
+                return EventResult.reject;
+            }
+
+            // The Health preview is modal: Escape dismisses it, Enter applies
+            // when there is something to apply, and no transport key may reach
+            // the player behind it.
+            if root.health-preview-modal-open {
+                if event.text == Key.Escape {
+                    root.health-cancel-preview();
+                    return EventResult.accept;
+                }
+                if event.text == Key.Return && !root.health-preview-is-loading
+                    && root.health-preview-items.length > 0
+                    && !(root.health-preview-items.length == 1
+                        && root.health-preview-items[0].action-label == "View Lyrics") {
+                    root.health-apply-fixes();
+                    return EventResult.accept;
+                }
+                return EventResult.reject;
+            }
+
+            // The editor owns the keyboard while it is open: typing in a line
+            // must not trigger transport or offset shortcuts, and Escape closes
+            // the editor like the other full-window overlays.
+            if root.editor-open {
+                if event.text == Key.Escape {
+                    root.editor-close();
+                    return EventResult.accept;
+                }
+                return EventResult.reject;
+            }
+
             // Per-track offset adjustment shortcuts when lyrics or now-playing is visible
             if root.lyrics-visible || root.now-playing-visible {
                 if event.text == "[" {
@@ -81,7 +213,7 @@ export component MainWindow inherits Window {
                     root.set-lyrics-offset(0);
                     return EventResult.accept;
                 }
-                if event.text == "s" || event.text == "S" {
+                if (event.text == "s" || event.text == "S") && event.modifiers.shift {
                     if root.lyrics-offset-ms != 0 {
                         root.write-lyrics-offset-to-file();
                         return EventResult.accept;
@@ -99,6 +231,10 @@ export component MainWindow inherits Window {
                     root.mini-player-mode = false;
                     return EventResult.accept;
                 }
+                if root.directories-open {
+                    root.close-directories();
+                    return EventResult.accept;
+                }
                 if root.lyrics-visible {
                     root.lyrics-visible = false;
                     return EventResult.accept;
@@ -106,6 +242,46 @@ export component MainWindow inherits Window {
                 if root.queue-visible {
                     root.queue-visible = false;
                     return EventResult.accept;
+                }
+            }
+
+            // Dialogs without their own transport must not start playback behind
+            // their backdrop.
+            if root.batch-download-open || root.directories-open || root.health-preview-modal-open {
+                return EventResult.reject;
+            }
+
+            // Library navigation shortcuts. Ctrl+F jumps to the Tracks tab and
+            // focuses its search box; the number keys 1-5 switch tabs. Both are
+            // suppressed while a modal owns the keyboard.
+            if !root.batch-download-open && !root.directories-open
+                && !root.health-preview-modal-open && !root.chooser-open && !root.editor-open {
+                if event.modifiers.control && (event.text == "f" || event.text == "F") {
+                    root.active-tab = 0;
+                    root.tracks-focus-pending = true;
+                    return EventResult.accept;
+                }
+                if !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
+                    if event.text == "1" {
+                        root.active-tab = 0;
+                        return EventResult.accept;
+                    }
+                    if event.text == "2" {
+                        root.active-tab = 1;
+                        return EventResult.accept;
+                    }
+                    if event.text == "3" {
+                        root.active-tab = 2;
+                        return EventResult.accept;
+                    }
+                    if event.text == "4" {
+                        root.active-tab = 3;
+                        return EventResult.accept;
+                    }
+                    if event.text == "5" {
+                        root.active-tab = 4;
+                        return EventResult.accept;
+                    }
                 }
             }
 
@@ -120,6 +296,26 @@ export component MainWindow inherits Window {
             // Global player keyboard navigation
             if event.text == " " {
                 root.play-pause();
+                return EventResult.accept;
+            }
+            if event.text == "s" || event.text == "S" {
+                root.stop-playback();
+                return EventResult.accept;
+            }
+            if event.text == "n" || event.text == "N" {
+                root.next-track();
+                return EventResult.accept;
+            }
+            if event.text == "b" || event.text == "B" {
+                root.prev-track();
+                return EventResult.accept;
+            }
+            if event.modifiers.control && event.text == Key.RightArrow {
+                root.next-track();
+                return EventResult.accept;
+            }
+            if event.modifiers.control && event.text == Key.LeftArrow {
+                root.prev-track();
                 return EventResult.accept;
             }
             if event.text == Key.LeftArrow {
@@ -193,13 +389,19 @@ export component MainWindow inherits Window {
     in-out property <float> volume: 0.7;
     in-out property <bool> is-muted: false;
     in-out property <bool> is-playing: false;
+    in-out property <string> playing-path: "";
     in-out property <bool> has-track: false;
     in-out property <bool> has-lyrics: false;
     in-out property <image> track-cover;
     in-out property <bool> has-cover: false;
     in-out property <[float]> waveform-data: [];
+    // Identity guard for background waveform decoding when tracks are skipped.
+    in-out property <string> waveform-track-path: "";
+    in-out property <int> repeat-mode: 0;
+    in-out property <bool> shuffle-enabled: false;
     
     callback play-pause();
+    callback stop-playback();
     callback seek(float);
     callback rewind();
     callback forward();
@@ -208,6 +410,8 @@ export component MainWindow inherits Window {
     callback volume-changed(float);
     callback toggle-mute();
     callback play-queue-track(int);
+    callback cycle-repeat();
+    callback toggle-shuffle();
     
     // Lyrics Panel properties
     in-out property <bool> lyrics-visible: false;
@@ -217,6 +421,9 @@ export component MainWindow inherits Window {
     in-out property <[LyricLine]> lyrics-lines: [];
     in-out property <string> lyrics-plain-text: "";
     in-out property <string> lyrics-status: "";
+    // Audio file the currently displayed lyrics belong to. Seeking a lyric line
+    // must never touch a different track the player happens to have loaded.
+    in-out property <string> lyrics-track-path: "";
     in-out property <bool> lyrics-has-identification-suggestion: false;
     in-out property <string> lyrics-suggested-artist: "";
     in-out property <string> lyrics-suggested-title: "";
@@ -224,6 +431,10 @@ export component MainWindow inherits Window {
     in-out property <int> lyrics-suggestion-confidence: 0;
     in-out property <string> lyrics-suggestion-reason: "";
     in-out property <bool> lyrics-is-identifying: false;
+    in-out property <string> lyrics-action-status: "";
+    in-out property <bool> lyrics-action-is-error: false;
+    in-out property <bool> lyrics-action-is-busy: false;
+    in-out property <bool> lyrics-action-sticky: false;
     in-out property <int> lyrics-offset-ms: 0;
     in-out property <bool> active-has-words: false;
     in-out property <[LyricWord]> active-words-row1: [];
@@ -233,6 +444,7 @@ export component MainWindow inherits Window {
     callback seek-to-line(int);
     callback copy-lyrics();
     callback fetch-current-lyrics();
+    callback delete-current-lyrics();
     callback identify-current-track();
     callback accept-current-identification();
     callback ignore-current-identification();
@@ -245,13 +457,21 @@ export component MainWindow inherits Window {
     in-out property <string> search-text: "";
     in-out property <int> status-filter: 0;
     in-out property <string> tracks-summary: "";
+    in-out property <int> tracks-sort-mode: 0;
+    in-out property <bool> tracks-sort-ascending: true;
     
     callback select-track(int);
     callback play-track(int);
     callback fetch-track(int);
     callback identify-track(int);
+    callback choose-lyrics-for-track(int);
+    callback delete-track-lyrics(int);
+    callback health-choose-lyrics-by-path(string);
+    callback health-fetch-lyrics-by-path(string);
+    callback health-delete-lyrics-by-path(string);
     callback search-changed(string);
     callback filter-changed(int);
+    callback sort-changed(int, bool);
     
     // AlbumsView properties
     in-out property <[AlbumData]> albums: [];
@@ -290,6 +510,7 @@ export component MainWindow inherits Window {
     in-out property <int> settings-cache-period-idx: 1;
     in-out property <bool> settings-scan-on-startup: false;
     in-out property <bool> settings-backup-before-overwrite: true;
+    in-out property <bool> settings-embed-lyrics-in-tags: false;
     in-out property <string> settings-status: "";
     in-out property <string> updates-status: "";
     in-out property <bool> updates-checking: false;
@@ -333,6 +554,8 @@ export component MainWindow inherits Window {
     in-out property <bool> health-is-paused: false;
     in-out property <float> health-progress: 0.0;
     in-out property <string> health-progress-text: "0 / 0";
+    in-out property <string> health-elapsed-text: "";
+    in-out property <string> health-eta-text: "";
     in-out property <string> health-current-track-text: "";
     in-out property <int> health-active-view-tab: 0;
     in-out property <int> health-issue-filter: 0;
@@ -342,7 +565,11 @@ export component MainWindow inherits Window {
     in-out property <bool> health-preview-modal-open: false;
     in-out property <[PreviewDiffItem]> health-preview-items: [];
     in-out property <int> health-preview-selected-index: 0;
+    in-out property <bool> health-preview-is-loading: false;
+    in-out property <string> health-preview-loading-text: "";
+    in-out property <float> health-preview-loading-progress: 0.0;
 
+    callback health-play-issue(int);
     callback health-re-audit();
     callback health-fix-all-safe();
     callback health-preview-single-issue(int);
@@ -357,12 +584,85 @@ export component MainWindow inherits Window {
     callback health-view-tab-changed(int);
     callback health-select-preview-item(int);
     callback health-toggle-backup(bool);
+    callback health-mark-track-good(string);
     
     // Manage-directories overlay
     in-out property <bool> directories-open: false;
+    in-out property <bool> directories-scanning: false;
+    in-out property <string> directories-scan-status: "";
     callback add-directory();
     callback remove-directory(int);
     callback close-directories();
+
+    // Multi-provider lyrics chooser
+    in-out property <bool> chooser-open: false;
+    in-out property <string> chooser-track-title: "";
+    in-out property <string> chooser-track-artist: "";
+    in-out property <string> chooser-track-album: "";
+    in-out property <image> chooser-track-cover;
+    in-out property <bool> chooser-track-has-cover: false;
+    in-out property <string> chooser-search-title: "";
+    in-out property <string> chooser-search-artist: "";
+    in-out property <string> chooser-search-album: "";
+    in-out property <string> chooser-selected-platform: "all";
+    in-out property <bool> chooser-is-searching: false;
+    in-out property <bool> chooser-is-applying: false;
+    in-out property <string> chooser-search-status: "";
+    in-out property <[ProviderCandidate]> chooser-candidates: [];
+    in-out property <[ProviderSearchState]> chooser-provider-states: [];
+    in-out property <int> chooser-selected-index: 0;
+    in-out property <string> chooser-current-lyrics: "";
+    in-out property <int> chooser-body-mode: 0;
+    in-out property <[LyricLine]> chooser-preview-lines: [];
+    in-out property <float> chooser-preview-position: 0.0;
+    in-out property <float> chooser-preview-duration: 0.0;
+    in-out property <bool> chooser-preview-playing: false;
+    in-out property <int> chooser-preview-active-line: -1;
+    callback choose-lyrics-for-current();
+    callback chooser-select(int);
+    callback chooser-apply();
+    callback chooser-close();
+    callback chooser-re-search();
+    callback chooser-custom-search(string, string, string, string);
+    callback chooser-identify-track();
+    callback chooser-toggle-preview();
+    callback chooser-seek-preview(float);
+
+    // Dedicated Lyrics Editor (LRCGET style)
+    in-out property <bool> editor-open: false;
+    in-out property <string> editor-track-title: "";
+    in-out property <string> editor-track-artist: "";
+    in-out property <string> editor-audio-path: "";
+    in-out property <int> editor-mode: 1;
+    in-out property <string> editor-plain-text: "";
+    in-out property <[EditorPlainLine]> editor-plain-lines: [];
+    in-out property <[EditorSyncedLine]> editor-synced-lines: [];
+    in-out property <float> editor-current-time: 0.0;
+    in-out property <float> editor-total-duration: 0.0;
+    in-out property <bool> editor-is-playing: false;
+    in-out property <bool> editor-is-dirty: false;
+    in-out property <int> editor-active-line-index: -1;
+    in-out property <string> editor-status-message: "";
+    in-out property <bool> editor-status-is-error: false;
+    callback edit-lyrics-for-current();
+    callback edit-lyrics-for-track(int);
+    callback edit-lyrics-by-path(string);
+    callback editor-close();
+    callback editor-save();
+    callback editor-toggle-play();
+    callback editor-seek(float);
+    callback editor-set-line-time(int);
+    callback editor-nudge-line-time(int, float);
+    callback editor-edit-line-text(int, string);
+    callback editor-add-line();
+    callback editor-delete-line(int);
+    callback editor-shift-all(float);
+    callback editor-plain-text-changed(string);
+    callback editor-convert-mode(int);
+    callback editor-edit-plain-line(int, string);
+    callback editor-add-plain-line();
+    callback editor-delete-plain-line(int);
+    callback editor-apply-freeform-text(string);
 
     // Batch download modal
     in-out property <bool> batch-download-open: false;
@@ -371,6 +671,7 @@ export component MainWindow inherits Window {
     in-out property <int> batch-missing-count: 0;
     in-out property <int> batch-plain-count: 0;
     in-out property <int> batch-suspicious-count: 0;
+    in-out property <string> batch-scope-label: "";
     in-out property <string> batch-mode-title: "";
     in-out property <string> batch-phase-text: "Rescanning music directories...";
     in-out property <string> batch-current-track: "";
@@ -378,11 +679,33 @@ export component MainWindow inherits Window {
     in-out property <string> batch-live-provider: "";
     in-out property <float> batch-progress: 0.0;
     in-out property <string> batch-progress-text: "0/0";
+    in-out property <string> batch-elapsed-text: "Elapsed: 00:00";
+    in-out property <string> batch-eta-text: "Remaining: --:--";
     in-out property <BatchStats> batch-stats: { total: 0, processed: 0, remaining: 0, synced: 0, plain: 0, not-found: 0, errors: 0 };
     in-out property <[BatchLogEntry]> batch-logs: [];
     in-out property <bool> batch-is-running: false;
     in-out property <bool> batch-is-paused: false;
     in-out property <bool> batch-is-finished: false;
+    in-out property <bool> batch-pill-dismissed: false;
+
+    // The finished pill is informational, so it fades away on its own. Reset on
+    // every change so a later run always gets its full read window.
+    changed batch-is-finished => {
+        batch_pill_dismiss_timer.running = false;
+        if root.batch-is-finished {
+            batch_pill_dismiss_timer.running = true;
+        }
+    }
+    batch_pill_dismiss_timer := Timer {
+        interval: 10s;
+        running: false;
+        triggered() => {
+            self.running = false;
+            if !root.batch-is-running && root.batch-is-finished {
+                root.batch-pill-dismissed = true;
+            }
+        }
+    }
 
     callback batch-start-mode(int);
     callback batch-pause-resume();
@@ -398,10 +721,12 @@ export component MainWindow inherits Window {
     callback fix-offset-tag();
     callback fix-offset-rewrite();
     callback replace-lyrics();
+    callback mark-current-lyrics-good();
     
     VerticalLayout {
         // Row 0: Header
         AppHeader {
+            z: 10;
             active-tab: root.active-tab;
             tab-changed(idx) => { root.active-tab = idx; }
             manage-directories => { root.manage-directories(); }
@@ -423,26 +748,39 @@ export component MainWindow inherits Window {
 
             // Main View Area (Tracks / Albums / Artists / Settings)
             Rectangle {
-                x: 0;
+                x: root.tab-content-ready ? 0px : 6px;
                 y: 0;
                 width: parent.width - (root.lyrics-visible ? root.lyrics-offset : (root.queue-visible ? root.queue-offset : 0px));
                 height: 100%;
                 clip: true;
+                opacity: root.tab-content-ready ? 1.0 : 0.92;
+                animate x, opacity { duration: 180ms; easing: ease-out; }
 
                 if root.active-tab == 0: TracksView {
                     tracks: root.tracks;
+                    playing-path: root.playing-path;
+                    is-playing: root.is-playing;
+                    focus-pending <=> root.tracks-focus-pending;
                     search-text <=> root.search-text;
                     status-filter <=> root.status-filter;
                     summary: root.tracks-summary;
+                    sort-mode <=> root.tracks-sort-mode;
+                    sort-ascending <=> root.tracks-sort-ascending;
                     select-track(idx) => { root.select-track(idx); }
                     play-track(idx) => { root.play-track(idx); }
                     fetch-track(idx) => { root.fetch-track(idx); }
                     identify-track(idx) => { root.identify-track(idx); }
+                    choose-lyrics(idx) => { root.choose-lyrics-for-track(idx); }
+                    edit-track(idx) => { root.edit-lyrics-for-track(idx); }
+                    delete-track-lyrics(idx) => { root.delete-track-lyrics(idx); }
                     search-changed(t) => { root.search-changed(t); }
                     filter-changed(idx) => { root.filter-changed(idx); }
+                    sort-changed(mode, asc) => { root.sort-changed(mode, asc); }
                 }
                 if root.active-tab == 1: AlbumsView {
                     albums: root.albums;
+                    playing-path: root.playing-path;
+                    is-playing: root.is-playing;
                     album-rows: root.album-rows;
                     is-detail-mode: root.album-detail-mode;
                     selected-album-index: root.selected-album-index;
@@ -456,6 +794,8 @@ export component MainWindow inherits Window {
                 }
                 if root.active-tab == 2: ArtistsView {
                     artists: root.artists;
+                    playing-path: root.playing-path;
+                    is-playing: root.is-playing;
                     selected-artist-index: root.selected-artist-index;
                     artist-tracks: root.artist-tracks;
                     select-artist(idx) => { root.select-artist(idx); }
@@ -478,21 +818,18 @@ export component MainWindow inherits Window {
                     is-paused: root.health-is-paused;
                     progress: root.health-progress;
                     progress-text: root.health-progress-text;
-                    current-track-text: root.health-current-track-text;
+                    elapsed-text: root.health-elapsed-text;
+                    eta-text: root.health-eta-text;
+                    current-track-text <=> root.health-current-track-text;
                     active-view-tab <=> root.health-active-view-tab;
                     issue-filter <=> root.health-issue-filter;
                     search-text <=> root.health-search-text;
                     issues: root.health-issues;
                     result-logs: root.health-result-logs;
-                    preview-modal-open <=> root.health-preview-modal-open;
-                    preview-items: root.health-preview-items;
-                    preview-selected-index <=> root.health-preview-selected-index;
-                    backup-enabled <=> root.settings-backup-before-overwrite;
+                    play-issue(idx) => { root.health-play-issue(idx); }
                     re-audit => { root.health-re-audit(); }
                     fix-all-safe => { root.health-fix-all-safe(); }
                     preview-single-issue(idx) => { root.health-preview-single-issue(idx); }
-                    apply-fixes => { root.health-apply-fixes(); }
-                    cancel-preview => { root.health-cancel-preview(); }
                     resume-batch => { root.health-resume-batch(); }
                     dismiss-resumable => { root.health-dismiss-resumable(); }
                     pause-resume-batch => { root.health-pause-resume-batch(); }
@@ -500,8 +837,11 @@ export component MainWindow inherits Window {
                     filter-changed(idx) => { root.health-filter-changed(idx); }
                     search-changed(t) => { root.health-search-changed(t); }
                     view-tab-changed(idx) => { root.health-view-tab-changed(idx); }
-                    select-preview-item(idx) => { root.health-select-preview-item(idx); }
-                    toggle-backup(b) => { root.health-toggle-backup(b); }
+                    choose-lyrics-by-path(path) => { root.health-choose-lyrics-by-path(path); }
+                    fetch-lyrics-by-path(path) => { root.health-fetch-lyrics-by-path(path); }
+                    edit-lyrics-by-path(path) => { root.edit-lyrics-by-path(path); }
+                    delete-lyrics-by-path(path) => { root.health-delete-lyrics-by-path(path); }
+                    mark-track-good(path) => { root.health-mark-track-good(path); }
                 }
                 if root.active-tab == 4: SettingsView {
                     lrclib-url <=> root.settings-lrclib-url;
@@ -516,6 +856,10 @@ export component MainWindow inherits Window {
                     cache-period-idx <=> root.settings-cache-period-idx;
                     scan-on-startup <=> root.settings-scan-on-startup;
                     backup-before-overwrite <=> root.settings-backup-before-overwrite;
+                    // `is-dark` is not passed here: both this window and the
+                    // SettingsView alias `Theme.is-dark`, so one toggle repaints
+                    // the whole window and reads back through `get_is_dark()`.
+                    embed-lyrics-in-tags <=> root.settings-embed-lyrics-in-tags;
                     settings-status: root.settings-status;
                     updates-status: root.updates-status;
                     updates-checking: root.updates-checking;
@@ -571,6 +915,9 @@ export component MainWindow inherits Window {
                 suggestion-confidence: root.lyrics-suggestion-confidence;
                 suggestion-reason: root.lyrics-suggestion-reason;
                 is-identifying: root.lyrics-is-identifying;
+                action-status: root.lyrics-action-status;
+                action-is-error: root.lyrics-action-is-error;
+                action-is-busy: root.lyrics-action-is-busy;
                 lyrics-offset-ms: root.lyrics-offset-ms;
                 active-has-words: root.active-has-words;
                 active-words-row1: root.active-words-row1;
@@ -584,12 +931,16 @@ export component MainWindow inherits Window {
                 fix-offset-tag => { root.fix-offset-tag(); }
                 fix-offset-rewrite => { root.fix-offset-rewrite(); }
                 replace-lyrics => { root.replace-lyrics(); }
+                compare-providers => { root.choose-lyrics-for-current(); }
+                edit-lyrics => { root.edit-lyrics-for-current(); }
+                delete-lyrics => { root.delete-current-lyrics(); }
                 identify-track => { root.identify-current-track(); }
                 accept-identification => { root.accept-current-identification(); }
                 ignore-identification => { root.ignore-current-identification(); }
                 adjust-offset(delta) => { root.adjust-lyrics-offset(delta); }
                 set-offset(val) => { root.set-lyrics-offset(val); }
                 write-offset-to-file => { root.write-lyrics-offset-to-file(); }
+                mark-good => { root.mark-current-lyrics-good(); }
             }
 
             // Right: Animated Slide-over Play Queue Drawer
@@ -602,14 +953,20 @@ export component MainWindow inherits Window {
                 is-open: root.queue-visible;
                 queue-tracks: root.queue-tracks;
                 current-queue-index: root.current-queue-index;
+                playing-path: root.playing-path;
+                is-playing: root.is-playing;
                 now-playing-title: root.track-title;
                 now-playing-artist: root.track-subtitle;
                 now-playing-cover: root.track-cover;
                 now-playing-has-cover: root.has-cover;
+                repeat-mode: root.repeat-mode;
+                shuffle-enabled: root.shuffle-enabled;
 
                 close => { root.queue-visible = false; }
                 play-track(idx) => { root.play-queue-track(idx); }
                 clear-queue => { root.queue-tracks = []; }
+                cycle-repeat => { root.cycle-repeat(); }
+                toggle-shuffle => { root.toggle-shuffle(); }
             }
 
             // Fullscreen Now Playing Stage Overlay
@@ -642,9 +999,13 @@ export component MainWindow inherits Window {
                 active-words-row2: root.active-words-row2;
                 lyrics-offset-ms: root.lyrics-offset-ms;
                 offset-save-status: root.lyrics-offset-save-status;
+                action-status: root.lyrics-action-status;
+                action-is-error: root.lyrics-action-is-error;
+                action-is-busy: root.lyrics-action-is-busy;
 
                 close => { root.now-playing-visible = false; }
                 play-pause => { root.play-pause(); }
+                stop-playback => { root.stop-playback(); }
                 seek(val) => { root.seek(val); }
                 rewind => { root.rewind(); }
                 forward => { root.forward(); }
@@ -654,6 +1015,10 @@ export component MainWindow inherits Window {
                 toggle-mute => { root.toggle-mute(); }
                 seek-to-line(idx) => { root.seek-to-line(idx); }
                 fetch-lyrics => { root.fetch-current-lyrics(); }
+                identify-track => { root.identify-current-track(); }
+                copy-lyrics => { root.copy-lyrics(); }
+                compare-providers => { root.choose-lyrics-for-current(); }
+                replace-lyrics => { root.replace-lyrics(); }
                 toggle-queue => { root.queue-visible = !root.queue-visible; }
                 adjust-offset(delta) => { root.adjust-lyrics-offset(delta); }
                 set-offset(val) => { root.set-lyrics-offset(val); }
@@ -680,8 +1045,11 @@ export component MainWindow inherits Window {
             is-lyrics-open: root.lyrics-visible;
             is-queue-open: root.queue-visible;
             next-track-preview: root.next-track-preview;
+            repeat-mode: root.repeat-mode;
+            shuffle-enabled: root.shuffle-enabled;
 
             play-pause => { root.play-pause(); }
+            stop-playback => { root.stop-playback(); }
             seek(val) => { root.seek(val); }
             rewind => { root.rewind(); }
             forward => { root.forward(); }
@@ -707,6 +1075,8 @@ export component MainWindow inherits Window {
             open-now-playing => {
                 root.now-playing-visible = !root.now-playing-visible;
             }
+            cycle-repeat => { root.cycle-repeat(); }
+            toggle-shuffle => { root.toggle-shuffle(); }
         }
     }
 
@@ -721,7 +1091,7 @@ export component MainWindow inherits Window {
         border-width: 1px;
         border-color: Theme.accent-violet;
         drop-shadow-blur: 16px;
-        drop-shadow-color: #000000bb;
+        drop-shadow-color: Theme.shadow-medium;
 
         VerticalLayout {
             padding: 10px;
@@ -765,6 +1135,8 @@ export component MainWindow inherits Window {
 
                     IconButton {
                         icon: @image-url("../assets/skip_prev.svg");
+                        tooltip: "Previous track";
+                        tooltip-above: true;
                         button-size: 26px;
                         icon-size: 13px;
                         clicked => { root.prev-track(); }
@@ -772,15 +1144,19 @@ export component MainWindow inherits Window {
 
                     IconButton {
                         icon: root.is-playing ? @image-url("../assets/pause.svg") : @image-url("../assets/play.svg");
+                        tooltip: root.is-playing ? "Pause" : "Play";
+                        tooltip-above: true;
                         button-size: 30px;
                         icon-size: 14px;
-                        icon-color: #FFFFFF;
+                        icon-color: Theme.text-on-accent;
                         idle-tint: Theme.accent-violet;
                         clicked => { root.play-pause(); }
                     }
 
                     IconButton {
                         icon: @image-url("../assets/skip_next.svg");
+                        tooltip: "Next track";
+                        tooltip-above: true;
                         button-size: 26px;
                         icon-size: 13px;
                         clicked => { root.next-track(); }
@@ -788,6 +1164,8 @@ export component MainWindow inherits Window {
 
                     IconButton {
                         icon: @image-url("../assets/fullscreen.svg");
+                        tooltip: "Restore full player";
+                        tooltip-above: true;
                         button-size: 26px;
                         icon-size: 12px;
                         clicked => { root.mini-player-mode = false; }
@@ -821,7 +1199,10 @@ export component MainWindow inherits Window {
         width: 100%;
         height: 100%;
         directories: root.settings-music-dirs;
+        directories-scanning: root.directories-scanning;
+        directories-scan-status: root.directories-scan-status;
 
+        rescan => { root.refresh(); }
         add-directory => { root.add-directory(); }
         remove-directory(idx) => { root.remove-directory(idx); }
         close => { root.close-directories(); }
@@ -835,6 +1216,7 @@ export component MainWindow inherits Window {
         height: 100%;
         stage: root.batch-download-stage;
         total-count: root.batch-total-count;
+        scope-label: root.batch-scope-label;
         missing-count: root.batch-missing-count;
         plain-count: root.batch-plain-count;
         suspicious-count: root.batch-suspicious-count;
@@ -845,6 +1227,8 @@ export component MainWindow inherits Window {
         live-provider: root.batch-live-provider;
         progress: root.batch-progress;
         progress-text: root.batch-progress-text;
+        elapsed-text: root.batch-elapsed-text;
+        eta-text: root.batch-eta-text;
         stats: root.batch-stats;
         logs: root.batch-logs;
         is-running: root.batch-is-running;
@@ -855,10 +1239,93 @@ export component MainWindow inherits Window {
         start-mode(m) => { root.batch-start-mode(m); }
         pause-resume => { root.batch-pause-resume(); }
         stop => { root.batch-stop(); }
+        // A failed batch row jumps straight to the provider chooser for that
+        // track; the batch dialog stays open underneath, so closing the chooser
+        // returns the user to the run's log.
+        open-chooser-for-track(path) => { root.health-choose-lyrics-by-path(path); }
     }
 
-    // Floating minimized pill for background batch downloads
-    if (root.batch-is-running || (root.batch-is-finished && root.batch-download-stage == 1)) && !root.batch-download-open: BatchDownloadPill {
+    // Multi-provider lyrics chooser (compare what every provider offered)
+    if root.chooser-open: LyricsProviderChooser {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        track-title: root.chooser-track-title;
+        track-artist: root.chooser-track-artist;
+        track-album: root.chooser-track-album;
+        track-cover: root.chooser-track-cover;
+        has-cover: root.chooser-track-has-cover;
+        search-title <=> root.chooser-search-title;
+        search-artist <=> root.chooser-search-artist;
+        search-album <=> root.chooser-search-album;
+        selected-platform <=> root.chooser-selected-platform;
+        is-searching: root.chooser-is-searching;
+        is-applying: root.chooser-is-applying;
+        search-status: root.chooser-search-status;
+        candidates: root.chooser-candidates;
+        provider-states: root.chooser-provider-states;
+        selected-index: root.chooser-selected-index;
+        current-lyrics: root.chooser-current-lyrics;
+        body-mode <=> root.chooser-body-mode;
+        preview-lines: root.chooser-preview-lines;
+        preview-position: root.chooser-preview-position;
+        preview-duration: root.chooser-preview-duration;
+        preview-playing: root.chooser-preview-playing;
+        preview-active-line: root.chooser-preview-active-line;
+
+        close => { root.chooser-close(); }
+        select-candidate(idx) => { root.chooser-select(idx); }
+        apply-selected => { root.chooser-apply(); }
+        re-search => { root.chooser-re-search(); }
+        custom-search(t, a, al, p) => { root.chooser-custom-search(t, a, al, p); }
+        identify-track => { root.chooser-identify-track(); }
+        toggle-preview => { root.chooser-toggle-preview(); }
+        seek-preview(sec) => { root.chooser-seek-preview(sec); }
+    }
+
+    // Dedicated Lyrics Editor (LRCGET style)
+    if root.editor-open: LyricsEditor {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        track-title: root.editor-track-title;
+        track-artist: root.editor-track-artist;
+        audio-path: root.editor-audio-path;
+        editor-mode: root.editor-mode;
+        plain-text: root.editor-plain-text;
+        plain-lines: root.editor-plain-lines;
+        synced-lines: root.editor-synced-lines;
+        current-time: root.editor-current-time;
+        total-duration: root.editor-total-duration;
+        is-playing: root.editor-is-playing;
+        is-dirty: root.editor-is-dirty;
+        active-line-index: root.editor-active-line-index;
+        status-message: root.editor-status-message;
+        status-is-error: root.editor-status-is-error;
+
+        close => { root.editor-close(); }
+        save => { root.editor-save(); }
+        toggle-play => { root.editor-toggle-play(); }
+        seek(time) => { root.editor-seek(time); }
+        set-line-time(idx) => { root.editor-set-line-time(idx); }
+        nudge-line-time(idx, delta) => { root.editor-nudge-line-time(idx, delta); }
+        edit-line-text(idx, text) => { root.editor-edit-line-text(idx, text); }
+        add-line => { root.editor-add-line(); }
+        delete-line(idx) => { root.editor-delete-line(idx); }
+        shift-all(delta) => { root.editor-shift-all(delta); }
+        plain-text-changed(text) => { root.editor-plain-text-changed(text); }
+        convert-mode(mode) => { root.editor-convert-mode(mode); }
+        edit-plain-line(idx, text) => { root.editor-edit-plain-line(idx, text); }
+        add-plain-line => { root.editor-add-plain-line(); }
+        delete-plain-line(idx) => { root.editor-delete-plain-line(idx); }
+        apply-freeform-text(text) => { root.editor-apply-freeform-text(text); }
+    }
+
+    // Floating minimized pill for background batch downloads. Hidden behind any
+    // modal so it can never cover a dialog's actions.
+    if root.batch-pill-visible: BatchDownloadPill {
         x: parent.width - self.width - 24px - (root.lyrics-visible ? root.lyrics-offset : 0px);
         y: parent.height - 76px - self.height - 14px;
         is-running: root.batch-is-running;
@@ -866,11 +1333,138 @@ export component MainWindow inherits Window {
         is-finished: root.batch-is-finished;
         progress: root.batch-progress;
         progress-text: root.batch-progress-text;
+        elapsed-text: root.batch-elapsed-text;
+        eta-text: root.batch-eta-text;
         current-track: root.batch-current-track;
         synced-count: root.batch-stats.synced;
         plain-count: root.batch-stats.plain;
 
         clicked => { root.batch-download-open = true; }
-        close => { root.batch-is-finished = false; }
+        close => {
+            batch_pill_dismiss_timer.running = false;
+            root.batch-pill-dismissed = true;
+            root.batch-is-finished = false;
+            root.batch-download-stage = 0;
+        }
+    }
+
+    // Health preview dialog (review before writing safe fixes). Declared last so
+    // it paints above every other overlay, including the batch pill.
+    if root.health-preview-modal-open: HealthPreviewDialog {
+        is-open: root.health-preview-modal-open;
+        items: root.health-preview-items;
+        selected-index <=> root.health-preview-selected-index;
+        is-loading: root.health-preview-is-loading;
+        loading-text: root.health-preview-loading-text;
+        loading-progress: root.health-preview-loading-progress;
+        backup-enabled <=> root.settings-backup-before-overwrite;
+
+        choose-lyrics-by-path(path) => { root.health-choose-lyrics-by-path(path); }
+        apply-fixes => { root.health-apply-fixes(); }
+        cancel-preview => { root.health-cancel-preview(); }
+        select-preview-item(idx) => { root.health-select-preview-item(idx); }
+        toggle-backup(b) => { root.health-toggle-backup(b); }
+    }
+
+    // Shared action feedback remains visible for row actions even when no lyric
+    // surface is open. It intentionally persists until the next lyric action.
+    // Declared after the modals so a completion toast is never painted beneath a
+    // darkened dialog backdrop; it drops to a top-centre slot while the batch
+    // dialog is open.
+    if root.lyrics-action-status != "": Rectangle {
+        width: min(root.width - 48px, 440px);
+        height: 38px;
+        x: (root.width - self.width) / 2;
+        y: root.batch-download-open ? 24px : (root.height - 124px - (root.batch-pill-visible ? 58px : 0px));
+        border-radius: 19px;
+        background: root.lyrics-action-is-error
+            ? Theme.status-missing-bg
+            : (root.lyrics-action-is-busy ? Theme.badge-violet-bg : Theme.status-synced-bg);
+        border-width: 1px;
+        border-color: root.lyrics-action-is-error
+            ? Theme.badge-red-border
+            : (root.lyrics-action-is-busy ? Theme.badge-violet-border : Theme.badge-green-border);
+        drop-shadow-blur: 12px;
+        drop-shadow-color: Theme.shadow-medium;
+
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 8px;
+            spacing: 9px;
+            alignment: center;
+            cross-axis-alignment: center;
+
+            Rectangle {
+                width: 7px;
+                height: 7px;
+                border-radius: 4px;
+                background: root.lyrics-action-is-error
+                    ? Theme.status-missing
+                    : (root.lyrics-action-is-busy ? Theme.accent-violet-bright : Theme.status-synced);
+            }
+            Text {
+                text: root.lyrics-action-status;
+                color: root.lyrics-action-is-error ? Theme.state-error-text : Theme.text-primary;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+                min-width: 0px;
+            }
+            if !root.lyrics-action-is-busy: Rectangle {
+                width: 22px;
+                height: 22px;
+                border-radius: 11px;
+                background: toast_dismiss_ta.has-hover ? Theme.badge-red-bg : transparent;
+                Image {
+                    source: @image-url("../assets/close.svg");
+                    width: 10px;
+                    height: 10px;
+                    x: (parent.width - self.width) / 2;
+                    y: (parent.height - self.height) / 2;
+                    colorize: toast_dismiss_ta.has-hover ? Theme.accent-red : Theme.text-muted;
+                }
+                toast_dismiss_ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        action_status_timer.running = false;
+                        sticky_status_timer.running = false;
+                        root.lyrics-action-status = "";
+                        root.lyrics-action-is-error = false;
+                        root.lyrics-action-sticky = false;
+                    }
+                }
+            }
+        }
+    }
+
+    // Global hover labels. Declared last so a ListView viewport, a toolbar or a
+    // modal can never clip the label; it always paints over the whole window.
+    if TooltipHost.visible && TooltipHost.text != "": Rectangle {
+        x: min(
+            max(8px, TooltipHost.anchor-x - self.width / 2),
+            root.width - self.width - 8px
+        );
+        y: TooltipHost.above && TooltipHost.anchor-y > 36px
+            ? TooltipHost.anchor-y - self.height - 6px
+            : TooltipHost.anchor-y + 6px;
+        width: tooltip_label.preferred-width + 18px;
+        height: 26px;
+        background: Theme.bg-tooltip;
+        border-radius: Theme.radius-xs;
+        border-width: 1px;
+        border-color: Theme.stroke-strong;
+        drop-shadow-blur: 10px;
+        drop-shadow-color: Theme.shadow-medium;
+
+        tooltip_label := Text {
+            text: TooltipHost.text;
+            color: Theme.text-primary;
+            font-size: 11px;
+            font-weight: 500;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
     }
 }

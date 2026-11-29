@@ -375,14 +375,14 @@ impl<S: Source<Item = i16>> Source for LevelCapture<S> {
     }
 }
 
-/// Display-ready peak-per-chunk bars (0.12..1.0) for the seek bar's waveform.
+/// Display-ready loudness buckets (0.12..1.0) for the seek bar's waveform.
 /// Decoding runs through [`FileSource`], so compressed formats that rodio
 /// cannot open (notably M4A) still produce a real waveform.
 ///
-/// `num_bars` values are spread evenly across the **whole** file: bucket `i` is
-/// the loudest sample in that slice of the track. The result is the track's real
-/// loudness envelope, which the player uses both as the static shape of the
-/// waveform and as the level the animated bars ride on.
+/// RMS carries sustained energy while a smaller peak contribution preserves
+/// transients. Every channel contributes, including right-channel-only audio.
+/// Unknown-length files are counted in a first streaming pass rather than
+/// truncating the track or retaining decoded samples in memory.
 pub fn waveform_bars(path: &Path, num_bars: usize, fallback: impl Fn() -> Vec<f32>) -> Vec<f32> {
     let Ok(mut source) = FileSource::open(path) else {
         return fallback();
@@ -396,71 +396,53 @@ pub fn waveform_bars(path: &Path, num_bars: usize, fallback: impl Fn() -> Vec<f3
         .map(|d| d.as_secs_f64() * rate_times_channels)
         .filter(|total| *total > 1.0);
 
-    let mut peaks = vec![0.0f32; num_bars];
-
-    match total_samples {
-        // Known length: bucket samples by their position in the index range.
-        // Decodes packet-by-packet with sample striding for fast envelope extraction.
-        Some(total) => {
-            let mut sample_index = 0usize;
-            let bucket_scale = num_bars as f64 / total;
-            while let Some(samples) = source.next_packet_samples() {
-                // Stride by 4 samples: at 44.1kHz stereo, 4 samples is ~0.045 ms,
-                // which easily catches all transients while cutting loop iterations by 4x.
-                let stride = 4;
-                for (chunk_idx, &sample) in samples.iter().enumerate().step_by(stride) {
-                    let i = sample_index + chunk_idx;
-                    let bucket = ((i as f64) * bucket_scale) as usize;
-                    if bucket >= num_bars {
-                        break;
-                    }
-                    let amplitude = (sample as f32).abs();
-                    if amplitude > peaks[bucket] {
-                        peaks[bucket] = amplitude;
-                    }
-                }
-                sample_index += samples.len();
-                if sample_index as f64 >= total {
-                    break;
-                }
-            }
-        }
-        // Length unknown (some containers omit it): keep a strided run of
-        // samples and split it into equal chunks afterwards.
+    let total = match total_samples {
+        Some(total) => total,
         None => {
-            let mut samples: Vec<f32> = Vec::with_capacity(200_000);
+            let mut count = 0u64;
             while let Some(packet) = source.next_packet_samples() {
-                for &sample in packet.iter().step_by(8) {
-                    samples.push((sample as f32).abs());
-                    if samples.len() >= 600_000 {
-                        break;
-                    }
-                }
-                if samples.len() >= 600_000 {
-                    break;
-                }
+                count += packet.len() as u64;
             }
-            if samples.is_empty() {
+            if count == 0 {
                 return fallback();
             }
-            let chunk_size = (samples.len() / num_bars).max(1);
-            for (index, chunk) in samples.chunks(chunk_size).enumerate() {
-                if index >= num_bars {
-                    break;
-                }
-                peaks[index] = chunk.iter().copied().fold(0.0f32, f32::max);
-            }
+            source = match FileSource::open(path) {
+                Ok(source) => source,
+                Err(_) => return fallback(),
+            };
+            count as f64
+        }
+    };
+    let mut peaks = vec![0.0f32; num_bars];
+    let mut squares = vec![0.0f64; num_bars];
+    let mut counts = vec![0u64; num_bars];
+    let bucket_scale = num_bars as f64 / total;
+    let mut sample_index = 0u64;
+    while let Some(packet) = source.next_packet_samples() {
+        for &sample in packet {
+            let bucket = ((sample_index as f64 * bucket_scale) as usize).min(num_bars - 1);
+            let amplitude = (sample as f32).abs();
+            peaks[bucket] = peaks[bucket].max(amplitude);
+            squares[bucket] += f64::from(amplitude) * f64::from(amplitude);
+            counts[bucket] += 1;
+            sample_index += 1;
         }
     }
-
-    // Normalise to the loudest moment of *this* track, so a quietly mastered
-    // song still shows its shape instead of a flat line. A file that decodes to
-    // silence keeps every peak at 0 and ends up as the flat 0.15 rail, which is
-    // the honest thing to draw.
-    let max_peak = peaks.iter().copied().fold(0.001f32, f32::max);
-    peaks
+    if sample_index == 0 {
+        return fallback();
+    }
+    let energy: Vec<f32> = peaks
+        .iter()
+        .enumerate()
+        .map(|(i, &peak)| {
+            let rms = (squares[i] / counts[i].max(1) as f64).sqrt() as f32;
+            0.75 * rms + 0.25 * peak
+        })
+        .collect();
+    let max_energy = energy.iter().copied().fold(0.001f32, f32::max);
+    energy
         .into_iter()
-        .map(|p| (0.15 + 0.85 * (p / max_peak)).clamp(0.12, 1.0))
+        .map(|value| (0.12 + 0.88 * (value / max_energy).powf(0.8)).clamp(0.12, 1.0))
         .collect()
 }
 
@@ -614,6 +596,44 @@ mod tests {
     ///
     /// Before the fix this aborted the whole process with rodio's
     /// `unreachable!("Seek errors should not occur during initialization")`.
+    #[test]
+    fn waveform_reads_both_stereo_channels_and_retains_dynamics() {
+        let path = std::env::temp_dir().join("lyrics-desktop-waveform-stereo-energy.wav");
+        write_wav(&path, 8_000, 2, 4.0);
+        let mut bytes = std::fs::read(&path).expect("read fixture");
+        // Only the right channel is audible. Four passages share a peak but
+        // differ in sustained energy, plus a quiet passage and true silence.
+        for (frame, samples) in bytes[44..].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let amplitude = match frame / 8_000 {
+                0 => 16_000i16,
+                1 => {
+                    if frame % 80 == 0 {
+                        16_000i16
+                    } else {
+                        0
+                    }
+                }
+                2 => 2_000i16,
+                _ => 0,
+            };
+            samples[..2].copy_from_slice(&0i16.to_le_bytes());
+            samples[2..].copy_from_slice(&amplitude.to_le_bytes());
+        }
+        std::fs::write(&path, bytes).expect("write stereo fixture");
+        let bars = waveform_bars(&path, 4, || panic!("fixture must decode"));
+        assert!(
+            bars[0] > 0.9,
+            "right-channel sustained sound must be visible"
+        );
+        assert!(
+            bars[1] > 0.3 && bars[1] < bars[0] - 0.2,
+            "isolated hits must not flatten the waveform: {bars:?}"
+        );
+        assert!(bars[2] < bars[1], "quiet passage must remain quieter");
+        assert!((bars[3] - 0.12).abs() < 1e-6);
+        let _ = std::fs::remove_file(path);
+    }
+
     #[test]
     fn decodes_a_real_m4a_file() {
         let Ok(path) = std::env::var("LYRICS_TEST_M4A") else {

@@ -6,13 +6,16 @@ members = [
 ]
 
 [workspace.package]
-version = "1.2.0"
+version = "1.3.0"
 edition = "2021"
 license = "MIT"
 authors = ["Synced Lyrics GUI contributors"]
 
 [workspace.dependencies]
 anyhow = "1"
+# Pinned to the version Slint already pulls in, so the clipboard code shares one
+# build of it (and one X11/Wayland backend) instead of compiling a second copy.
+arboard = "3"
 # The formats album art actually turns up in. WebP in particular is what a lot
 # of downloaded artwork uses, and a cover that cannot be decoded is a cover the
 # user sees as a placeholder.

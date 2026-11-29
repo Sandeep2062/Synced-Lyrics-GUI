@@ -545,7 +545,7 @@ pub fn identify_via_lrclib_search(
     let url = format!("{}/api/search", base);
 
     let client = reqwest::blocking::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
+        .timeout(std::time::Duration::from_secs(4))
         .user_agent(concat!("SyncedLyricsGUI/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|e| e.to_string())?;
@@ -614,13 +614,13 @@ pub fn identify_track(
     None
 }
 
-/// Safely write accepted tag suggestions to the audio file using Lofty.
-/// Preserves embedded pictures/album art, comments, and other audio tags.
-pub fn apply_tag_suggestion(
-    audio_path: impl AsRef<Path>,
-    suggestion: &IdentificationSuggestion,
+/// Opens `path`, ensures it has a tag (creating the primary one only when the file
+/// has none, so existing tags and album art survive), applies `edit` to that tag,
+/// and saves it back.
+fn edit_primary_tag(
+    path: &Path,
+    edit: impl FnOnce(&mut lofty::tag::Tag),
 ) -> Result<(), TagWriteError> {
-    let path = audio_path.as_ref();
     let mut tagged_file = Probe::open(path)
         .map_err(|e| TagWriteError::Probe(e.to_string()))?
         .read()
@@ -638,18 +638,42 @@ pub fn apply_tag_suggestion(
         tagged_file.first_tag_mut().ok_or(TagWriteError::NoTag)?
     };
 
-    tag.set_artist(suggestion.suggested_artist.clone());
-    tag.set_title(suggestion.suggested_title.clone());
-    if let Some(ref album) = suggestion.suggested_album {
-        if !album.trim().is_empty() {
-            tag.set_album(album.clone());
-        }
-    }
+    edit(&mut *tag);
 
     tag.save_to_path(path, WriteOptions::default())
         .map_err(|e| TagWriteError::Save(e.to_string()))?;
 
     Ok(())
+}
+
+/// Safely write accepted tag suggestions to the audio file using Lofty.
+/// Preserves embedded pictures/album art, comments, and other audio tags.
+pub fn apply_tag_suggestion(
+    audio_path: impl AsRef<Path>,
+    suggestion: &IdentificationSuggestion,
+) -> Result<(), TagWriteError> {
+    edit_primary_tag(audio_path.as_ref(), |tag| {
+        tag.set_artist(suggestion.suggested_artist.clone());
+        tag.set_title(suggestion.suggested_title.clone());
+        if let Some(ref album) = suggestion.suggested_album {
+            if !album.trim().is_empty() {
+                tag.set_album(album.clone());
+            }
+        }
+    })
+}
+
+/// Embeds LRC text in the audio file's lyrics tag (`ItemKey::Lyrics`).
+///
+/// The primary tag is reused when present so existing metadata and album art
+/// stay untouched; a fresh primary tag is created only when the file has none.
+pub fn embed_lyrics_in_audio_tags(
+    audio_path: impl AsRef<Path>,
+    lrc_text: &str,
+) -> Result<(), TagWriteError> {
+    edit_primary_tag(audio_path.as_ref(), |tag| {
+        tag.insert_text(lofty::tag::ItemKey::Lyrics, lrc_text.to_string());
+    })
 }
 
 #[cfg(test)]
@@ -717,6 +741,7 @@ mod tests {
             last_checked: None,
             suspicious_reason: None,
             lyrics_offset_ms: 0,
+            audit_approved: false,
         };
 
         let parsed = parse_filename(&track.audio_path).expect("parse failed");
@@ -748,6 +773,7 @@ mod tests {
             last_checked: None,
             suspicious_reason: None,
             lyrics_offset_ms: 0,
+            audit_approved: false,
         };
 
         let records = vec![

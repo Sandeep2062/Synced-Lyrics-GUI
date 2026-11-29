@@ -7,7 +7,7 @@ use std::time::Duration;
 
 const SEARCH_URL: &str = "https://api.megalobiz.com/api/public/v1/search";
 const LRC_BASE_URL: &str = "https://api.megalobiz.com/api/public/v1/lrc";
-const TOP_N: usize = 3;
+const TOP_N: usize = 2;
 
 pub struct MegalobizProvider {
     client: Client,

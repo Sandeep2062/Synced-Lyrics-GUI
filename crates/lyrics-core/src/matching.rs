@@ -420,6 +420,85 @@ pub fn titles_match(left: &str, right: &str) -> bool {
     similarity(&left_clean, &right_clean) >= 0.80
 }
 
+/// Version markers that mean a candidate is a different recording of the same
+/// song. They are read from bracketed segments or a ` - ` suffix, not from words
+/// in the title itself ("Live Forever" is not a live version).
+const VERSION_MARKERS: &[&str] = &[
+    "remix",
+    "mix",
+    "live",
+    "acoustic",
+    "instrumental",
+    "cover",
+    "sped up",
+    "slowed",
+    "nightcore",
+    "demo",
+    "edit",
+    "extended",
+    "bootleg",
+    "mashup",
+    "reprise",
+    "a cappella",
+    "acapella",
+];
+
+fn version_marker_segments(title: &str) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut chars = title.chars().peekable();
+    while let Some(c) = chars.next() {
+        if !matches!(c, '(' | '[' | '{') {
+            continue;
+        }
+        let close = match c {
+            '(' => ')',
+            '[' => ']',
+            '{' => '}',
+            _ => ')',
+        };
+        let mut inside = String::new();
+        for ch in chars.by_ref() {
+            if ch == close {
+                break;
+            }
+            inside.push(ch);
+        }
+        if !inside.trim().is_empty() {
+            segments.push(normalize_title(&inside));
+        }
+    }
+    for part in title.split(" - ").skip(1) {
+        if !part.trim().is_empty() {
+            segments.push(normalize_title(part));
+        }
+    }
+    segments
+}
+
+fn version_tags(title: &str) -> HashSet<&'static str> {
+    let segments = version_marker_segments(title);
+    let mut tags = HashSet::new();
+    for segment in &segments {
+        for marker in VERSION_MARKERS {
+            let hit = if marker.contains(' ') {
+                segment.contains(marker)
+            } else {
+                segment.split_whitespace().any(|token| token == *marker)
+            };
+            if hit {
+                tags.insert(*marker);
+            }
+        }
+    }
+    tags
+}
+
+/// True when the track and candidate carry different explicit version tags
+/// (for example the provider returned a remix for the album version).
+pub fn version_mismatch(track_title: &str, candidate_title: &str) -> bool {
+    version_tags(track_title) != version_tags(candidate_title)
+}
+
 /// Score duration difference:
 /// - Full score (1.0) within 2.0s
 /// - Linear decay down to 0.0 at 10.0s
@@ -785,6 +864,7 @@ mod tests {
             last_checked: None,
             suspicious_reason: None,
             lyrics_offset_ms: 0,
+            audit_approved: false,
         };
         assert_eq!(track.search_title(), "Anxiety");
         assert_eq!(track.search_artist(), "Cold Hart");
@@ -830,6 +910,7 @@ mod tests {
             last_checked: None,
             suspicious_reason: None,
             lyrics_offset_ms: 0,
+            audit_approved: false,
         };
 
         // Candidate with Artist and Title reversed
@@ -862,6 +943,7 @@ mod tests {
             last_checked: None,
             suspicious_reason: None,
             lyrics_offset_ms: 0,
+            audit_approved: false,
         };
 
         // Candidate has featured artist and extra words
@@ -893,6 +975,7 @@ mod tests {
             last_checked: None,
             suspicious_reason: None,
             lyrics_offset_ms: 0,
+            audit_approved: false,
         };
 
         let cand = Candidate::new("First Love", "宇多田ヒカル", None, Some(250.5));
@@ -922,6 +1005,7 @@ mod tests {
             last_checked: None,
             suspicious_reason: None,
             lyrics_offset_ms: 0,
+            audit_approved: false,
         };
 
         // 1. Near miss: "3 Am" is a different track
@@ -954,6 +1038,7 @@ mod tests {
             last_checked: None,
             suspicious_reason: None,
             lyrics_offset_ms: 0,
+            audit_approved: false,
         };
         let lionel_cand = Candidate::new("Hello", "Lionel Richie", None, Some(295.0));
         let score_lionel = score_candidate(&adele_track, &lionel_cand);
@@ -970,6 +1055,21 @@ mod tests {
             !score_long.is_match(),
             "Duration mismatch >= 10s must fail match"
         );
+    }
+
+    #[test]
+    fn version_mismatch_flags_remixes_but_not_title_words() {
+        assert!(!version_mismatch("Song", "Song"));
+        assert!(!version_mismatch("Live Forever", "Live Forever"));
+        assert!(!version_mismatch(
+            "Live Forever",
+            "Live Forever (Remastered)"
+        ));
+        assert!(version_mismatch("Song", "Song (Remix)"));
+        assert!(version_mismatch("Song", "Song - Live"));
+        assert!(version_mismatch("Song", "Song [Sped Up]"));
+        assert!(!version_mismatch("Song (Remix)", "Song (Remix)"));
+        assert!(!version_mismatch("Song (Live)", "Song (Live at Wembley)"));
     }
 
     #[test]

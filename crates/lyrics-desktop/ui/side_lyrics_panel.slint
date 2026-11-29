@@ -37,28 +37,24 @@ export component SideLyricsPanel inherits Rectangle {
     in-out property <int> suggestion-confidence: 0;
     in-out property <string> suggestion-reason: "";
     in-out property <bool> is-identifying: false;
+    in-out property <string> action-status: "";
+    in-out property <bool> action-is-error: false;
+    in-out property <bool> action-is-busy: false;
     in-out property <int> lyrics-offset-ms: 0;
     in-out property <bool> active-has-words: false;
     in-out property <[LyricWord]> active-words-row1: [];
     in-out property <[LyricWord]> active-words-row2: [];
     in-out property <string> offset-save-status: "";
 
-    // Every inactive line is exactly this tall, so the column can be scrolled
-    // to centre the active line with plain arithmetic. The height fits two
-    // wrapped lines: a long lyric must not be cut off halfway through.
-    private property <length> line-height: 52px;
-    private property <length> active-line-height: 68px;
-    // The active line is taller than the rest, so every line *after* it has to
-    // be pushed down by the difference. Without that, the taller active line
-    // overlaps its neighbour and the line below it renders clipped.
-    private property <length> active-growth: root.active-line-height - root.line-height;
-    private property <length> content-height:
-        root.lines.length * root.line-height + root.active-growth;
+    // Every line has uniform height so the entire reel glides smoothly
+    // without layout jumps or collisions when transitioning between lines.
+    private property <length> line-height: 56px;
+    private property <length> content-height: root.lines.length * root.line-height;
     private property <length> max-scroll: max(0px, root.content-height - lyric_viewport.height);
     private property <length> auto-scroll-offset: min(
         root.max-scroll,
         max(0px, root.active-line-index * root.line-height
-            + root.active-line-height / 2
+            + root.line-height / 2
             - lyric_viewport.height / 2)
     );
     private property <length> manual-scroll-offset: 0px;
@@ -91,12 +87,16 @@ export component SideLyricsPanel inherits Rectangle {
     callback fix-offset-tag();
     callback fix-offset-rewrite();
     callback replace-lyrics();
+    callback compare-providers();
+    callback edit-lyrics();
+    callback delete-lyrics();
     callback identify-track();
     callback accept-identification();
     callback ignore-identification();
     callback adjust-offset(int);
     callback set-offset(int);
     callback write-offset-to-file();
+    callback mark-good();
 
     // Left border divider
     Rectangle {
@@ -104,7 +104,7 @@ export component SideLyricsPanel inherits Rectangle {
         y: 0;
         width: 1px;
         height: parent.height;
-        background: #1C2030;
+        background: Theme.divider;
     }
 
     VerticalLayout {
@@ -115,75 +115,111 @@ export component SideLyricsPanel inherits Rectangle {
         spacing: 12px;
 
         // Top Header Bar
-        HorizontalLayout {
+        Rectangle {
+            z: 10;
             height: 44px;
-            alignment: space-between;
-            spacing: 8px;
 
             HorizontalLayout {
-                horizontal-stretch: 1;
-                spacing: 10px;
+                width: 100%;
+                height: 100%;
+                alignment: space-between;
+                spacing: 8px;
 
-                CoverTile {
-                    cover: root.track-cover;
-                    has-cover: root.has-cover;
-                    tile-size: 38px;
-                    icon-size: 17px;
-                }
-
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 2px;
+                HorizontalLayout {
                     horizontal-stretch: 1;
+                    // Let this column shrink so long titles elide instead of
+                    // pushing the status pill and actions off the panel edge.
                     min-width: 0px;
+                    spacing: 10px;
 
-                    Text {
-                        text: root.track-title != "" ? root.track-title : "No Track";
-                        color: Theme.text-primary;
-                        font-size: 13px;
-                        font-weight: 700;
-                        overflow: elide;
-                        min-width: 0px;
+                    CoverTile {
+                        cover: root.track-cover;
+                        has-cover: root.has-cover;
+                        tile-size: 38px;
+                        icon-size: 17px;
                     }
-                    Text {
-                        text: root.track-artist != "" ? root.track-artist : "Select a track";
-                        color: Theme.text-muted;
-                        font-size: 11px;
-                        overflow: elide;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        horizontal-stretch: 1;
                         min-width: 0px;
+
+                        Text {
+                            text: root.track-title != "" ? root.track-title : "No Track";
+                            color: Theme.text-primary;
+                            font-size: 13px;
+                            font-weight: 700;
+                            overflow: elide;
+                            min-width: 0px;
+                        }
+                        Text {
+                            text: root.track-artist != "" ? root.track-artist : "Select a track";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            overflow: elide;
+                            min-width: 0px;
+                        }
                     }
                 }
-            }
 
-            HorizontalLayout {
-                alignment: end;
-                spacing: 6px;
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 6px;
 
-                if root.status != "": StatusPill { status: root.status; }
+                    if root.status != "": StatusPill {
+                        status: root.status;
+                        column-width: 78px;
+                        pill-width: 78px;
+                    }
 
-                IconButton {
-                    icon: @image-url("../assets/search.svg");
-                    icon-size: 14px;
-                    icon-color: Theme.text-muted;
-                    icon-hover-color: #60A5FA;
-                    hover-border: #3B82F6;
-                    clicked => { root.identify-track(); }
-                }
+                    IconButton {
+                        icon: @image-url("../assets/search.svg");
+                        tooltip: "Search all platforms";
+                        icon-size: 14px;
+                        icon-color: Theme.text-muted;
+                        icon-hover-color: Theme.accent-blue;
+                        hover-border: Theme.accent-blue-strong;
+                        clicked => { root.compare-providers(); }
+                    }
 
-                IconButton {
-                    icon: @image-url("../assets/copy.svg");
-                    icon-size: 15px;
-                    icon-color: Theme.text-muted;
-                    clicked => { root.copy-lyrics(); }
-                }
+                    IconButton {
+                        icon: @image-url("../assets/edit.svg");
+                        tooltip: "Edit lyrics";
+                        icon-size: 14px;
+                        icon-color: Theme.accent-pink;
+                        icon-hover-color: Theme.accent-pink-hover;
+                        hover-border: Theme.accent-pink-strong;
+                        clicked => { root.edit-lyrics(); }
+                    }
 
-                IconButton {
-                    icon: @image-url("../assets/close.svg");
-                    icon-size: 14px;
-                    icon-color: Theme.text-muted;
-                    icon-hover-color: #FF4D6D;
-                    hover-border: #E11D48;
-                    clicked => { root.close-panel(); }
+                    IconButton {
+                        icon: @image-url("../assets/copy.svg");
+                        tooltip: "Copy lyrics";
+                        icon-size: 15px;
+                        icon-color: Theme.text-muted;
+                        clicked => { root.copy-lyrics(); }
+                    }
+
+                    if root.status != "" && root.status != "missing": IconButton {
+                        icon: @image-url("../assets/trash.svg");
+                        tooltip: "Delete lyrics";
+                        icon-size: 14px;
+                        icon-color: Theme.text-muted;
+                        icon-hover-color: Theme.accent-red;
+                        hover-border: Theme.accent-red-strong;
+                        clicked => { root.delete-lyrics(); }
+                    }
+
+                    IconButton {
+                        icon: @image-url("../assets/close.svg");
+                        tooltip: "Close lyrics";
+                        icon-size: 14px;
+                        icon-color: Theme.text-muted;
+                        icon-hover-color: Theme.accent-red;
+                        hover-border: Theme.accent-red-strong;
+                        clicked => { root.close-panel(); }
+                    }
                 }
             }
         }
@@ -191,15 +227,15 @@ export component SideLyricsPanel inherits Rectangle {
         // Horizontal divider under header
         Rectangle {
             height: 1px;
-            background: #181C28;
+            background: Theme.divider;
         }
 
         // Suspicious Lyrics Warning & Action Banner
         if root.is-suspicious: Rectangle {
-            background: #231A08;
+            background: Theme.status-suspicious-bg;
             border-radius: Theme.radius-sm;
             border-width: 1px;
-            border-color: #FBBF2466;
+            border-color: Theme.badge-amber-border;
 
             VerticalLayout {
                 padding-left: 12px;
@@ -231,6 +267,87 @@ export component SideLyricsPanel inherits Rectangle {
                     }
                 }
 
+                // Approve the current lyrics. Kept on its own compact row so it
+                // always fits the panel width next to the fix actions below.
+                HorizontalLayout {
+                    spacing: 8px;
+                    alignment: start;
+
+                    Rectangle {
+                        height: 26px;
+                        border-radius: 13px;
+                        background: good_li_ta.has-hover ? Theme.badge-green-bg : transparent;
+                        border-width: 1px;
+                        border-color: Theme.status-synced;
+                        animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            alignment: center;
+                            spacing: 5px;
+
+                            Text {
+                                text: "✓";
+                                color: Theme.status-synced;
+                                font-size: 11px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: "Mark as Good";
+                                color: Theme.status-synced;
+                                font-size: 11px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        good_li_ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.mark-good(); }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 26px;
+                        border-radius: 13px;
+                        background: del_li_ta.has-hover ? Theme.badge-red-bg : transparent;
+                        border-width: 1px;
+                        border-color: Theme.accent-red-strong;
+                        animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            alignment: center;
+                            spacing: 4px;
+
+                            Image {
+                                source: @image-url("../assets/trash.svg");
+                                width: 11px;
+                                height: 11px;
+                                colorize: Theme.accent-red;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: "Delete Lyrics";
+                                color: Theme.accent-red;
+                                font-size: 11px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        del_li_ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.delete-lyrics(); }
+                        }
+                    }
+                }
+
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: end;
@@ -239,12 +356,12 @@ export component SideLyricsPanel inherits Rectangle {
                         width: 86px;
                         height: 26px;
                         border-radius: 13px;
-                        background: fix_btn_ta.has-hover ? #FBBF24 : #D97706;
+                        background: fix_btn_ta.has-hover ? Theme.accent-amber : Theme.status-suspicious-bg;
                         animate background { duration: Theme.motion-fast; easing: ease-out; }
 
                         Text {
                             text: "Fix Offset";
-                            color: #000000;
+                            color: Theme.text-primary;
                             font-size: 11px;
                             font-weight: 700;
                             horizontal-alignment: center;
@@ -263,12 +380,12 @@ export component SideLyricsPanel inherits Rectangle {
                         width: 100px;
                         height: 26px;
                         border-radius: 13px;
-                        background: repl_btn_ta.has-hover ? #7C3AED : #6D28D9;
+                        background: repl_btn_ta.has-hover ? Theme.accent-violet-hover : Theme.accent-violet-strong;
                         animate background { duration: Theme.motion-fast; easing: ease-out; }
 
                         Text {
-                            text: "Replace Lyrics";
-                            color: #FFFFFF;
+                            text: "Rescan / Replace";
+                            color: Theme.text-on-accent;
                             font-size: 11px;
                             font-weight: 600;
                             horizontal-alignment: center;
@@ -282,13 +399,42 @@ export component SideLyricsPanel inherits Rectangle {
                             }
                         }
                     }
+
+                    // Compare: show what every provider offers and pick one.
+                    // Replace takes the engine's pick; this lets the user decide
+                    // when that pick is wrong (bad tags, live version, remix).
+                    Rectangle {
+                        width: 116px;
+                        height: 26px;
+                        border-radius: 13px;
+                        background: cmp_btn_ta.has-hover ? Theme.btn-blue-hover : Theme.btn-blue;
+                        border-width: 1px;
+                        border-color: Theme.accent-blue-strong;
+                        animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                        Text {
+                            text: "Search All Platforms";
+                            color: Theme.text-on-accent;
+                            font-size: 11px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        cmp_btn_ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.compare-providers();
+                            }
+                        }
+                    }
                 }
 
                 if root.show-offset-choice: Rectangle {
-                    background: #14110E;
+                    background: Theme.bg-sunken;
                     border-radius: 6px;
                     border-width: 1px;
-                    border-color: #3F3320;
+                    border-color: Theme.stroke-soft;
 
                     VerticalLayout {
                         padding: 8px;
@@ -308,13 +454,13 @@ export component SideLyricsPanel inherits Rectangle {
                                 horizontal-stretch: 1;
                                 height: 26px;
                                 border-radius: 4px;
-                                background: tag_ta.has-hover ? #374151 : #1F2937;
+                                background: tag_ta.has-hover ? Theme.control-bg-hover : Theme.control-bg;
                                 border-width: 1px;
                                 border-color: Theme.stroke-soft;
 
                                 Text {
                                     text: "Write [offset:]";
-                                    color: #FFFFFF;
+                                    color: Theme.text-primary;
                                     font-size: 11px;
                                     font-weight: 600;
                                     horizontal-alignment: center;
@@ -334,13 +480,13 @@ export component SideLyricsPanel inherits Rectangle {
                                 horizontal-stretch: 1;
                                 height: 26px;
                                 border-radius: 4px;
-                                background: rw_ta.has-hover ? #374151 : #1F2937;
+                                background: rw_ta.has-hover ? Theme.control-bg-hover : Theme.control-bg;
                                 border-width: 1px;
                                 border-color: Theme.stroke-soft;
 
                                 Text {
                                     text: "Rewrite Timestamps";
-                                    color: #FFFFFF;
+                                    color: Theme.text-primary;
                                     font-size: 11px;
                                     font-weight: 600;
                                     horizontal-alignment: center;
@@ -363,10 +509,10 @@ export component SideLyricsPanel inherits Rectangle {
 
         // Identification Suggestion Card
         if root.has-identification-suggestion: Rectangle {
-            background: #0B132B;
+            background: Theme.badge-blue-bg;
             border-radius: Theme.radius-sm;
             border-width: 1px;
-            border-color: #3B82F660;
+            border-color: Theme.badge-blue-border;
 
             VerticalLayout {
                 padding-left: 12px;
@@ -384,14 +530,14 @@ export component SideLyricsPanel inherits Rectangle {
                         alignment: start;
                         Text {
                             text: "✦";
-                            color: #60A5FA;
+                            color: Theme.accent-blue;
                             font-size: 13px;
                             font-weight: 700;
                             vertical-alignment: center;
                         }
                         Text {
                             text: "Suggested Track Identification";
-                            color: #93C5FD;
+                            color: Theme.accent-blue-hover;
                             font-size: 12px;
                             font-weight: 700;
                             vertical-alignment: center;
@@ -402,9 +548,9 @@ export component SideLyricsPanel inherits Rectangle {
                     Rectangle {
                         height: 20px;
                         border-radius: 10px;
-                        background: root.suggestion-confidence >= 80 ? #064E3B : #451A03;
+                        background: root.suggestion-confidence >= 80 ? Theme.status-synced-bg : Theme.status-suspicious-bg;
                         border-width: 1px;
-                        border-color: root.suggestion-confidence >= 80 ? #10B98180 : #F59E0B80;
+                        border-color: root.suggestion-confidence >= 80 ? Theme.badge-green-border : Theme.badge-amber-border;
 
                         HorizontalLayout {
                             padding-left: 8px;
@@ -412,7 +558,7 @@ export component SideLyricsPanel inherits Rectangle {
                             alignment: center;
                             Text {
                                 text: root.suggestion-confidence + "% Match";
-                                color: root.suggestion-confidence >= 80 ? #34D399 : #FBBF24;
+                                color: root.suggestion-confidence >= 80 ? Theme.status-synced : Theme.status-suspicious;
                                 font-size: 10px;
                                 font-weight: 700;
                                 vertical-alignment: center;
@@ -430,10 +576,10 @@ export component SideLyricsPanel inherits Rectangle {
 
                 // Metadata proposed diff box
                 Rectangle {
-                    background: #060913;
+                    background: Theme.bg-surface;
                     border-radius: 6px;
                     border-width: 1px;
-                    border-color: #1E293B;
+                    border-color: Theme.stroke-soft;
 
                     VerticalLayout {
                         padding: 8px;
@@ -450,7 +596,7 @@ export component SideLyricsPanel inherits Rectangle {
                             }
                             Text {
                                 text: root.suggested-title;
-                                color: #FFFFFF;
+                                color: Theme.text-primary;
                                 font-size: 12px;
                                 font-weight: 700;
                                 overflow: elide;
@@ -469,7 +615,7 @@ export component SideLyricsPanel inherits Rectangle {
                             }
                             Text {
                                 text: root.suggested-artist;
-                                color: #60A5FA;
+                                color: Theme.accent-blue;
                                 font-size: 12px;
                                 font-weight: 600;
                                 overflow: elide;
@@ -497,18 +643,55 @@ export component SideLyricsPanel inherits Rectangle {
                     }
                 }
 
-                // Action buttons: Accept vs Ignore
+                // Action buttons: Search vs Accept vs Ignore
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: end;
 
                     Rectangle {
+                        height: 26px;
+                        border-radius: 13px;
+                        background: search_suggest_ta.has-hover ? Theme.btn-blue-hover : Theme.btn-blue;
+                        border-width: 1px;
+                        border-color: Theme.accent-blue-strong;
+                        animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            alignment: center;
+                            spacing: 4px;
+
+                            Image {
+                                source: @image-url("../assets/search.svg");
+                                width: 11px;
+                                height: 11px;
+                                colorize: Theme.icon-on-blue;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: "Search All Platforms";
+                                color: Theme.text-primary;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        search_suggest_ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.compare-providers(); }
+                        }
+                    }
+
+                    Rectangle {
                         width: 74px;
                         height: 26px;
                         border-radius: 13px;
-                        background: ignore_ta.has-hover ? #1F2937 : #111827;
+                        background: ignore_ta.has-hover ? Theme.control-bg-hover : Theme.control-bg;
                         border-width: 1px;
-                        border-color: #374151;
+                        border-color: Theme.stroke-strong;
                         animate background { duration: Theme.motion-fast; easing: ease-out; }
 
                         Text {
@@ -530,7 +713,7 @@ export component SideLyricsPanel inherits Rectangle {
                         width: 126px;
                         height: 26px;
                         border-radius: 13px;
-                        background: accept_ta.has-hover ? #2563EB : #1D4ED8;
+                        background: accept_ta.has-hover ? Theme.btn-blue-hover : Theme.btn-blue;
                         animate background { duration: Theme.motion-fast; easing: ease-out; }
 
                         HorizontalLayout {
@@ -539,7 +722,7 @@ export component SideLyricsPanel inherits Rectangle {
 
                             Text {
                                 text: "✓";
-                                color: #FFFFFF;
+                                color: Theme.text-primary;
                                 font-size: 11px;
                                 font-weight: 700;
                                 vertical-alignment: center;
@@ -547,7 +730,7 @@ export component SideLyricsPanel inherits Rectangle {
 
                             Text {
                                 text: "Accept (Write Tags)";
-                                color: #FFFFFF;
+                                color: Theme.text-primary;
                                 font-size: 11px;
                                 font-weight: 700;
                                 vertical-alignment: center;
@@ -589,22 +772,35 @@ export component SideLyricsPanel inherits Rectangle {
                 // active line: the emphasis is carried by the type itself, the
                 // way a karaoke lyric reads. A filled box fights the text it is
                 // supposed to frame, and on a long line it clips it.
+                // Translate one stable group instead of animating every row.
+                Rectangle {
+                    width: parent.width;
+                    height: root.lines.length * root.line-height;
+                    y: -root.scroll-offset;
+                    animate y { duration: root.is-user-scrolled ? 0ms : 420ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                 for line[idx] in root.lines: Rectangle {
                     x: 0;
                     width: parent.width;
-                    y: idx * root.line-height
-                        - root.scroll-offset
-                        + (root.active-line-index >= 0 && idx > root.active-line-index
-                            ? root.active-growth : 0px);
-                    height: idx == root.active-line-index ? root.active-line-height : root.line-height;
+                    y: idx * root.line-height;
+                    height: root.line-height;
                     background: transparent;
                     clip: true;
 
-                    animate y { duration: root.is-user-scrolled ? 0ms : 300ms; easing: cubic-bezier(0.25, 1, 0.5, 1); }
+                    // Subtle left indicator accent on the active line
+                    Rectangle {
+                        x: 4px;
+                        y: (parent.height - self.height) / 2;
+                        width: 3px;
+                        height: 22px;
+                        border-radius: 1.5px;
+                        background: Theme.accent-violet;
+                        opacity: idx == root.active-line-index ? 1.0 : 0.0;
+                        animate opacity { duration: 250ms; easing: ease-out; }
+                    }
 
                     if idx == root.active-line-index && root.active-has-words: VerticalLayout {
-                        padding-left: 16px;
-                        padding-right: 16px;
+                        padding-left: 18px;
+                        padding-right: 18px;
                         padding-top: 4px;
                         padding-bottom: 4px;
                         alignment: center;
@@ -616,10 +812,11 @@ export component SideLyricsPanel inherits Rectangle {
                             for word in root.active-words-row1: Text {
                                 text: word.text;
                                 color: word.is-current ? Theme.lyrics-current-word : (word.is-sung ? Theme.lyrics-sung : Theme.lyrics-inactive);
-                                font-size: 19px;
-                                font-weight: word.is-sung ? 700 : 500;
+                                font-size: 17px;
+                                font-weight: 600;
                                 vertical-alignment: center;
-                                animate color { duration: 100ms; easing: ease-out; }
+                                opacity: word.is-current || word.is-sung ? 1.0 : 0.62;
+                                animate color, opacity { duration: 250ms; easing: ease-out; }
                             }
                         }
 
@@ -629,17 +826,18 @@ export component SideLyricsPanel inherits Rectangle {
                             for word in root.active-words-row2: Text {
                                 text: word.text;
                                 color: word.is-current ? Theme.lyrics-current-word : (word.is-sung ? Theme.lyrics-sung : Theme.lyrics-inactive);
-                                font-size: 19px;
-                                font-weight: word.is-sung ? 700 : 500;
+                                font-size: 17px;
+                                font-weight: 600;
                                 vertical-alignment: center;
-                                animate color { duration: 100ms; easing: ease-out; }
+                                opacity: word.is-current || word.is-sung ? 1.0 : 0.62;
+                                animate color, opacity { duration: 250ms; easing: ease-out; }
                             }
                         }
                     }
 
                     if !(idx == root.active-line-index && root.active-has-words): HorizontalLayout {
-                        padding-left: 16px;
-                        padding-right: 16px;
+                        padding-left: 18px;
+                        padding-right: 18px;
                         padding-top: 4px;
                         padding-bottom: 4px;
                         alignment: start;
@@ -650,12 +848,13 @@ export component SideLyricsPanel inherits Rectangle {
                                 ? Theme.lyrics-active
                                 : (line_ta.has-hover ? Theme.text-primary
                                 : Theme.lyrics-inactive);
-                            font-size: idx == root.active-line-index ? 19px : 15px;
-                            font-weight: idx == root.active-line-index ? 700 : 500;
+                            font-size: 17px;
+                            font-weight: 600;
+                            opacity: idx == root.active-line-index ? 1.0 : 0.62;
                             wrap: word-wrap;
                             horizontal-stretch: 1;
                             vertical-alignment: center;
-                            animate color, font-size { duration: Theme.motion-base; easing: ease-out; }
+                            animate color, opacity { duration: 250ms; easing: ease-out; }
                         }
                     }
 
@@ -670,6 +869,7 @@ export component SideLyricsPanel inherits Rectangle {
                             EventResult.accept
                         }
                     }
+                }
                 }
             }
 
@@ -692,30 +892,30 @@ export component SideLyricsPanel inherits Rectangle {
             // Sync to Playback Floating Button
             if root.lines.length > 0 && root.is-user-scrolled && root.active-line-index >= 0: Rectangle {
                 x: (parent.width - self.width) / 2;
-                y: parent.height - self.height - 48px;
+                y: parent.height - self.height - 16px;
                 height: 32px;
                 width: 148px;
                 border-radius: 16px;
-                background: sync_ta.has-hover ? #7C3AED : #6D28D9;
+                background: sync_ta.has-hover ? Theme.accent-violet-hover : Theme.accent-violet-strong;
                 border-width: 1px;
-                border-color: #8B5CF6;
+                border-color: Theme.accent-violet;
                 drop-shadow-blur: 10px;
-                drop-shadow-color: #000000cc;
+                drop-shadow-color: Theme.shadow-strong;
                 animate background { duration: Theme.motion-fast; easing: ease-out; }
 
                 HorizontalLayout {
                     alignment: center;
+                    cross-axis-alignment: center;
                     spacing: 6px;
                     Image {
                         source: @image-url("../assets/play.svg");
                         width: 12px;
                         height: 12px;
-                        colorize: #FFFFFF;
-                        y: (parent.height - self.height) / 2;
+                        colorize: Theme.text-on-accent;
                     }
                     Text {
                         text: "Jump to current";
-                        color: #FFFFFF;
+                        color: Theme.text-on-accent;
                         font-size: 11px;
                         font-weight: 700;
                         vertical-alignment: center;
@@ -725,133 +925,6 @@ export component SideLyricsPanel inherits Rectangle {
                 sync_ta := TouchArea {
                     mouse-cursor: pointer;
                     clicked => { root.resume-sync(); }
-                }
-            }
-
-            // Per-track Offset Control Toolbar (pinned overlay at the bottom)
-            if root.lines.length > 0: Rectangle {
-                x: 10px;
-                y: parent.height - self.height - 8px;
-                width: parent.width - 20px;
-                height: 32px;
-                background: #0B0F19EE;
-                border-radius: 6px;
-                border-width: 1px;
-                border-color: root.lyrics-offset-ms != 0 ? #38BDF855 : #1E293B;
-                drop-shadow-blur: 8px;
-                drop-shadow-color: #00000099;
-                animate border-color { duration: Theme.motion-fast; easing: ease-out; }
-
-                HorizontalLayout {
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    alignment: space-between;
-                    spacing: 4px;
-
-                    // Left: Offset readout
-                    HorizontalLayout {
-                        spacing: 4px;
-                        alignment: start;
-                        Text {
-                            text: "Offset:";
-                            color: Theme.text-dim;
-                            font-size: 11px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-                        Text {
-                            text: (root.lyrics-offset-ms > 0 ? "+" : "") + root.lyrics-offset-ms + "ms";
-                            color: root.lyrics-offset-ms != 0 ? #38BDF8 : Theme.text-muted;
-                            font-size: 11px;
-                            font-weight: 700;
-                            vertical-alignment: center;
-                        }
-                        if root.offset-save-status != "": Text {
-                            text: " (" + root.offset-save-status + ")";
-                            color: #10B981;
-                            font-size: 10px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-                    }
-
-                    // Right: Stepper buttons
-                    HorizontalLayout {
-                        spacing: 3px;
-                        alignment: end;
-
-                        // -500ms
-                        Rectangle {
-                            width: 38px;
-                            height: 22px;
-                            border-radius: 4px;
-                            background: btn_m500.pressed ? #1E293B : (btn_m500.has-hover ? #252F3F : #111827);
-                            border-width: 1px;
-                            border-color: #374151;
-                            Text { text: "-500"; color: Theme.text-muted; font-size: 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                            btn_m500 := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-offset(-500); } }
-                        }
-
-                        // -100ms
-                        Rectangle {
-                            width: 38px;
-                            height: 22px;
-                            border-radius: 4px;
-                            background: btn_m100.pressed ? #1E293B : (btn_m100.has-hover ? #252F3F : #111827);
-                            border-width: 1px;
-                            border-color: #374151;
-                            Text { text: "-100"; color: Theme.text-muted; font-size: 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                            btn_m100 := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-offset(-100); } }
-                        }
-
-                        // +100ms
-                        Rectangle {
-                            width: 38px;
-                            height: 22px;
-                            border-radius: 4px;
-                            background: btn_p100.pressed ? #1E293B : (btn_p100.has-hover ? #252F3F : #111827);
-                            border-width: 1px;
-                            border-color: #374151;
-                            Text { text: "+100"; color: Theme.text-muted; font-size: 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                            btn_p100 := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-offset(100); } }
-                        }
-
-                        // +500ms
-                        Rectangle {
-                            width: 38px;
-                            height: 22px;
-                            border-radius: 4px;
-                            background: btn_p500.pressed ? #1E293B : (btn_p500.has-hover ? #252F3F : #111827);
-                            border-width: 1px;
-                            border-color: #374151;
-                            Text { text: "+500"; color: Theme.text-muted; font-size: 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                            btn_p500 := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-offset(500); } }
-                        }
-
-                        // Reset to 0 (shown when offset != 0)
-                        if root.lyrics-offset-ms != 0: Rectangle {
-                            width: 34px;
-                            height: 22px;
-                            border-radius: 4px;
-                            background: btn_rst.pressed ? #2A3342 : (btn_rst.has-hover ? #374151 : #1F2937);
-                            border-width: 1px;
-                            border-color: #4B5563;
-                            Text { text: "Reset"; color: Theme.text-muted; font-size: 9px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                            btn_rst := TouchArea { mouse-cursor: pointer; clicked => { root.set-offset(0); } }
-                        }
-
-                        // Write to .lrc (shown when offset != 0)
-                        if root.lyrics-offset-ms != 0: Rectangle {
-                            width: 58px;
-                            height: 22px;
-                            border-radius: 4px;
-                            background: btn_save.pressed ? #047857 : (btn_save.has-hover ? #059669 : #065F46);
-                            border-width: 1px;
-                            border-color: #10B981;
-                            Text { text: "Write .lrc"; color: #FFFFFF; font-size: 9px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                            btn_save := TouchArea { mouse-cursor: pointer; clicked => { root.write-offset-to-file(); } }
-                        }
-                    }
                 }
             }
 
@@ -908,12 +981,52 @@ export component SideLyricsPanel inherits Rectangle {
                     alignment: center;
 
                     Rectangle {
+                        height: 30px;
+                        border-radius: 15px;
+                        background: cmp_all_ta.pressed
+                            ? Theme.btn-blue-pressed
+                            : (cmp_all_ta.has-hover ? Theme.btn-blue-hover : Theme.btn-blue);
+                        border-width: 1px;
+                        border-color: Theme.accent-blue-strong;
+
+                        animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            alignment: center;
+                            spacing: 5px;
+
+                            Image {
+                                source: @image-url("../assets/search.svg");
+                                y: (parent.height - self.height) / 2;
+                                width: 12px;
+                                height: 12px;
+                                colorize: Theme.text-on-accent;
+                            }
+
+                            Text {
+                                text: "Search All";
+                                color: Theme.text-primary;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        cmp_all_ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.compare-providers(); }
+                        }
+                    }
+
+                    Rectangle {
                         width: 114px;
                         height: 30px;
                         border-radius: 15px;
                         background: fetch_btn_ta.pressed
                             ? Theme.accent-violet-strong
-                            : (fetch_btn_ta.has-hover ? #9D72FF : Theme.accent-violet);
+                            : (fetch_btn_ta.has-hover ? Theme.accent-violet-hover : Theme.accent-violet);
 
                         animate background { duration: Theme.motion-fast; easing: ease-out; }
 
@@ -926,12 +1039,12 @@ export component SideLyricsPanel inherits Rectangle {
                                 y: (parent.height - self.height) / 2;
                                 width: 13px;
                                 height: 13px;
-                                colorize: #FFFFFF;
+                                colorize: Theme.text-on-accent;
                             }
 
                             Text {
                                 text: "Fetch Lyrics";
-                                color: #FFFFFF;
+                                color: Theme.text-primary;
                                 font-size: 11px;
                                 font-weight: 600;
                                 vertical-alignment: center;
@@ -949,10 +1062,10 @@ export component SideLyricsPanel inherits Rectangle {
                         height: 30px;
                         border-radius: 15px;
                         background: id_btn_ta.pressed
-                            ? #1E3A8A
-                            : (id_btn_ta.has-hover ? #2563EB : #1D4ED8);
+                            ? Theme.btn-blue-pressed
+                            : (id_btn_ta.has-hover ? Theme.btn-blue-hover : Theme.btn-blue);
                         border-width: 1px;
-                        border-color: #3B82F680;
+                        border-color: Theme.accent-blue-strong;
 
                         animate background { duration: Theme.motion-fast; easing: ease-out; }
 
@@ -965,12 +1078,12 @@ export component SideLyricsPanel inherits Rectangle {
                                 y: (parent.height - self.height) / 2;
                                 width: 13px;
                                 height: 13px;
-                                colorize: #FFFFFF;
+                                colorize: Theme.text-on-accent;
                             }
 
                             Text {
                                 text: root.is-identifying ? "Identifying..." : "Identify Track";
-                                color: #FFFFFF;
+                                color: Theme.text-primary;
                                 font-size: 11px;
                                 font-weight: 600;
                                 vertical-alignment: center;
@@ -982,6 +1095,17 @@ export component SideLyricsPanel inherits Rectangle {
                             clicked => { root.identify-track(); }
                         }
                     }
+                }
+
+                if root.action-status != "": Text {
+                    text: root.action-status;
+                    color: root.action-is-error
+                        ? Theme.status-missing
+                        : (root.action-is-busy ? Theme.accent-violet-bright : Theme.status-synced);
+                    font-size: 11px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
                 }
             }
         }

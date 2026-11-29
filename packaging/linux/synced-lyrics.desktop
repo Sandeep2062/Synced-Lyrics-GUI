@@ -7,6 +7,6 @@ Exec=synced-lyrics %F
 Icon=synced-lyrics
 Terminal=false
 Categories=AudioVideo;Audio;Player;Music;
-StartupWMClass=lyrics-desktop
+StartupWMClass=synced-lyrics
 Keywords=lyrics;lrc;music;karaoke;sync;
 MimeType=audio/flac;audio/mpeg;audio/mp4;audio/ogg;audio/x-wav;

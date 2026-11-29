@@ -105,7 +105,7 @@ export component DownloadsView inherits Rectangle {
             background: Theme.bg-surface;
             border-radius: Theme.radius-md;
             border-width: 1px;
-            border-color: #1A1D28;
+            border-color: Theme.stroke-soft;
             
             if root.logs.length == 0: VerticalLayout {
                 alignment: center;
@@ -137,7 +137,7 @@ export component DownloadsView inherits Rectangle {
                 width: 100px; height: 36px;
                 background: Theme.accent-violet;
                 border-radius: Theme.radius-sm;
-                Text { text: root.is-active ? "Pause" : "Resume"; color: #FFFFFF; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                Text { text: root.is-active ? "Pause" : "Resume"; color: Theme.text-on-accent; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
                 TouchArea { clicked => { root.pause-resume(); } }
             }
             
@@ -145,7 +145,7 @@ export component DownloadsView inherits Rectangle {
                 width: 100px; height: 36px;
                 background: Theme.status-missing;
                 border-radius: Theme.radius-sm;
-                Text { text: "Stop"; color: #FFFFFF; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                Text { text: "Stop"; color: Theme.text-on-accent; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
                 TouchArea { clicked => { root.stop(); } }
             }
         }

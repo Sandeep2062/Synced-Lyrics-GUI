@@ -291,6 +291,7 @@ mod tests {
             last_checked: None,
             suspicious_reason: None,
             lyrics_offset_ms: 0,
+            audit_approved: false,
         };
         let result = provider.search(&track).unwrap();
         assert!(!result.is_empty());

@@ -31,6 +31,11 @@ pub struct Track {
     pub suspicious_reason: Option<String>,
     #[serde(default)]
     pub lyrics_offset_ms: i64,
+    /// The user reviewed this song's suspicious-lyrics warning and approved it.
+    /// Scanner and player keep the warnings quiet, and future scans keep the
+    /// flag until new lyrics are written.
+    #[serde(default)]
+    pub audit_approved: bool,
 }
 
 impl Track {

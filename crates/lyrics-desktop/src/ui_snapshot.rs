@@ -19,8 +19,9 @@
 
 use crate::ui_audit::{Frame, Island, Rect, Report, FAINT_LUMA};
 use crate::{
-    AlbumData, ArtistData, BatchLogEntry, BatchStats, DownloadStats, HealthResultLog,
-    HealthTrackRow, LogEntry, LyricLine, MainWindow, PreviewDiffItem, ProviderStatus, TrackData,
+    AlbumData, ArtistData, BatchLogEntry, BatchStats, DownloadStats, EditorSyncedLine,
+    HealthResultLog, HealthTrackRow, LogEntry, LyricLine, MainWindow, PreviewDiffItem,
+    ProviderCandidate, ProviderSearchState, ProviderStatus, TrackData,
 };
 use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
@@ -39,6 +40,39 @@ const WIDTH: u32 = 1280;
 const HEIGHT: u32 = 820;
 const W: usize = WIDTH as usize;
 const H: usize = HEIGHT as usize;
+
+pub(crate) fn assert_stable_lyric_typography() {
+    let side = include_str!("../ui/side_lyrics_panel.slint");
+    let now = include_str!("../ui/now_playing_view.slint");
+
+    assert!(
+        side.matches("font-size: 17px;").count() >= 3,
+        "sidebar synchronized lyric rows must use fixed 17px typography"
+    );
+    assert!(
+        now.matches("font-size: 22px;").count() >= 3,
+        "Now Playing synchronized lyric rows must use fixed 22px typography"
+    );
+    assert!(
+        side.matches("font-weight: 600;").count() >= 3,
+        "sidebar synchronized lyric rows must retain weight 600"
+    );
+    assert!(
+        now.matches("font-weight: 600;").count() >= 3,
+        "Now Playing synchronized lyric rows must retain weight 600"
+    );
+
+    for (name, source) in [("sidebar", side), ("Now Playing", now)] {
+        assert!(
+            !source.contains("font-size: idx == root.active-line-index"),
+            "{name} must not change synchronized lyric size for the active line"
+        );
+        assert!(
+            !source.contains("animate color, font-size"),
+            "{name} must not animate synchronized lyric font size"
+        );
+    }
+}
 
 thread_local! {
     static WINDOW: RefCell<Option<Rc<MinimalSoftwareWindow>>> = const { RefCell::new(None) };
@@ -452,6 +486,8 @@ fn worst_case_health_issues() -> Vec<HealthTrackRow> {
             reason: SharedString::from("Title mismatch: Tag '殘響散歌' vs LRCLib 'Zankyou Sanka' (Score 72)"),
             is_safe: true,
             suggested_offset_ms: 0,
+            cover: sample_cover(),
+            has_cover: true,
         },
         HealthTrackRow {
             path: SharedString::from("C:\\Music\\02.mp3"),
@@ -465,8 +501,44 @@ fn worst_case_health_issues() -> Vec<HealthTrackRow> {
             reason: SharedString::from("LRC timestamps lead audio by ~1450ms across first 8 lyric lines"),
             is_safe: true,
             suggested_offset_ms: 1450,
+            cover: sample_cover(),
+            has_cover: true,
         },
     ]
+}
+
+fn healthy_health_row() -> HealthTrackRow {
+    HealthTrackRow {
+        path: SharedString::from("C:\\Music\\healthy.mp3"),
+        title: SharedString::from("Everything in Its Right Place"),
+        artist: SharedString::from("Radiohead"),
+        album: SharedString::from("Kid A"),
+        duration: SharedString::from("04:11"),
+        status: SharedString::from("synced"),
+        category: SharedString::from("other"),
+        category_label: SharedString::from("Healthy"),
+        reason: SharedString::from("Time-synced lyrics ready to play"),
+        is_safe: false,
+        suggested_offset_ms: 0,
+        cover: sample_cover(),
+        has_cover: true,
+    }
+}
+
+fn healthy_preview_item() -> PreviewDiffItem {
+    PreviewDiffItem {
+        path: SharedString::from("C:\\Music\\healthy.mp3"),
+        title: SharedString::from("Everything in Its Right Place"),
+        artist: SharedString::from("Radiohead"),
+        issue_category: SharedString::from("Healthy"),
+        action_label: SharedString::from("View Lyrics"),
+        provider: SharedString::from("Local file"),
+        score_text: SharedString::from("--"),
+        selection_reason: SharedString::from("Time-synced lyrics — no repair needed"),
+        diff_text: SharedString::from(
+            "[00:12.40]Everything\n[00:16.20]Everything\n[00:19.80]In its right place",
+        ),
+    }
 }
 
 fn worst_case_health_logs() -> Vec<HealthResultLog> {
@@ -502,7 +574,7 @@ fn worst_case_diff_items() -> Vec<PreviewDiffItem> {
             artist: SharedString::from("Aimer (エメ)"),
             issue_category: SharedString::from("Wrong Song"),
             action_label: SharedString::from("Replace with Verified Synced Lyrics"),
-            provider: SharedString::from("LRCLib (Score 98%)"),
+            provider: SharedString::from("LRCLib"),
             score_text: SharedString::from("98%"),
             selection_reason: SharedString::from("Exact duration and metadata alignment"),
             diff_text: SharedString::from("--- Existing Lyrics (Mismatch)\n+++ Proposed Lyrics (LRCLib)\n@@ -1,5 +1,5 @@\n-[00:01.00] Wrong intro line\n+[00:01.20] 誰が袖に咲く幻花\n-[00:05.00] Incorrect chorus\n+[00:04.85] ただそこに咲く幻花\n"),
@@ -533,6 +605,134 @@ fn worst_case_providers() -> Vec<ProviderStatus> {
             status: SharedString::from("rate-limited"),
         },
     ]
+}
+
+fn chooser_searching_states() -> Vec<ProviderSearchState> {
+    [
+        ("LRCLib", "found", "Synced found"),
+        ("Musixmatch", "searching", "Searching"),
+        ("NetEase", "retrying", "Retrying in 2s"),
+        ("Megalobiz", "empty", "No match"),
+        ("Genius", "error", "Authentication failed"),
+        ("Local cache", "queued", "Waiting"),
+    ]
+    .into_iter()
+    .map(|(provider, state, detail)| ProviderSearchState {
+        provider: provider.into(),
+        state: state.into(),
+        detail: detail.into(),
+    })
+    .collect()
+}
+
+fn chooser_terminal_states() -> Vec<ProviderSearchState> {
+    [
+        ("LRCLib", "empty", "No match"),
+        ("Musixmatch", "empty", "No match"),
+        ("NetEase", "empty", "No match"),
+        ("Megalobiz", "error", "Request timed out"),
+        ("Genius", "error", "Authentication failed"),
+    ]
+    .into_iter()
+    .map(|(provider, state, detail)| ProviderSearchState {
+        provider: provider.into(),
+        state: state.into(),
+        detail: detail.into(),
+    })
+    .collect()
+}
+
+fn chooser_candidates() -> Vec<ProviderCandidate> {
+    let synced = "[00:06.41] All the things she said\n[00:07.06] All the things she said\n\
+                  [00:08.00] Running through my head\n[00:09.50] Running through my head\n\
+                  [00:12.66] This is not enough\n\
+                  [00:13.50] I'm all mixed up, feeling cornered and rushed\n\
+                  [00:16.93] They say it's my fault, but I want her so much\n\
+                  [00:19.66] Wanna fly her away where the sun and rain";
+    let plain = "All the things she said\nAll the things she said\nRunning through my head\n\
+                 Running through my head\nThis is not enough\n\
+                 I'm all mixed up, feeling cornered and rushed\n\
+                 They say it's my fault, but I want her so much\n\
+                 Wanna fly her away where the sun and rain";
+    vec![
+        ProviderCandidate {
+            provider: "LRCLib".into(),
+            kind: "SYNCED".into(),
+            score: 98,
+            reason: "Exact title, artist, and duration match".into(),
+            title: "All the Things She Said".into(),
+            artist: "t.A.T.u.".into(),
+            duration: "3:32".into(),
+            body: synced.into(),
+            synced_body: synced.into(),
+            plain_body: plain.into(),
+            artist_mismatch: false,
+            has_timestamps: true,
+        },
+        ProviderCandidate {
+            provider: "Megalobiz".into(),
+            kind: "SYNCED".into(),
+            score: 55,
+            reason: "Different artist — verify before using".into(),
+            title: "All the Things She Said".into(),
+            artist: "Tatu".into(),
+            duration: "3:32".into(),
+            body: synced.into(),
+            synced_body: synced.into(),
+            plain_body: plain.into(),
+            artist_mismatch: true,
+            has_timestamps: true,
+        },
+        ProviderCandidate {
+            provider: "NetEase".into(),
+            kind: "SYNCED".into(),
+            score: 96,
+            reason: "Title and duration match; artist spelling differs".into(),
+            title: "All The Things She Said".into(),
+            artist: "t.A.T.u.".into(),
+            duration: "3:30".into(),
+            body: synced.into(),
+            synced_body: synced.into(),
+            plain_body: plain.into(),
+            artist_mismatch: false,
+            has_timestamps: true,
+        },
+        ProviderCandidate {
+            provider: "Genius".into(),
+            kind: "PLAIN".into(),
+            score: 64,
+            reason: "Title match; provider duration unavailable".into(),
+            title: "All the Things She Said".into(),
+            artist: "t.A.T.u.".into(),
+            duration: SharedString::new(),
+            body: plain.into(),
+            synced_body: SharedString::new(),
+            plain_body: plain.into(),
+            artist_mismatch: false,
+            has_timestamps: false,
+        },
+    ]
+}
+
+fn chooser_preview_lyrics() -> Vec<LyricLine> {
+    [
+        (6.41, "All the things she said"),
+        (7.06, "All the things she said"),
+        (8.0, "Running through my head"),
+        (9.5, "Running through my head"),
+        (12.66, "This is not enough"),
+        (13.5, "I'm all mixed up, feeling cornered and rushed"),
+        (16.93, "They say it's my fault, but I want her so much"),
+        (19.66, "Wanna fly her away where the sun and rain"),
+        (22.4, "Come over me, over me"),
+        (25.1, "All the things she said"),
+    ]
+    .iter()
+    .map(|(timestamp, text)| LyricLine {
+        timestamp: *timestamp as f32,
+        text: SharedString::from(*text),
+    })
+    .collect()
 }
 
 fn worst_case_download_logs() -> Vec<SharedString> {
@@ -576,6 +776,7 @@ fn worst_case_batch_logs() -> Vec<BatchLogEntry> {
             action_text: SharedString::from("→ Saved synced lyrics from LRCLib"),
             badge_text: SharedString::from("SYNCED"),
             badge_type: SharedString::from("synced"),
+            audio_path: SharedString::from("/music/aimer-zankyosanka.flac"),
         },
         BatchLogEntry {
             timestamp: SharedString::from("14:22:07"),
@@ -585,6 +786,7 @@ fn worst_case_batch_logs() -> Vec<BatchLogEntry> {
             action_text: SharedString::from("→ Saved plain lyrics from Genius"),
             badge_text: SharedString::from("PLAIN"),
             badge_type: SharedString::from("plain"),
+            audio_path: SharedString::from("/music/narayan-gopal-resham-firiri.mp3"),
         },
     ]
 }
@@ -592,7 +794,7 @@ fn worst_case_batch_logs() -> Vec<BatchLogEntry> {
 /// Boots the headless platform, fills the window with sample data, and lets the
 /// caller capture screenshots. Only call this once per test binary.
 fn with_app(time_ms: u64, f: impl FnOnce(&MainWindow)) {
-    NOW_MS.store(time_ms, Ordering::Relaxed);
+    NOW_MS.fetch_max(time_ms, Ordering::Relaxed);
     ensure_test_platform();
 
     let ui = MainWindow::new().expect("create MainWindow");
@@ -667,7 +869,7 @@ fn audit_frame(frame: &Frame, name: &str, report: &mut Report) {
         let player_top = h.saturating_sub(PLAYER_HEIGHT);
         // Player bar left column (0..320) vs center transport
         let left_col = Rect::new(0, 320, player_top, h);
-        let center_col = Rect::new(340, w.saturating_sub(300), player_top, h);
+        let center_col = Rect::new(340, w.saturating_sub(330), player_top, h);
         frame.check_regions_no_overlap(
             left_col,
             center_col,
@@ -676,7 +878,7 @@ fn audit_frame(frame: &Frame, name: &str, report: &mut Report) {
             report,
         );
         // Center transport vs right actions
-        let right_col = Rect::new(w.saturating_sub(290), w, player_top, h);
+        let right_col = Rect::new(w.saturating_sub(320), w, player_top, h);
         frame.check_regions_no_overlap(
             center_col,
             right_col,
@@ -696,6 +898,8 @@ fn audit_frame(frame: &Frame, name: &str, report: &mut Report) {
         && !name.contains("mini")
         && !name.contains("directories")
         && !name.contains("batch")
+        && !name.contains("health-diff")
+        && !name.contains("health-read-only")
     {
         check_header_regions_no_overlap(frame, name, report);
     }
@@ -847,6 +1051,16 @@ pub(crate) fn run_snapshot_gate() {
             let f_health_issues = capture_sized(&name_health_issues, width, height, &mut report);
             audit_frame(&f_health_issues, &name_health_issues, &mut report);
 
+            // View 4a: Healthy filter selected. Healthy songs are browsable but
+            // never presented as automatic repair targets.
+            ui.set_health_issue_filter(5);
+            ui.set_health_issues(ModelRc::new(VecModel::from(vec![healthy_health_row()])));
+            let name_health_synced = format!("view-04a-health-synced-{width}");
+            let f_health_synced = capture_sized(&name_health_synced, width, height, &mut report);
+            audit_frame(&f_health_synced, &name_health_synced, &mut report);
+            ui.set_health_issue_filter(0);
+            ui.set_health_issues(ModelRc::new(VecModel::from(worst_case_health_issues())));
+
             // View 4b: Health Result Logs
             ui.set_health_active_view_tab(1);
             ui.set_health_result_logs(ModelRc::new(VecModel::from(worst_case_health_logs())));
@@ -862,12 +1076,13 @@ pub(crate) fn run_snapshot_gate() {
             let name_health_diff = format!("view-04c-health-diff-{width}");
             let f_health_diff = capture_sized(&name_health_diff, width, height, &mut report);
             audit_frame(&f_health_diff, &name_health_diff, &mut report);
-            let modal_w = 840.min(w - 32);
+            let modal_w = 880.min(w - 40);
             let modal_x0 = (w - modal_w) / 2;
             let modal_x1 = modal_x0 + modal_w;
-            let view_h = h.saturating_sub(HEADER_HEIGHT + PLAYER_HEIGHT);
-            let modal_h = 620.min(view_h.saturating_sub(32));
-            let modal_y0 = HEADER_HEIGHT + (view_h.saturating_sub(modal_h)) / 2;
+            // The preview dialog is a window-level overlay, so it is centred in
+            // the whole window rather than in the tab content area.
+            let modal_h = 640.min(h.saturating_sub(40));
+            let modal_y0 = (h.saturating_sub(modal_h)) / 2;
             let modal_y1 = modal_y0 + modal_h;
             f_health_diff.check_text_outside_container(
                 Rect::new(modal_x0, modal_x1, modal_y0, modal_y1),
@@ -877,12 +1092,31 @@ pub(crate) fn run_snapshot_gate() {
             );
             ui.set_health_preview_modal_open(false);
 
+            // View 4cc: read-only local lyrics preview for a healthy song.
+            ui.set_health_preview_modal_open(true);
+            ui.set_health_preview_items(ModelRc::new(VecModel::from(vec![healthy_preview_item()])));
+            let name_health_read_only = format!("view-04cc-health-read-only-{width}");
+            let f_health_read_only =
+                capture_sized(&name_health_read_only, width, height, &mut report);
+            audit_frame(&f_health_read_only, &name_health_read_only, &mut report);
+            ui.set_health_preview_modal_open(false);
+
             // View 4d: Health Empty
             ui.set_health_issues(ModelRc::new(VecModel::from(Vec::<HealthTrackRow>::new())));
             let name_health_empty = format!("view-04d-health-empty-{width}");
             let f_health_empty = capture_sized(&name_health_empty, width, height, &mut report);
             audit_frame(&f_health_empty, &name_health_empty, &mut report);
             ui.set_health_issues(ModelRc::new(VecModel::from(worst_case_health_issues())));
+
+            // View 4e: a terminal batch outcome remains visible after the live
+            // progress controls close, including partial-failure counts.
+            ui.set_health_is_running(false);
+            ui.set_health_current_track_text("Batch fix finished: 7 completed, 2 failed.".into());
+            let name_health_terminal = format!("view-04e-health-terminal-{width}");
+            let f_health_terminal =
+                capture_sized(&name_health_terminal, width, height, &mut report);
+            audit_frame(&f_health_terminal, &name_health_terminal, &mut report);
+            ui.set_health_current_track_text(SharedString::new());
 
             // ---------------------------------------------------------------
             // View 5: Settings
@@ -1073,6 +1307,81 @@ pub(crate) fn run_snapshot_gate() {
             ui.set_lyrics_has_offset(false);
             ui.set_lyrics_visible(false);
 
+            // View 10f: shared row-action failures remain visible when neither
+            // lyric surface is open.
+            ui.set_lyrics_action_status(
+                "Could not save lyrics: the destination file is read-only.".into(),
+            );
+            ui.set_lyrics_action_is_error(true);
+            ui.set_lyrics_action_is_busy(false);
+            let name_action_error = format!("view-10f-lyrics-action-error-{width}");
+            let f_action_error = capture_sized(&name_action_error, width, height, &mut report);
+            audit_frame(&f_action_error, &name_action_error, &mut report);
+            ui.set_lyrics_action_status(SharedString::new());
+            ui.set_lyrics_action_is_error(false);
+
+            // View 10g-i: provider comparison searching, terminal empty/error,
+            // and successful result layouts.
+            ui.set_chooser_track_title("All the Things She Said".into());
+            ui.set_chooser_track_artist("t.A.T.u.".into());
+            ui.set_chooser_track_album("200 KM/H In The Wrong Lane".into());
+            ui.set_chooser_search_title("All the Things She Said".into());
+            ui.set_chooser_search_artist("t.A.T.u.".into());
+            ui.set_chooser_search_album("200 KM/H In The Wrong Lane".into());
+            ui.set_chooser_provider_states(ModelRc::new(
+                VecModel::from(chooser_searching_states()),
+            ));
+            ui.set_chooser_candidates(ModelRc::new(
+                VecModel::from(Vec::<ProviderCandidate>::new()),
+            ));
+            ui.set_chooser_search_status("Searching enabled providers…".into());
+            ui.set_chooser_is_searching(true);
+            ui.set_chooser_open(true);
+            let name_chooser_searching = format!("view-10g-chooser-searching-{width}");
+            let f_chooser_searching =
+                capture_sized(&name_chooser_searching, width, height, &mut report);
+            audit_frame(&f_chooser_searching, &name_chooser_searching, &mut report);
+
+            ui.set_chooser_provider_states(ModelRc::new(VecModel::from(chooser_terminal_states())));
+            ui.set_chooser_search_status(
+                "No matching lyrics found; two providers could not complete.".into(),
+            );
+            ui.set_chooser_is_searching(false);
+            let name_chooser_empty = format!("view-10h-chooser-empty-error-{width}");
+            let f_chooser_empty = capture_sized(&name_chooser_empty, width, height, &mut report);
+            audit_frame(&f_chooser_empty, &name_chooser_empty, &mut report);
+
+            ui.set_chooser_provider_states(ModelRc::new(VecModel::from(vec![
+                ProviderSearchState {
+                    provider: "LRCLib".into(),
+                    state: "found".into(),
+                    detail: "Synced found".into(),
+                },
+                ProviderSearchState {
+                    provider: "Genius".into(),
+                    state: "found".into(),
+                    detail: "Plain found".into(),
+                },
+            ])));
+            ui.set_chooser_candidates(ModelRc::new(VecModel::from(chooser_candidates())));
+            ui.set_chooser_search_status(SharedString::new());
+            ui.set_chooser_selected_index(0);
+            ui.set_chooser_body_mode(0);
+            ui.set_chooser_preview_lines(ModelRc::new(VecModel::from(chooser_preview_lyrics())));
+            ui.set_chooser_preview_position(12.66);
+            ui.set_chooser_preview_duration(212.0);
+            ui.set_chooser_preview_playing(true);
+            ui.set_chooser_preview_active_line(4);
+            let name_chooser_results = format!("view-10i-chooser-results-{width}");
+            let f_chooser_results =
+                capture_sized(&name_chooser_results, width, height, &mut report);
+            audit_frame(&f_chooser_results, &name_chooser_results, &mut report);
+            ui.set_chooser_body_mode(1);
+            let name_chooser_plain = format!("view-10j-chooser-plain-{width}");
+            let f_chooser_plain = capture_sized(&name_chooser_plain, width, height, &mut report);
+            audit_frame(&f_chooser_plain, &name_chooser_plain, &mut report);
+            ui.set_chooser_open(false);
+
             // ---------------------------------------------------------------
             // View 11: Manage Directories Dialog
             // ---------------------------------------------------------------
@@ -1101,6 +1410,56 @@ pub(crate) fn run_snapshot_gate() {
                 capture_sized(&name_directories_empty, width, height, &mut report);
             audit_frame(&f_directories_empty, &name_directories_empty, &mut report);
             ui.set_directories_open(false);
+
+            // ---------------------------------------------------------------
+            // View 11c: Lyrics Editor
+            // ---------------------------------------------------------------
+            ui.set_editor_track_title("Bohemian Rhapsody".into());
+            ui.set_editor_track_artist("Queen".into());
+            ui.set_editor_mode(1);
+            ui.set_editor_synced_lines(ModelRc::new(VecModel::from(vec![
+                EditorSyncedLine {
+                    line_number: 1,
+                    timestamp: 0.0,
+                    timestamp_str: "00:00.00".into(),
+                    text: "Is this the real life?".into(),
+                },
+                EditorSyncedLine {
+                    line_number: 2,
+                    timestamp: 18.4,
+                    timestamp_str: "00:18.40".into(),
+                    text: "Is this just fantasy?".into(),
+                },
+                EditorSyncedLine {
+                    line_number: 3,
+                    timestamp: 24.1,
+                    timestamp_str: "00:24.10".into(),
+                    text: "Caught in a landslide, no escape from reality".into(),
+                },
+            ])));
+            ui.set_editor_current_time(18.4);
+            ui.set_editor_total_duration(354.0);
+            ui.set_editor_is_playing(false);
+            ui.set_editor_is_dirty(true);
+            ui.set_editor_active_line_index(1);
+            ui.set_editor_status_message("Saved".into());
+            ui.set_editor_open(true);
+            let name_editor = format!("view-11c-lyrics-editor-{width}");
+            let f_editor = capture_sized(&name_editor, width, height, &mut report);
+            audit_frame(&f_editor, &name_editor, &mut report);
+            let editor_card_w = 1080.min(w.saturating_sub(40));
+            let editor_cx0 = (w.saturating_sub(editor_card_w)) / 2;
+            let editor_cx1 = editor_cx0 + editor_card_w;
+            let editor_card_h = 760.min(h.saturating_sub(40));
+            let editor_cy0 = (h.saturating_sub(editor_card_h)) / 2;
+            let editor_cy1 = editor_cy0 + editor_card_h;
+            f_editor.check_text_outside_container(
+                Rect::new(editor_cx0, editor_cx1, editor_cy0, editor_cy1),
+                30,
+                &format!("[{name_editor}] lyrics editor card"),
+                &mut report,
+            );
+            ui.set_editor_open(false);
 
             // ---------------------------------------------------------------
             // View 12: Batch Download Dialog (Stage 0 & Stage 1)
@@ -1251,7 +1610,7 @@ fn check_header_tabs_centred(frame: &Frame, report: &mut Report) {
 /// Locates the table header and its TRACK / STATUS / ACTIONS column groups.
 /// The toolbar sits above, so the first painted band below it is the header.
 fn table_header_columns(frame: &Frame) -> Option<Vec<Island>> {
-    let (top, bottom) = frame.first_ink_band(0, W, 104, 210)?;
+    let (top, bottom) = frame.first_ink_band(0, W, 148, 230)?;
     let columns = frame.ink_islands(0, W, top, bottom + 1);
     (columns.len() == 3).then_some(columns)
 }
@@ -1267,7 +1626,7 @@ fn check_tracks_columns_line_up(frame: &Frame, report: &mut Report) {
         return;
     };
     let header = frame
-        .first_ink_band(0, W, 104, 210)
+        .first_ink_band(0, W, 148, 230)
         .expect("table_header_columns found a header band");
     let Some(row) = frame.first_ink_band(0, W, header.1 + 10, header.1 + 90) else {
         report.require(false, "[01-tracks] no track row was painted");
@@ -1473,7 +1832,7 @@ fn check_status_markers_are_centred(frame: &Frame, report: &mut Report) {
     let status_centre = header_columns[1].centre_x();
 
     // One band per visible track row.
-    let rows = frame.ink_bands(0, W, 148, H - PLAYER_HEIGHT);
+    let rows = frame.ink_bands(0, W, 190, H - PLAYER_HEIGHT);
     let mut measured = 0;
     for (band_top, band_bottom) in rows {
         // The pill is the row's column group sitting under the STATUS header. The
@@ -1857,4 +2216,742 @@ fn check_region_centred(
         (view_x0 + view_x1) as f64 / 2.0,
         EXACT_CENTRE,
     );
+}
+
+// ---------------------------------------------------------------------------
+// README showcase screenshots
+//
+// Unlike the snapshot gate above, this is not a pass/fail check: it paints a
+// polished, real-looking library and writes the screenshots used by the README.
+// It lives behind `#[ignore]` so `cargo test` never rewrites committed images.
+// Run with: `cargo test -p lyrics-desktop generate_readme_showcase_screenshots -- --ignored`
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SHOWCASE_SIZE: usize = 128;
+
+    /// Start, end, accent — one distinct scheme per cover variant. Variant 1 is
+    /// the violet/indigo cover used by the Now Playing stage.
+    const SHOWCASE_PALETTES: [([u8; 3], [u8; 3], [u8; 3]); 10] = [
+        ([127, 29, 29], [251, 146, 60], [254, 215, 170]), // warm coral
+        ([30, 27, 75], [167, 139, 250], [221, 214, 254]), // violet indigo
+        ([120, 53, 15], [251, 191, 36], [254, 240, 138]), // sunset amber
+        ([6, 78, 59], [45, 212, 191], [167, 243, 208]),   // emerald teal
+        ([76, 5, 25], [244, 63, 94], [254, 205, 211]),    // crimson dusk
+        ([8, 47, 73], [34, 211, 238], [165, 243, 252]),   // midnight cyan
+        ([30, 41, 59], [203, 172, 90], [253, 230, 138]),  // slate gold
+        ([76, 29, 79], [244, 114, 182], [251, 207, 232]), // rose plum
+        ([12, 74, 110], [59, 130, 246], [191, 219, 254]), // ocean cobalt
+        ([20, 52, 30], [132, 204, 22], [217, 249, 157]),  // forest lime
+    ];
+
+    fn rgb_f32(rgb: [u8; 3]) -> [f32; 3] {
+        [rgb[0] as f32, rgb[1] as f32, rgb[2] as f32]
+    }
+
+    /// A procedural album cover: diagonal gradient, radial vignette, vinyl
+    /// grooves, a diagonal sheen and a coloured centre label.
+    fn showcase_cover(variant: usize) -> slint::Image {
+        let (start, end, accent) = SHOWCASE_PALETTES[variant % SHOWCASE_PALETTES.len()];
+        let (start, end, accent) = (rgb_f32(start), rgb_f32(end), rgb_f32(accent));
+        let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(
+            SHOWCASE_SIZE as u32,
+            SHOWCASE_SIZE as u32,
+        );
+        let last = (SHOWCASE_SIZE - 1) as f32;
+
+        for (y, row) in buffer
+            .make_mut_slice()
+            .as_chunks_mut::<SHOWCASE_SIZE>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
+            for (x, pixel) in row.iter_mut().enumerate() {
+                let fx = x as f32 / last;
+                let fy = y as f32 / last;
+
+                let diagonal = (fx + fy) * 0.5;
+                let eased = diagonal * diagonal * (3.0 - 2.0 * diagonal);
+                let mut color = [
+                    start[0] + (end[0] - start[0]) * eased,
+                    start[1] + (end[1] - start[1]) * eased,
+                    start[2] + (end[2] - start[2]) * eased,
+                ];
+
+                let dx = fx - 0.5;
+                let dy = fy - 0.5;
+                let radius =
+                    ((dx * dx + dy * dy).sqrt() / std::f32::consts::FRAC_1_SQRT_2).clamp(0.0, 1.0);
+                let vignette = 1.0 - 0.38 * radius.powf(1.8);
+                for channel in &mut color {
+                    *channel *= vignette;
+                }
+
+                let grooves = ((radius * 24.0).sin().powi(2)) * 0.14 * (1.0 - radius);
+                for (channel, tint) in color.iter_mut().zip(accent) {
+                    *channel += (tint - *channel) * grooves;
+                }
+
+                let sheen = (-((fx - fy - 0.16).abs() * 7.0)).exp() * 0.10;
+                for channel in &mut color {
+                    *channel += (255.0 - *channel) * sheen;
+                }
+
+                if radius < 0.14 {
+                    let label = (1.0 - radius / 0.14).powf(0.6) * 0.78;
+                    for (channel, tint) in color.iter_mut().zip(accent) {
+                        *channel += (tint - *channel) * label;
+                    }
+                    if radius < 0.028 {
+                        for channel in &mut color {
+                            *channel *= 0.35;
+                        }
+                    }
+                }
+
+                *pixel = slint::Rgba8Pixel {
+                    r: color[0].round().clamp(0.0, 255.0) as u8,
+                    g: color[1].round().clamp(0.0, 255.0) as u8,
+                    b: color[2].round().clamp(0.0, 255.0) as u8,
+                    a: 255,
+                };
+            }
+        }
+
+        slint::Image::from_rgba8(buffer)
+    }
+
+    /// Ten realistic, ASCII-only tracks so no headless font has to resolve CJK
+    /// or Devanagari glyphs. Index 1 is the "now playing" track.
+    fn showcase_tracks() -> Vec<TrackData> {
+        const TRACKS: [(&str, &str, &str, &str, &str); 10] = [
+            (
+                "Bohemian Rhapsody",
+                "Queen",
+                "A Night at the Opera",
+                "5:55",
+                "synced",
+            ),
+            (
+                "All the Things She Said",
+                "t.A.T.u.",
+                "200 KM/H in the Wrong Lane",
+                "3:34",
+                "synced",
+            ),
+            ("Do I Wanna Know?", "Arctic Monkeys", "AM", "4:32", "synced"),
+            (
+                "Blinding Lights",
+                "The Weeknd",
+                "After Hours",
+                "3:20",
+                "plain",
+            ),
+            (
+                "Instant Crush",
+                "Daft Punk",
+                "Random Access Memories",
+                "5:37",
+                "synced",
+            ),
+            ("Creep", "Radiohead", "Pablo Honey", "3:58", "suspicious"),
+            (
+                "Viva La Vida",
+                "Coldplay",
+                "Viva la Vida or Death and All His Friends",
+                "4:01",
+                "synced",
+            ),
+            ("Dreams", "Fleetwood Mac", "Rumours", "4:17", "plain"),
+            (
+                "The Less I Know the Better",
+                "Tame Impala",
+                "Currents",
+                "3:36",
+                "missing",
+            ),
+            (
+                "Young and Beautiful",
+                "Lana Del Rey",
+                "The Great Gatsby",
+                "3:56",
+                "suspicious",
+            ),
+        ];
+
+        TRACKS
+            .into_iter()
+            .enumerate()
+            .map(
+                |(index, (title, artist, album, duration, status))| TrackData {
+                    path: SharedString::from(format!("C:\\Music\\{artist} - {title}.flac")),
+                    artist: SharedString::from(artist),
+                    title: SharedString::from(title),
+                    album: SharedString::from(album),
+                    duration: SharedString::from(duration),
+                    status: SharedString::from(status),
+                    has_lyrics: status != "missing",
+                    cover: showcase_cover(index),
+                    has_cover: true,
+                },
+            )
+            .collect()
+    }
+
+    fn showcase_albums() -> Vec<AlbumData> {
+        const ALBUMS: [(&str, &str, i32, i32); 10] = [
+            ("A Night at the Opera", "Queen", 12, 11),
+            ("200 KM/H in the Wrong Lane", "t.A.T.u.", 12, 10),
+            ("AM", "Arctic Monkeys", 12, 9),
+            ("After Hours", "The Weeknd", 14, 8),
+            ("Random Access Memories", "Daft Punk", 13, 12),
+            ("Pablo Honey", "Radiohead", 12, 7),
+            (
+                "Viva la Vida or Death and All His Friends",
+                "Coldplay",
+                10,
+                9,
+            ),
+            ("Rumours", "Fleetwood Mac", 11, 10),
+            ("Currents", "Tame Impala", 13, 6),
+            ("The Great Gatsby", "Lana Del Rey", 14, 8),
+        ];
+
+        ALBUMS
+            .into_iter()
+            .enumerate()
+            .map(
+                |(index, (name, artist, track_count, synced_count))| AlbumData {
+                    path: SharedString::from(format!("C:\\Music\\{artist} - {name}\\01.flac")),
+                    name: SharedString::from(name),
+                    artist: SharedString::from(artist),
+                    track_count,
+                    synced_count,
+                    cover: showcase_cover(index),
+                    has_cover: true,
+                },
+            )
+            .collect()
+    }
+
+    fn showcase_artists() -> Vec<ArtistData> {
+        const ARTISTS: [(&str, i32, i32, i32); 10] = [
+            ("Queen", 42, 4, 38),
+            ("t.A.T.u.", 18, 2, 15),
+            ("Arctic Monkeys", 36, 5, 31),
+            ("The Weeknd", 48, 6, 40),
+            ("Daft Punk", 29, 3, 27),
+            ("Radiohead", 54, 7, 46),
+            ("Coldplay", 61, 8, 55),
+            ("Fleetwood Mac", 33, 4, 30),
+            ("Tame Impala", 27, 3, 22),
+            ("Lana Del Rey", 45, 6, 39),
+        ];
+
+        ARTISTS
+            .into_iter()
+            .map(
+                |(name, track_count, album_count, synced_count)| ArtistData {
+                    name: SharedString::from(name),
+                    track_count,
+                    album_count,
+                    synced_count,
+                },
+            )
+            .collect()
+    }
+
+    /// Sixteen synced "All the Things She Said" lines running 00:04 to 01:42.
+    /// Index 7 is the active line the panels scroll to.
+    fn showcase_lyrics() -> Vec<LyricLine> {
+        const LINES: [(f32, &str); 16] = [
+            (4.0, "All the things she said"),
+            (9.0, "All the things she said"),
+            (14.0, "Running through my head"),
+            (20.0, "Running through my head"),
+            (26.0, "Running through my head"),
+            (32.0, "This is not enough"),
+            (38.0, "I'm all mixed up, feeling cornered and rushed"),
+            (45.0, "They say it's my fault, but I want her so much"),
+            (52.0, "Wanna fly her away where the sun and rain"),
+            (59.0, "Come over me, over me"),
+            (66.0, "All the things she said"),
+            (74.0, "All the things she said"),
+            (82.0, "Running through my head"),
+            (90.0, "Running through my head"),
+            (96.0, "This is not enough"),
+            (102.0, "I'm all mixed up, feeling cornered and rushed"),
+        ];
+
+        LINES
+            .into_iter()
+            .map(|(timestamp, text)| LyricLine {
+                timestamp,
+                text: SharedString::from(text),
+            })
+            .collect()
+    }
+
+    /// 144 bars with a slow musical envelope and lighter per-bar detail.
+    fn showcase_waveform() -> Vec<f32> {
+        (0..crate::WAVEFORM_BARS)
+            .map(|index| {
+                let position = index as f32 / (crate::WAVEFORM_BARS - 1) as f32;
+                let envelope = 0.55 + 0.30 * (position * std::f32::consts::PI * 2.0).sin();
+                let detail = 0.65 + 0.35 * (index as f32 * 0.75).sin().abs();
+                (envelope * detail).clamp(0.07, 1.0)
+            })
+            .collect()
+    }
+
+    fn showcase_health_rows() -> Vec<HealthTrackRow> {
+        vec![
+            HealthTrackRow {
+                path: SharedString::from("C:\\Music\\Queen - Bohemian Rhapsody.flac"),
+                title: SharedString::from("Bohemian Rhapsody"),
+                artist: SharedString::from("Queen"),
+                album: SharedString::from("A Night at the Opera"),
+                duration: SharedString::from("5:55"),
+                status: SharedString::from("suspicious"),
+                category: SharedString::from("wrong_song"),
+                category_label: SharedString::from("Wrong Song"),
+                reason: SharedString::from(
+                    "Matched lyrics run 41s shorter than the tagged duration",
+                ),
+                is_safe: true,
+                suggested_offset_ms: 0,
+                cover: showcase_cover(0),
+                has_cover: true,
+            },
+            HealthTrackRow {
+                path: SharedString::from("C:\\Music\\Radiohead - Creep.flac"),
+                title: SharedString::from("Creep"),
+                artist: SharedString::from("Radiohead"),
+                album: SharedString::from("Pablo Honey"),
+                duration: SharedString::from("3:58"),
+                status: SharedString::from("suspicious"),
+                category: SharedString::from("offset"),
+                category_label: SharedString::from("Timing Offset"),
+                reason: SharedString::from("Lyric timestamps lead the audio by about 1.2s"),
+                is_safe: true,
+                suggested_offset_ms: 1200,
+                cover: showcase_cover(5),
+                has_cover: true,
+            },
+            HealthTrackRow {
+                path: SharedString::from("C:\\Music\\Lana Del Rey - Young and Beautiful.flac"),
+                title: SharedString::from("Young and Beautiful"),
+                artist: SharedString::from("Lana Del Rey"),
+                album: SharedString::from("The Great Gatsby"),
+                duration: SharedString::from("3:56"),
+                status: SharedString::from("suspicious"),
+                category: SharedString::from("too_long"),
+                category_label: SharedString::from("Length Mismatch"),
+                reason: SharedString::from(
+                    "47 lyric lines for a 3:56 track — longer than expected",
+                ),
+                is_safe: true,
+                suggested_offset_ms: 0,
+                cover: showcase_cover(9),
+                has_cover: true,
+            },
+            HealthTrackRow {
+                path: SharedString::from(
+                    "C:\\Music\\Tame Impala - The Less I Know the Better.flac",
+                ),
+                title: SharedString::from("The Less I Know the Better"),
+                artist: SharedString::from("Tame Impala"),
+                album: SharedString::from("Currents"),
+                duration: SharedString::from("3:36"),
+                status: SharedString::from("missing"),
+                category: SharedString::from("missing"),
+                category_label: SharedString::from("Missing Lyrics"),
+                reason: SharedString::from("No .lrc file and no lyrics embedded in the tags"),
+                is_safe: false,
+                suggested_offset_ms: 0,
+                cover: showcase_cover(8),
+                has_cover: true,
+            },
+            HealthTrackRow {
+                path: SharedString::from("C:\\Music\\Fleetwood Mac - Dreams.flac"),
+                title: SharedString::from("Dreams"),
+                artist: SharedString::from("Fleetwood Mac"),
+                album: SharedString::from("Rumours"),
+                duration: SharedString::from("4:17"),
+                status: SharedString::from("plain"),
+                category: SharedString::from("plain"),
+                category_label: SharedString::from("Plain Only"),
+                reason: SharedString::from("Plain lyrics found, but there are no timestamps"),
+                is_safe: true,
+                suggested_offset_ms: 0,
+                cover: showcase_cover(7),
+                has_cover: true,
+            },
+            HealthTrackRow {
+                path: SharedString::from("C:\\Music\\Arctic Monkeys - Do I Wanna Know.flac"),
+                title: SharedString::from("Do I Wanna Know?"),
+                artist: SharedString::from("Arctic Monkeys"),
+                album: SharedString::from("AM"),
+                duration: SharedString::from("4:32"),
+                status: SharedString::from("suspicious"),
+                category: SharedString::from("wrong_song"),
+                category_label: SharedString::from("Wrong Song"),
+                reason: SharedString::from("Provider returned a cover band performance"),
+                is_safe: false,
+                suggested_offset_ms: 0,
+                cover: showcase_cover(2),
+                has_cover: true,
+            },
+            HealthTrackRow {
+                path: SharedString::from("C:\\Music\\Coldplay - Viva La Vida.flac"),
+                title: SharedString::from("Viva La Vida"),
+                artist: SharedString::from("Coldplay"),
+                album: SharedString::from("Viva la Vida or Death and All His Friends"),
+                duration: SharedString::from("4:01"),
+                status: SharedString::from("suspicious"),
+                category: SharedString::from("offset"),
+                category_label: SharedString::from("Timing Offset"),
+                reason: SharedString::from("Lyrics trail the audio by about 800ms"),
+                is_safe: true,
+                suggested_offset_ms: 800,
+                cover: showcase_cover(6),
+                has_cover: true,
+            },
+        ]
+    }
+
+    fn showcase_editor_lines() -> Vec<EditorSyncedLine> {
+        const LINES: [(f32, &str); 8] = [
+            (0.0, "Is this the real life?"),
+            (18.4, "Is this just fantasy?"),
+            (24.1, "Caught in a landslide, no escape from reality"),
+            (29.6, "Open your eyes, look up to the skies and see"),
+            (35.2, "I'm just a poor boy, I need no sympathy"),
+            (41.8, "Because I'm easy come, easy go"),
+            (44.9, "Little high, little low"),
+            (48.0, "Anyway the wind blows, doesn't really matter to me"),
+        ];
+
+        LINES
+            .into_iter()
+            .enumerate()
+            .map(|(index, (timestamp, text))| EditorSyncedLine {
+                line_number: index as i32 + 1,
+                timestamp,
+                timestamp_str: SharedString::from(format!(
+                    "{:02}:{:05.2}",
+                    (timestamp / 60.0) as i32,
+                    timestamp % 60.0
+                )),
+                text: SharedString::from(text),
+            })
+            .collect()
+    }
+
+    fn showcase_batch_logs() -> Vec<BatchLogEntry> {
+        vec![
+            BatchLogEntry {
+                timestamp: SharedString::from("14:02:11"),
+                track_title: SharedString::from("Bohemian Rhapsody"),
+                track_artist: SharedString::from("Queen"),
+                details: SharedString::from("✓ LRCLib (synced)  •  ✓ NetEase (synced)"),
+                action_text: SharedString::from("→ Saved synced lyrics from LRCLib"),
+                badge_text: SharedString::from("SYNCED"),
+                badge_type: SharedString::from("synced"),
+                audio_path: SharedString::new(),
+            },
+            BatchLogEntry {
+                timestamp: SharedString::from("14:02:14"),
+                track_title: SharedString::from("Blinding Lights"),
+                track_artist: SharedString::from("The Weeknd"),
+                details: SharedString::from("✓ LRCLib (plain)  •  ✗ NetEase (artist mismatch)"),
+                action_text: SharedString::from("→ Saved plain lyrics from LRCLib"),
+                badge_text: SharedString::from("PLAIN"),
+                badge_type: SharedString::from("plain"),
+                audio_path: SharedString::new(),
+            },
+            BatchLogEntry {
+                timestamp: SharedString::from("14:02:17"),
+                track_title: SharedString::from("The Less I Know the Better"),
+                track_artist: SharedString::from("Tame Impala"),
+                details: SharedString::from(
+                    "✗ LRCLib  |  ✗ NetEase (artist mismatch)  |  ✗ Megalobiz (score 61% < 75%)",
+                ),
+                action_text: SharedString::new(),
+                badge_text: SharedString::from("NOT FOUND"),
+                badge_type: SharedString::from("missing"),
+                audio_path: SharedString::from(
+                    "/music/tame-impala-currents/the-less-i-know-the-better.flac",
+                ),
+            },
+            BatchLogEntry {
+                timestamp: SharedString::from("14:02:21"),
+                track_title: SharedString::from("Dreams"),
+                track_artist: SharedString::from("Fleetwood Mac"),
+                details: SharedString::from("✓ LRCLib (synced)  •  ⚠ Megalobiz (rate limited)"),
+                action_text: SharedString::from("→ Saved synced lyrics from LRCLib"),
+                badge_text: SharedString::from("SYNCED"),
+                badge_type: SharedString::from("synced"),
+                audio_path: SharedString::new(),
+            },
+        ]
+    }
+
+    /// The provider states belonging to the chooser fixture, one row per
+    /// candidate, all successfully resolved.
+    fn showcase_chooser_states() -> Vec<ProviderSearchState> {
+        chooser_candidates()
+            .into_iter()
+            .map(|candidate| ProviderSearchState {
+                provider: candidate.provider,
+                state: SharedString::from("found"),
+                detail: SharedString::from(format!("{}% match", candidate.score)),
+            })
+            .collect()
+    }
+
+    /// Renders the current window at 1280x820 into the repository's `assets/`
+    /// folder, where the README screenshots live.
+    fn save_asset_png(filename: &str) {
+        let window = window();
+        window.set_size(slint::PhysicalSize::new(WIDTH, HEIGHT));
+        window.dispatch_event(slint::platform::WindowEvent::Resized {
+            size: slint::LogicalSize::new(WIDTH as f32, HEIGHT as f32),
+        });
+        window.request_redraw();
+        settle(600);
+        slint::platform::update_timers_and_animations();
+
+        let mut buffer = vec![
+            PremultipliedRgbaColor {
+                red: 0,
+                green: 0,
+                blue: 0,
+                alpha: 255,
+            };
+            (WIDTH * HEIGHT) as usize
+        ];
+        let rendered = window.draw_if_needed(|renderer| {
+            renderer.render(&mut buffer, WIDTH as usize);
+        });
+        assert!(rendered, "{filename}: window had no dirty region to render");
+
+        let mut img = image::RgbaImage::new(WIDTH, HEIGHT);
+        for (index, px) in buffer.iter().enumerate() {
+            img.put_pixel(
+                (index as u32) % WIDTH,
+                (index as u32) / WIDTH,
+                image::Rgba([px.red, px.green, px.blue, px.alpha]),
+            );
+        }
+
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../assets")
+            .join(filename);
+        std::fs::create_dir_all(path.parent().expect("assets directory")).expect("create assets");
+        img.save(&path).expect("write showcase screenshot");
+        println!("wrote {}", path.display());
+    }
+
+    #[test]
+    #[ignore = "generates the README screenshots; run explicitly with --ignored"]
+    fn generate_readme_showcase_screenshots() {
+        with_app(5_000, |ui| {
+            ui.set_is_dark(true);
+
+            let tracks = showcase_tracks();
+            let playing_path = tracks[1].path.clone();
+            ui.set_tracks(ModelRc::new(VecModel::from(tracks.clone())));
+            ui.set_queue_tracks(ModelRc::new(VecModel::from(tracks.clone())));
+            ui.set_current_queue_index(1);
+            ui.set_tracks_summary(
+                "10 tracks | 5 synced | 2 plain | 1 missing | 2 suspicious".into(),
+            );
+
+            let albums = showcase_albums();
+            let album_count = albums.len();
+            ui.set_albums(ModelRc::new(VecModel::from(albums)));
+            ui.set_album_rows(ModelRc::new(VecModel::from(crate::album_rows(album_count))));
+            ui.set_album_detail_mode(false);
+
+            ui.set_artists(ModelRc::new(VecModel::from(showcase_artists())));
+            ui.set_selected_artist_index(0);
+            ui.set_artist_tracks(ModelRc::new(VecModel::from(tracks.clone())));
+
+            ui.set_lyrics_lines(ModelRc::new(VecModel::from(showcase_lyrics())));
+            ui.set_active_line_index(7);
+            ui.set_lyrics_status("synced".into());
+            ui.set_lyrics_offset_ms(0);
+            ui.set_has_track(true);
+            ui.set_has_lyrics(true);
+
+            ui.set_track_title("All the Things She Said".into());
+            ui.set_track_subtitle("t.A.T.u.".into());
+            ui.set_track_album("200 KM/H in the Wrong Lane".into());
+            ui.set_track_cover(showcase_cover(1));
+            ui.set_has_cover(true);
+            ui.set_playing_path(playing_path);
+            ui.set_is_playing(true);
+            ui.set_seek_position(0.38);
+            ui.set_position_text("1:21".into());
+            ui.set_duration_text("3:34".into());
+            ui.set_volume(0.72);
+            ui.set_waveform_data(ModelRc::new(VecModel::from(showcase_waveform())));
+            ui.set_repeat_mode(1);
+            ui.set_shuffle_enabled(true);
+
+            ui.set_lyrics_visible(false);
+            ui.set_queue_visible(false);
+            ui.set_now_playing_visible(false);
+            ui.set_directories_open(false);
+            ui.set_chooser_open(false);
+            ui.set_editor_open(false);
+            ui.set_batch_download_open(false);
+            ui.set_batch_is_running(false);
+            ui.set_batch_is_finished(false);
+            ui.set_batch_pill_dismissed(true);
+            ui.set_mini_player_mode(false);
+
+            // 1. Tracks
+            ui.set_active_tab(0);
+            save_asset_png("screenshot.png");
+
+            // 2. Tracks with the side lyrics panel open and scrolled to line 7.
+            ui.set_lyrics_visible(true);
+            save_asset_png("screenshot-lyrics.png");
+
+            // 3. Fullscreen Now Playing stage over the same violet/indigo cover.
+            ui.set_lyrics_visible(false);
+            ui.set_now_playing_visible(true);
+            ui.set_dominant_color_1(slint::Color::from_rgb_u8(139, 92, 246));
+            ui.set_dominant_color_2(slint::Color::from_rgb_u8(79, 70, 229));
+            save_asset_png("screenshot-now-playing.png");
+            ui.set_now_playing_visible(false);
+
+            // 4. Health
+            ui.set_active_tab(3);
+            ui.set_health_active_view_tab(0);
+            ui.set_health_issue_filter(0);
+            ui.set_health_total_count(1248);
+            ui.set_health_synced_count(982);
+            ui.set_health_plain_count(114);
+            ui.set_health_missing_count(118);
+            ui.set_health_suspicious_count(34);
+            ui.set_health_safe_issues_count(22);
+            ui.set_health_wrong_song_count(9);
+            ui.set_health_offset_count(12);
+            ui.set_health_too_short_long_count(13);
+            ui.set_health_issues(ModelRc::new(VecModel::from(showcase_health_rows())));
+            save_asset_png("screenshot-health.png");
+
+            // 5. Compare lyrics across providers, over the populated Tracks view.
+            ui.set_active_tab(0);
+            ui.set_chooser_track_title("All the Things She Said".into());
+            ui.set_chooser_track_artist("t.A.T.u.".into());
+            ui.set_chooser_track_album("200 KM/H in the Wrong Lane".into());
+            ui.set_chooser_track_cover(showcase_cover(1));
+            ui.set_chooser_track_has_cover(true);
+            ui.set_chooser_search_title("All the Things She Said".into());
+            ui.set_chooser_search_artist("t.A.T.u.".into());
+            ui.set_chooser_search_album("200 KM/H in the Wrong Lane".into());
+            ui.set_chooser_is_searching(false);
+            ui.set_chooser_search_status(SharedString::new());
+            ui.set_chooser_candidates(ModelRc::new(VecModel::from(chooser_candidates())));
+            ui.set_chooser_provider_states(ModelRc::new(VecModel::from(showcase_chooser_states())));
+            ui.set_chooser_selected_index(0);
+            ui.set_chooser_body_mode(0);
+            ui.set_chooser_preview_lines(ModelRc::new(VecModel::from(chooser_preview_lyrics())));
+            ui.set_chooser_preview_position(12.66);
+            ui.set_chooser_preview_duration(212.0);
+            ui.set_chooser_preview_playing(true);
+            ui.set_chooser_preview_active_line(4);
+            ui.set_chooser_open(true);
+            save_asset_png("screenshot-chooser.png");
+            ui.set_chooser_open(false);
+
+            // 6. Synced Lyrics Editor, over the populated Tracks view.
+            ui.set_editor_track_title("Bohemian Rhapsody".into());
+            ui.set_editor_track_artist("Queen".into());
+            ui.set_editor_mode(1);
+            ui.set_editor_synced_lines(ModelRc::new(VecModel::from(showcase_editor_lines())));
+            ui.set_editor_current_time(48.0);
+            ui.set_editor_total_duration(354.0);
+            ui.set_editor_is_playing(false);
+            ui.set_editor_is_dirty(false);
+            ui.set_editor_active_line_index(4);
+            ui.set_editor_status_message("Saved".into());
+            ui.set_editor_status_is_error(false);
+            ui.set_editor_open(true);
+            save_asset_png("screenshot-editor.png");
+            ui.set_editor_open(false);
+
+            // 7. Live batch download at 84/118 (71%).
+            ui.set_batch_download_stage(1);
+            ui.set_batch_mode_title("Download Missing Lyrics (118 Tracks)".into());
+            ui.set_batch_phase_text("Downloading track 84 of 118...".into());
+            ui.set_batch_current_track("The Less I Know the Better — Tame Impala".into());
+            ui.set_batch_live_status("Searching enabled providers".into());
+            ui.set_batch_live_provider("LRCLib".into());
+            ui.set_batch_progress(0.71);
+            ui.set_batch_progress_text("84 / 118 (71%)".into());
+            ui.set_batch_elapsed_text("Elapsed: 02:14".into());
+            ui.set_batch_eta_text("Remaining: 00:41".into());
+            ui.set_batch_stats(BatchStats {
+                total: 118,
+                processed: 84,
+                remaining: 34,
+                synced: 62,
+                plain: 8,
+                not_found: 10,
+                errors: 4,
+            });
+            ui.set_batch_logs(ModelRc::new(VecModel::from(showcase_batch_logs())));
+            ui.set_batch_is_running(true);
+            ui.set_batch_download_open(true);
+            save_asset_png("screenshot-batch.png");
+            ui.set_batch_download_open(false);
+            ui.set_batch_is_running(false);
+            ui.set_batch_pill_dismissed(true);
+
+            // 8. Albums grid.
+            ui.set_active_tab(1);
+            ui.set_album_detail_mode(false);
+            save_asset_png("screenshot-albums.png");
+
+            // 9. Settings, dark, no floating batch pill.
+            ui.set_active_tab(4);
+            ui.set_is_dark(true);
+            ui.set_settings_embed_lyrics_in_tags(true);
+            ui.set_settings_music_dirs(ModelRc::new(VecModel::from(vec![
+                SharedString::from("C:\\Users\\Alex\\Music"),
+                SharedString::from("D:\\Audio\\Lossless"),
+            ])));
+            ui.set_settings_enable_lrclib(true);
+            ui.set_settings_enable_musixmatch(true);
+            ui.set_settings_enable_netease(true);
+            ui.set_settings_enable_megalobiz(true);
+            ui.set_settings_enable_genius(true);
+            ui.set_settings_musixmatch_key("9f3a1c77b204e5d8".into());
+            ui.set_settings_genius_token("genius-showcase-token".into());
+            ui.set_settings_status(SharedString::new());
+            ui.set_batch_download_open(false);
+            ui.set_batch_is_running(false);
+            ui.set_batch_is_finished(false);
+            ui.set_batch_pill_dismissed(true);
+            save_asset_png("screenshot-settings.png");
+
+            // 10. Light mode showcase, then restore the default dark theme.
+            ui.set_is_dark(false);
+            ui.set_active_tab(0);
+            ui.set_lyrics_visible(true);
+            ui.set_active_line_index(7);
+            save_asset_png("screenshot-light.png");
+            ui.set_is_dark(true);
+            ui.set_lyrics_visible(false);
+        });
+    }
 }

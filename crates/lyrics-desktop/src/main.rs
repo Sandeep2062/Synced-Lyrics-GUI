@@ -11,10 +11,22 @@ mod playback;
 pub(crate) use playback::*;
 mod lyrics_sync;
 pub(crate) use lyrics_sync::*;
+mod lyrics_chooser;
+pub(crate) use lyrics_chooser::*;
+mod lyrics_editor;
+pub(crate) use lyrics_editor::*;
 mod downloads;
 pub(crate) use downloads::*;
 mod health_wiring;
 pub(crate) use health_wiring::*;
+#[allow(dead_code)]
+mod notifications;
+#[allow(unused_imports)]
+pub(crate) use notifications::*;
+#[cfg(target_os = "linux")]
+mod linux_desktop;
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+mod media_keys;
 mod settings_wiring;
 pub(crate) use settings_wiring::*;
 mod scan_wiring;
@@ -31,8 +43,9 @@ use std::sync::{Arc, Mutex};
 
 fn main() -> Result<(), slint::PlatformError> {
     lyrics_core::setup_panic_hook();
+    #[cfg(target_os = "linux")]
+    linux_desktop::ensure_desktop_integration();
     let window = MainWindow::new()?;
-    window.show()?;
     #[allow(clippy::arc_with_non_send_sync)]
     let audio = Arc::new(Mutex::new(RodioAudioEngine::new()));
     let lyric_state = Arc::new(Mutex::new(Vec::<LrcLine>::new()));
@@ -61,8 +74,9 @@ fn main() -> Result<(), slint::PlatformError> {
     load_library_into_ui(&window, &app_state, &art_loader);
 
     // Nothing can be done in an empty library, so on a first run (or after every
-    // folder has been removed) the directory picker opens itself. It closes as
-    // soon as a folder is scanned.
+    // folder has been removed) the directory picker opens itself. It stays open
+    // after a folder is added so more folders can be added or rescanned, and
+    // closes only when the user clicks Done or presses Escape.
     if window.get_settings_music_dirs().row_count() == 0 {
         window.set_directories_open(true);
     }
@@ -101,7 +115,15 @@ fn main() -> Result<(), slint::PlatformError> {
     // -----------------------------------------------------------------------
     // Library Health View: Audits, safe fixes, preview diff, result logs & crash resumption
     // -----------------------------------------------------------------------
-    wire_health_audit(&window, &app_state, &art_loader, &health_job_control);
+    wire_health_audit(
+        &window,
+        &app_state,
+        &art_loader,
+        &health_job_control,
+        &audio,
+        &lyric_state,
+        &waveform_cache,
+    );
 
     // -----------------------------------------------------------------------
     // Search and filter
@@ -120,6 +142,15 @@ fn main() -> Result<(), slint::PlatformError> {
         &waveform_cache,
     );
 
+    // Multi-provider lyrics chooser: show every provider's answer and let the
+    // user pick one before anything is written to disk. The returned timer
+    // drives the audition preview, so it must outlive `main`.
+    let _chooser_timer = wire_lyrics_chooser(&window, &app_state, &audio, &art_loader);
+
+    // Dedicated LRCGET-style lyrics editor: edit plain & synced lyrics. Its
+    // audition timer must outlive `main` just like the chooser's.
+    let _editor_timer = wire_lyrics_editor(&window, &app_state, &audio, &art_loader, &lyric_state);
+
     // -----------------------------------------------------------------------
     // Albums and Artists views
     // -----------------------------------------------------------------------
@@ -130,6 +161,17 @@ fn main() -> Result<(), slint::PlatformError> {
     // -----------------------------------------------------------------------
     wire_settings_and_updates(&window);
 
+    // Every view is wired and the saved library is already in the model. Only
+    // now is the window shown, so the first frame is the real UI rather than a
+    // white rectangle while the database and covers load.
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    media_keys::spawn_media_key_listener(window.as_weak());
+
+    // Ask for the first frame while every model is already populated, then show
+    // the window. This avoids the blank white surface the OS would otherwise
+    // display between window creation and the renderer's first paint.
+    window.window().request_redraw();
+    window.show()?;
     window.run()
 }
 #[cfg(test)]

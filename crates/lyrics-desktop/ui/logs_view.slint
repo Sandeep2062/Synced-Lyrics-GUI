@@ -92,8 +92,8 @@ export component LogsView inherits Rectangle {
                     spacing: Theme.spacing-md;
                     Rectangle {
                         width: 80px; height: 20px; border-radius: 10px; y: 10px;
-                        background: log.status == "Error" ? Theme.status-missing : Theme.bg-card;
-                        Text { text: log.status; color: #FFFFFF; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
+                        background: log.status == "Error" ? Theme.status-missing-bg : Theme.bg-card;
+                        Text { text: log.status; color: log.status == "Error" ? Theme.status-missing : Theme.text-primary; font-size: 10px; horizontal-alignment: center; vertical-alignment: center; }
                     }
                     Text {
                         text: log.track-info;

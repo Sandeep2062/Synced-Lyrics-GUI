@@ -116,6 +116,8 @@ export component AlbumsView inherits Rectangle {
     in-out property <bool> is-detail-mode: false;
     in-out property <int> selected-album-index: -1;
     in-out property <[TrackData]> album-tracks: [];
+    in property <string> playing-path: "";
+    in property <bool> is-playing: false;
     in-out property <image> selected-album-cover;
     in-out property <bool> selected-album-has-cover: false;
 
@@ -244,11 +246,11 @@ export component AlbumsView inherits Rectangle {
                             y: (parent.height - self.height) / 2;
                             width: 14px;
                             height: 14px;
-                            colorize: #FFFFFF;
+                            colorize: Theme.text-on-accent;
                         }
                         Text {
                             text: "Download Lyrics for this Album";
-                            color: #FFFFFF;
+                            color: Theme.text-on-accent;
                             font-size: 12px;
                             font-weight: 700;
                             vertical-alignment: center;
@@ -312,10 +314,21 @@ export component AlbumsView inherits Rectangle {
                 for track[idx] in root.album-tracks: Rectangle {
                     height: 64px;
                     border-radius: Theme.radius-sm;
-                    background: row_ta.pressed
-                        ? Theme.bg-active
-                        : (row_ta.has-hover ? Theme.bg-hover : (Math.mod(idx, 2) == 0 ? Theme.bg-card : transparent));
+                    background: track.path == root.playing-path
+                        ? (row_ta.pressed ? Theme.bg-active : (root.is-playing ? Theme.row-playing-tint : Theme.bg-hover))
+                        : (row_ta.pressed
+                            ? Theme.bg-active
+                            : (row_ta.has-hover ? Theme.bg-hover : (Math.mod(idx, 2) == 0 ? Theme.bg-card : transparent)));
                     animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                    if track.path == root.playing-path: Rectangle {
+                        x: 4px;
+                        y: (parent.height - self.height) / 2;
+                        width: 3px;
+                        height: 28px;
+                        border-radius: 2px;
+                        background: root.is-playing ? Theme.accent-violet : Theme.accent-violet-soft;
+                    }
 
                     // Declared before the content so the row-sized hit area sits
                     // behind the play button and cannot swallow its clicks.
@@ -351,7 +364,7 @@ export component AlbumsView inherits Rectangle {
                             horizontal-stretch: 1;
                             alignment: center;
                             spacing: 3px;
-                            Text { text: track.title; color: row_ta.has-hover ? #FFFFFF : Theme.text-primary; font-size: 14px; font-weight: 600; overflow: elide; animate color { duration: Theme.motion-fast; easing: ease-out; } }
+                            Text { text: track.title; color: track.path == root.playing-path ? Theme.accent-violet : (row_ta.has-hover ? Theme.text-emphasis : Theme.text-primary); font-size: 14px; font-weight: 600; overflow: elide; animate color { duration: Theme.motion-fast; easing: ease-out; } }
                             Text { text: track.artist; color: Theme.text-muted; font-size: 12px; overflow: elide; }
                         }
 
@@ -375,7 +388,7 @@ export component AlbumsView inherits Rectangle {
                             button-size: 30px;
                             icon-size: 13px;
                             icon-color: Theme.text-muted;
-                            hover-border: #4A5478;
+                            hover-border: Theme.stroke-strong;
                             clicked => { root.play-track(idx); }
                         }
                     }

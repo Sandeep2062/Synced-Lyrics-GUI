@@ -3,16 +3,17 @@ use crate::library_model::{current_timestamp, load_library_into_ui, open_databas
 use crate::playback::RodioAudioEngine;
 use crate::{BatchLogEntry, BatchStats, MainWindow};
 use lyrics_core::{
-    download_track, load_settings, AppSettings, DownloadEvent, DownloadMode, DownloadOutcome,
-    GeniusProvider, IdentificationSuggestion, LibraryDb, LrcLine, LrclibProvider, LyricsProvider,
-    LyricsStatus, MegalobizProvider, MusixmatchProvider, NeteaseProvider, ProviderLyrics,
-    ProviderName, Track,
+    download_track_with_options, load_settings, provider_cooldown_summary, AppSettings,
+    DownloadEvent, DownloadMode, DownloadOptions, DownloadOutcome, GeniusProvider,
+    IdentificationSuggestion, LibraryDb, LrcLine, LrclibProvider, LyricsProvider, LyricsStatus,
+    MegalobizProvider, MusixmatchProvider, NeteaseProvider, ProviderLyrics, ProviderName, Track,
 };
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
-use std::sync::atomic::AtomicBool;
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 // ---------------------------------------------------------------------------
 // Active batch job handle & cached lyrics provider
@@ -45,6 +46,133 @@ impl LyricsProvider for CachedLyricsProvider {
             provider: self.lyrics.provider,
         }])
     }
+}
+
+// ---------------------------------------------------------------------------
+// Shared timing & provider reuse
+// ---------------------------------------------------------------------------
+
+/// `MM:SS` below one hour, `H:MM:SS` from an hour upward.
+pub(crate) fn format_duration_hms(secs: u64) -> String {
+    if secs >= 3600 {
+        format!("{}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
+    } else {
+        format!("{:02}:{:02}", secs / 60, secs % 60)
+    }
+}
+
+/// Live ETA wording. A batch that has not produced two finished tracks yet has
+/// no usable per-track average, so it says so instead of extrapolating from one
+/// slow provider lookup.
+pub(crate) fn format_eta_text(elapsed_secs: f64, processed: usize, total: usize) -> String {
+    if processed >= total && total > 0 {
+        return "Remaining: 00:00".to_string();
+    }
+    if processed < 2 || elapsed_secs < 0.5 {
+        return "Remaining: Calculating…".to_string();
+    }
+    let per_track = elapsed_secs / processed as f64;
+    let remaining_secs = (per_track * total.saturating_sub(processed) as f64).round() as u64;
+    format!("Remaining: ~{}", format_duration_hms(remaining_secs))
+}
+
+/// One-line summary of the providers currently sitting in a rate-limit cooldown,
+/// so the batch dialog can show why some lookups are pausing.
+fn format_cooldown_status(cooldowns: &[(ProviderName, u64)]) -> String {
+    if cooldowns.is_empty() {
+        return String::new();
+    }
+    let parts: Vec<String> = cooldowns
+        .iter()
+        .map(|(p, secs)| format!("{} ({})", p.label(), format_duration_hms(*secs)))
+        .collect();
+    format!(
+        "Rate limit: {} paused — continuing with other providers",
+        parts.join(", ")
+    )
+}
+
+/// Providers constructed once per batch. Each provider owns its HTTP client, so
+/// reusing these across 1,000+ tracks avoids rebuilding a TLS stack per song.
+pub(crate) struct SharedProviderSet {
+    providers: Vec<(ProviderName, Arc<dyn LyricsProvider>)>,
+}
+
+/// Adapts a shared provider behind a `Box<dyn LyricsProvider>` without cloning
+/// the underlying client.
+struct ArcLyricsProvider(Arc<dyn LyricsProvider>);
+
+impl LyricsProvider for ArcLyricsProvider {
+    fn name(&self) -> ProviderName {
+        self.0.name()
+    }
+
+    fn search(
+        &self,
+        track: &Track,
+    ) -> Result<Vec<lyrics_core::Candidate>, lyrics_core::ProviderError> {
+        self.0.search(track)
+    }
+
+    fn rate_limiter(&self) -> Option<&lyrics_core::AdaptiveRateLimiter> {
+        self.0.rate_limiter()
+    }
+}
+
+pub(crate) fn build_shared_providers(
+    settings: &AppSettings,
+    include_plain_only: bool,
+) -> Result<SharedProviderSet, String> {
+    let mut providers: Vec<(ProviderName, Arc<dyn LyricsProvider>)> = Vec::new();
+
+    if settings.lrclib_enabled {
+        let provider = LrclibProvider::new(&settings.lrclib_base_url).map_err(|e| e.to_string())?;
+        providers.push((ProviderName::Lrclib, Arc::new(provider)));
+    }
+    // Musixmatch: upstream retired anonymous desktop tokens; only query it if
+    // enabled AND a personal API key has been configured in Settings.
+    if settings.musixmatch_enabled && !settings.musixmatch_api_key.trim().is_empty() {
+        let provider = MusixmatchProvider::new(settings.musixmatch_api_key.clone())
+            .map_err(|e| e.to_string())?;
+        providers.push((ProviderName::Musixmatch, Arc::new(provider)));
+    }
+    if settings.netease_enabled {
+        let provider = NeteaseProvider::new().map_err(|e| e.to_string())?;
+        providers.push((ProviderName::Netease, Arc::new(provider)));
+    }
+    if settings.megalobiz_enabled {
+        let provider = MegalobizProvider::new().map_err(|e| e.to_string())?;
+        providers.push((ProviderName::Megalobiz, Arc::new(provider)));
+    }
+    if include_plain_only && settings.genius_enabled {
+        let provider =
+            GeniusProvider::new(settings.genius_api_token.clone()).map_err(|e| e.to_string())?;
+        providers.push((ProviderName::Genius, Arc::new(provider)));
+    }
+
+    Ok(SharedProviderSet { providers })
+}
+
+pub(crate) fn providers_from_shared(
+    db: &LibraryDb,
+    track: &Track,
+    shared: &SharedProviderSet,
+    allow_cache: bool,
+) -> Result<Vec<Box<dyn LyricsProvider>>, String> {
+    let mut providers: Vec<Box<dyn LyricsProvider>> = Vec::with_capacity(shared.providers.len());
+    for (name, provider) in &shared.providers {
+        let cached = allow_cache
+            .then(|| db.cached_lyrics(&track.audio_path, *name))
+            .transpose()
+            .map_err(|e| e.to_string())?
+            .flatten();
+        if let Some(lyrics) = cached {
+            providers.push(Box::new(CachedLyricsProvider { lyrics }));
+            continue;
+        }
+        providers.push(Box::new(ArcLyricsProvider(Arc::clone(provider))));
+    }
+    Ok(providers)
 }
 
 pub(crate) fn providers_for_settings(
@@ -142,13 +270,31 @@ pub(crate) fn providers_for_settings_with_cache(
 pub(crate) fn fetch_and_save_track_lyrics(
     track: &Track,
     mode: DownloadMode,
-) -> Result<Option<LyricsStatus>, String> {
+) -> Result<Option<(LyricsStatus, ProviderName)>, String> {
+    fetch_and_save_track_lyrics_with_events(track, mode, |_| {})
+}
+
+/// Same as [`fetch_and_save_track_lyrics`], but reports provider progress so a
+/// slow network search shows what it is doing instead of looking frozen.
+pub(crate) fn fetch_and_save_track_lyrics_with_events(
+    track: &Track,
+    mode: DownloadMode,
+    mut emit: impl FnMut(DownloadEvent),
+) -> Result<Option<(LyricsStatus, ProviderName)>, String> {
     let db = open_database()?;
     let settings = load_settings().map_err(|e| e.to_string())?;
     let providers = providers_for_settings(&db, track, &settings)?;
     let cancelled = AtomicBool::new(false);
+    // The user's tag-embedding and backup choices apply to every write path, not
+    // just the batch runner.
+    let options = DownloadOptions {
+        embed_lyrics_in_tags: settings.embed_lyrics_in_tags,
+        backup_before_overwrite: settings.backup_lyrics_before_overwrite,
+        ..Default::default()
+    };
     let outcome =
-        download_track(track, mode, &providers, &cancelled, |_| {}).map_err(|e| e.to_string())?;
+        download_track_with_options(track, mode, &providers, &cancelled, options, &mut emit)
+            .map_err(|e| e.to_string())?;
 
     if let DownloadOutcome::Downloaded { provider, synced } = outcome {
         let new_status = if synced {
@@ -158,10 +304,127 @@ pub(crate) fn fetch_and_save_track_lyrics(
         };
         db.update_lyrics_status(&track.audio_path, new_status, Some(provider.label()))
             .map_err(|e| e.to_string())?;
-        Ok(Some(new_status))
+        Ok(Some((new_status, provider)))
     } else {
         Ok(None)
     }
+}
+
+/// Keeps a slow provider chain honest. The HTTP calls already have per-request
+/// timeouts, but five providers with rate-limit backoff can still take a while;
+/// this updates the shared status line so the UI never looks frozen.
+fn spawn_slow_fetch_notice(window: slint::Weak<MainWindow>, label: String) {
+    thread::spawn(move || {
+        for _ in 0..3 {
+            thread::sleep(Duration::from_secs(20));
+            let weak = window.clone();
+            let label = label.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = weak.upgrade() {
+                    if w.get_lyrics_action_is_busy() {
+                        w.set_lyrics_action_status(
+                            format!(
+                                "Still fetching lyrics for {label}… providers are responding slowly."
+                            )
+                            .into(),
+                        );
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// Wording for one provider event while a single track is being fetched.
+fn fetch_progress_text(event: &DownloadEvent) -> Option<String> {
+    match event {
+        DownloadEvent::Started { title } => Some(format!("Searching providers for {title}…")),
+        DownloadEvent::Searching { provider } => Some(format!("Searching {}…", provider.label())),
+        DownloadEvent::Retrying {
+            provider,
+            delay_seconds,
+            ..
+        } => Some(format!(
+            "{}: retrying in {delay_seconds}s…",
+            provider.label()
+        )),
+        DownloadEvent::ProviderFound { provider, synced } => Some(format!(
+            "{}: found {} lyrics…",
+            provider.label(),
+            if *synced { "synced" } else { "plain" }
+        )),
+        DownloadEvent::ProviderNotFound { provider } => {
+            Some(format!("{}: no match.", provider.label()))
+        }
+        DownloadEvent::ProviderRejected { provider, reason } => {
+            Some(format!("{}: rejected ({reason}).", provider.label()))
+        }
+        DownloadEvent::ProviderFailed { provider, message } => {
+            Some(format!("{}: {message}", provider.label()))
+        }
+        DownloadEvent::Selected { provider, .. } => {
+            Some(format!("{}: chosen, saving…", provider.label()))
+        }
+        DownloadEvent::Written { provider, synced } => Some(format!(
+            "{}: saved {} lyrics.",
+            provider.label(),
+            if *synced { "synced" } else { "plain" }
+        )),
+        DownloadEvent::Skipped | DownloadEvent::Cancelled => None,
+    }
+}
+
+/// Human wording for a finished single-track fetch. The bool is the error flag
+/// the shared action toast uses to keep failures on screen.
+fn lyrics_action_message(
+    result: &Result<Option<(LyricsStatus, ProviderName)>, String>,
+) -> (String, bool) {
+    match result {
+        Ok(Some((status, provider))) => (
+            format!(
+                "Lyrics saved ({}) from {}.",
+                match status {
+                    LyricsStatus::Synced => "synced",
+                    LyricsStatus::Plain => "plain",
+                    LyricsStatus::Suspicious => "suspicious",
+                    LyricsStatus::Missing => "missing",
+                },
+                provider.label()
+            ),
+            false,
+        ),
+        Ok(None) => ("No matching lyrics found.".to_string(), false),
+        Err(error) => (format!("Could not fetch lyrics: {error}"), true),
+    }
+}
+
+/// Copy of the track with the freshly saved status, so the open lyrics panel can
+/// be rebuilt without waiting for the library reload to reach it.
+fn refreshed_track(
+    track: &Track,
+    result: &Result<Option<(LyricsStatus, ProviderName)>, String>,
+) -> Option<Track> {
+    match result {
+        Ok(Some((status, _))) => {
+            let mut refreshed = track.clone();
+            refreshed.status = *status;
+            refreshed.suspicious_reason = None;
+            Some(refreshed)
+        }
+        _ => None,
+    }
+}
+
+/// Rebuilds the side/Now Playing lyrics for `track` without changing whether the
+/// panel is open.
+fn refresh_lyrics_panel(
+    window: &MainWindow,
+    track: &Track,
+    lyric_state: &Arc<Mutex<Vec<LrcLine>>>,
+) {
+    let visible = window.get_lyrics_visible();
+    crate::lyrics_sync::setup_lyrics_for_track(track, window, lyric_state);
+    window.set_lyrics_visible(visible);
 }
 
 pub(crate) fn apply_accepted_identification(
@@ -218,42 +481,119 @@ fn rescan_batch_directories(db: &LibraryDb, cancelled: &Arc<AtomicBool>) -> Vec<
     db.tracks().unwrap_or_default()
 }
 
+/// What one finished track contributed to the run, so the single collector can
+/// update stats and the UI without workers contending on a shared counter.
+struct BatchTrackOutcome {
+    entry: BatchLogEntry,
+    synced: i32,
+    plain: i32,
+    not_found: i32,
+    errors: i32,
+}
+
+/// What one provider contributed to a track, as the batch log summary shows it.
+#[derive(Clone)]
+enum ProviderEntry {
+    Found(bool),
+    NotFound,
+    /// Candidates came back but every one failed the match filters.
+    Rejected(String),
+    Failed,
+}
+
+impl ProviderEntry {
+    fn summary(&self, provider: ProviderName) -> String {
+        match self {
+            ProviderEntry::Found(synced) => format!(
+                "✓ {} ({})",
+                provider.label(),
+                if *synced { "synced" } else { "plain" }
+            ),
+            ProviderEntry::Rejected(reason) => format!("✗ {} ({reason})", provider.label()),
+            ProviderEntry::Failed => format!("⚠ {} (error)", provider.label()),
+            ProviderEntry::NotFound => format!("✗ {}", provider.label()),
+        }
+    }
+}
+
+/// Records a provider event against its row, replacing any earlier optimistic
+/// entry: a rejection arrives after the provider's "found" event and must not be
+/// shown as a success.
+fn record_provider_event(
+    results: &mut Vec<(ProviderName, ProviderEntry)>,
+    provider: ProviderName,
+    entry: ProviderEntry,
+) {
+    if let Some(slot) = results.iter_mut().find(|(name, _)| *name == provider) {
+        slot.1 = entry;
+    } else {
+        results.push((provider, entry));
+    }
+}
+
 fn download_single_batch_track(
-    db: &LibraryDb,
+    db: &Mutex<LibraryDb>,
     track: &Track,
     mode: DownloadMode,
-    settings: &AppSettings,
+    shared: &SharedProviderSet,
+    options: &DownloadOptions,
     cancelled: &Arc<AtomicBool>,
-    stats: &mut BatchStats,
-    was_cancelled: &mut bool,
-) -> BatchLogEntry {
-    let provider_results = Arc::new(Mutex::new(Vec::<(
-        ProviderName,
-        Option<bool>,
-        Option<String>,
-    )>::new()));
+) -> BatchTrackOutcome {
+    let provider_results = Arc::new(Mutex::new(Vec::<(ProviderName, ProviderEntry)>::new()));
     // "Replace All" is the user explicitly asking for new lyrics, so it must not be
     // answered from the cache the earlier attempt populated.
     let allow_cache = mode != DownloadMode::ReplaceAll;
-    let outcome_res = match providers_for_settings_with_cache(db, track, settings, allow_cache) {
+    // The lock is only held to read the cache and clone provider handles; the
+    // actual network search below runs with no database lock held.
+    let providers = match db.lock() {
+        Ok(guard) => providers_from_shared(&guard, track, shared, allow_cache),
+        Err(_) => Err("Library database lock was poisoned".to_string()),
+    };
+    let outcome_res = match providers {
         Ok(providers) => {
             let pr_cb = Arc::clone(&provider_results);
-            download_track(track, mode, &providers, cancelled, move |event| {
-                if let Ok(mut pr) = pr_cb.lock() {
-                    match event {
-                        DownloadEvent::ProviderFound { provider, synced } => {
-                            pr.push((provider, Some(synced), None));
+            // Fast short-circuit only makes sense for a bulk run; the caller's
+            // settings-derived options carry the tag/backup choices.
+            let dl_options = DownloadOptions {
+                fast_synced_short_circuit: true,
+                ..(*options).clone()
+            };
+            download_track_with_options(
+                track,
+                mode,
+                &providers,
+                cancelled,
+                dl_options,
+                move |event| {
+                    if let Ok(mut pr) = pr_cb.lock() {
+                        match event {
+                            DownloadEvent::ProviderFound { provider, synced } => {
+                                record_provider_event(
+                                    &mut pr,
+                                    provider,
+                                    ProviderEntry::Found(synced),
+                                );
+                            }
+                            DownloadEvent::ProviderNotFound { provider } => {
+                                record_provider_event(&mut pr, provider, ProviderEntry::NotFound);
+                            }
+                            DownloadEvent::ProviderRejected { provider, reason } => {
+                                // A rejection supersedes the provider's earlier
+                                // "found" event: none of its candidates survived.
+                                record_provider_event(
+                                    &mut pr,
+                                    provider,
+                                    ProviderEntry::Rejected(reason),
+                                );
+                            }
+                            DownloadEvent::ProviderFailed { provider, .. } => {
+                                record_provider_event(&mut pr, provider, ProviderEntry::Failed);
+                            }
+                            _ => {}
                         }
-                        DownloadEvent::ProviderNotFound { provider } => {
-                            pr.push((provider, None, None));
-                        }
-                        DownloadEvent::ProviderFailed { provider, message } => {
-                            pr.push((provider, None, Some(message)));
-                        }
-                        _ => {}
                     }
-                }
-            })
+                },
+            )
             .map_err(|e| e.to_string())
         }
         Err(e) => Err(e),
@@ -263,47 +603,41 @@ fn download_single_batch_track(
         .lock()
         .map(|l| l.clone())
         .unwrap_or_default();
-    let mut parts = Vec::new();
-    for (p, status, err) in pr_list {
-        if let Some(synced) = status {
-            parts.push(format!(
-                "✓ {} ({})",
-                p.label(),
-                if synced { "synced" } else { "plain" }
-            ));
-        } else if err.is_some() {
-            parts.push(format!("⚠ {} (error)", p.label()));
-        } else {
-            parts.push(format!("✗ {}", p.label()));
-        }
-    }
+    let parts: Vec<String> = pr_list
+        .iter()
+        .map(|(provider, entry)| entry.summary(*provider))
+        .collect();
     let providers_summary = if parts.is_empty() {
         "No provider responses".to_string()
     } else {
         parts.join("  |  ")
     };
 
+    let mut synced_count = 0;
+    let mut plain_count = 0;
+    let mut not_found_count = 0;
+    let mut error_count = 0;
     let (badge_text, badge_type, result_action) = match outcome_res {
         Ok(DownloadOutcome::Downloaded { provider, synced }) => {
+            let status = if synced {
+                LyricsStatus::Synced
+            } else {
+                LyricsStatus::Plain
+            };
+            // Brief write after the network work is done; never held over I/O.
+            if let Ok(guard) = db.lock() {
+                let _ =
+                    guard.update_lyrics_status(&track.audio_path, status, Some(provider.label()));
+            }
             if synced {
-                stats.synced += 1;
-                let _ = db.update_lyrics_status(
-                    &track.audio_path,
-                    LyricsStatus::Synced,
-                    Some(provider.label()),
-                );
+                synced_count += 1;
                 (
                     "SYNCED",
                     "synced",
                     format!("→ Saved synced lyrics from {}", provider.label()),
                 )
             } else {
-                stats.plain += 1;
-                let _ = db.update_lyrics_status(
-                    &track.audio_path,
-                    LyricsStatus::Plain,
-                    Some(provider.label()),
-                );
+                plain_count += 1;
                 (
                     "PLAIN",
                     "plain",
@@ -312,12 +646,20 @@ fn download_single_batch_track(
             }
         }
         Ok(DownloadOutcome::NotFound) => {
-            stats.not_found += 1;
-            (
-                "NOT FOUND",
-                "missing",
-                "→ No matching lyrics found".to_string(),
-            )
+            not_found_count += 1;
+            if mode == DownloadMode::UpgradePlain {
+                (
+                    "KEPT PLAIN",
+                    "plain",
+                    "→ No synced lyrics found (kept plain)".to_string(),
+                )
+            } else {
+                (
+                    "NOT FOUND",
+                    "missing",
+                    "→ No matching lyrics found".to_string(),
+                )
+            }
         }
         Ok(DownloadOutcome::Skipped) => (
             "SKIPPED",
@@ -325,7 +667,6 @@ fn download_single_batch_track(
             "→ Skipped (kept existing lyrics)".to_string(),
         ),
         Ok(DownloadOutcome::Cancelled) => {
-            *was_cancelled = true;
             ("CANCELLED", "missing", "→ Cancelled by user".to_string())
         }
         Ok(DownloadOutcome::DryRun { .. }) => (
@@ -334,25 +675,32 @@ fn download_single_batch_track(
             "→ Dry run (no lyrics written)".to_string(),
         ),
         Err(err) => {
-            stats.errors += 1;
+            error_count += 1;
             ("ERROR", "error", format!("→ Error: {err}"))
         }
     };
 
-    BatchLogEntry {
-        timestamp: current_timestamp().into(),
-        track_title: track.title.clone().into(),
-        track_artist: track.artist.clone().into(),
-        details: providers_summary.into(),
-        action_text: result_action.into(),
-        badge_text: badge_text.into(),
-        badge_type: badge_type.into(),
+    BatchTrackOutcome {
+        entry: BatchLogEntry {
+            timestamp: current_timestamp().into(),
+            track_title: track.title.clone().into(),
+            track_artist: track.artist.clone().into(),
+            details: providers_summary.into(),
+            action_text: result_action.into(),
+            badge_text: badge_text.into(),
+            badge_type: badge_type.into(),
+            audio_path: track.audio_path.clone().into(),
+        },
+        synced: synced_count,
+        plain: plain_count,
+        not_found: not_found_count,
+        errors: error_count,
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn execute_batch_download_loop(
-    db: &LibraryDb,
+    db: &Mutex<LibraryDb>,
     candidates: &[Track],
     mode: DownloadMode,
     settings: &AppSettings,
@@ -364,7 +712,7 @@ fn execute_batch_download_loop(
     logs: &mut Vec<BatchLogEntry>,
 ) -> (BatchStats, bool) {
     let total_candidates = candidates.len();
-    let mut stats = BatchStats {
+    let stats = BatchStats {
         total: total_candidates as i32,
         processed: 0,
         remaining: total_candidates as i32,
@@ -373,85 +721,282 @@ fn execute_batch_download_loop(
         not_found: 0,
         errors: 0,
     };
-    let mut was_cancelled = false;
 
-    for (i, track) in candidates.iter().enumerate() {
-        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
-            was_cancelled = true;
-            break;
-        }
-        while paused.load(std::sync::atomic::Ordering::Relaxed)
-            && !cancelled.load(std::sync::atomic::Ordering::Relaxed)
-        {
-            thread::sleep(Duration::from_millis(150));
-        }
-        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
-            was_cancelled = true;
-            break;
-        }
-
-        let cur_display = format!("{} — {}", track.artist, track.title);
-        let prog = i as f32 / total_candidates as f32;
-        let prog_text = format!(
-            "Song {} of {} ({} remaining)",
-            i + 1,
-            total_candidates,
-            total_candidates - i
-        );
-
-        let el = event_loop.clone();
-        let cd_clone = cur_display.clone();
-        let pt_clone = prog_text.clone();
-        let stats_clone = stats.clone();
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(w) = el.upgrade() {
-                w.set_batch_current_track(cd_clone.into());
-                w.set_batch_progress(prog);
-                w.set_batch_progress_text(pt_clone.into());
-                w.set_batch_stats(stats_clone);
+    // Build every provider's HTTP client once per batch; per-track construction
+    // is what made 1,000-song runs allocate a TLS stack per song.
+    let shared_providers =
+        match build_shared_providers(settings, mode != DownloadMode::UpgradePlain) {
+            Ok(shared) => shared,
+            Err(error) => {
+                logs.push(BatchLogEntry {
+                    timestamp: current_timestamp().into(),
+                    track_title: "Provider Setup Error".into(),
+                    track_artist: "System".into(),
+                    details: format!("Could not prepare providers: {error}").into(),
+                    action_text: "".into(),
+                    badge_text: "ERROR".into(),
+                    badge_type: "error".into(),
+                    audio_path: "".into(),
+                });
+                let el = event_loop.clone();
+                let logs_clone = logs.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = el.upgrade() {
+                        w.set_batch_logs(ModelRc::new(VecModel::from(logs_clone)));
+                    }
+                });
+                return (stats, false);
             }
-        });
+        };
 
-        let entry = download_single_batch_track(
-            db,
-            track,
-            mode,
-            settings,
-            cancelled,
-            &mut stats,
-            &mut was_cancelled,
-        );
-        stats.processed = (i + 1) as i32;
-        stats.remaining = (total_candidates - (i + 1)) as i32;
-        logs.push(entry);
+    // Loaded once per batch: the tag-embedding / backup choices must be the same
+    // for every track, and re-reading settings per song would add file I/O to
+    // each of the 1,000+ iterations. Shared behind an Arc because every worker
+    // thread reads it.
+    let download_options = Arc::new(DownloadOptions {
+        embed_lyrics_in_tags: settings.embed_lyrics_in_tags,
+        backup_before_overwrite: settings.backup_lyrics_before_overwrite,
+        ..Default::default()
+    });
 
-        let el = event_loop.clone();
-        let logs_clone = logs.clone();
-        let stats_clone = stats.clone();
-        let _ = slint::invoke_from_event_loop(move || {
-            if let Some(w) = el.upgrade() {
-                w.set_batch_logs(ModelRc::new(VecModel::from(logs_clone)));
-                w.set_batch_stats(stats_clone);
-            }
-        });
+    let processed_counter = Arc::new(AtomicUsize::new(0));
+    let active_elapsed = Arc::new(Mutex::new(Duration::ZERO));
+    let ticker_stop = Arc::new(AtomicBool::new(false));
+    // Providers already announced as rate-limited during this batch, so each
+    // cooldown produces exactly one informational log entry, not one per track.
+    let announced_cooldowns: Mutex<HashSet<ProviderName>> = Mutex::new(HashSet::new());
 
-        if (i + 1) % 5 == 0 || i + 1 == total_candidates {
-            let el = event_loop.clone();
-            let st = Arc::clone(state);
-            let ac = Arc::clone(art_loader);
-            let _ = slint::invoke_from_event_loop(move || {
-                if let Some(w) = el.upgrade() {
-                    load_library_into_ui(&w, &st, &ac);
+    // Lightweight wall-clock ticker: it owns the live Elapsed/ETA line so the
+    // workers never have to touch the UI thread for timing.
+    let ticker = {
+        let event_loop = event_loop.clone();
+        let active_elapsed = Arc::clone(&active_elapsed);
+        let processed_counter = Arc::clone(&processed_counter);
+        let ticker_stop = Arc::clone(&ticker_stop);
+        let cancelled = Arc::clone(cancelled);
+        let paused = Arc::clone(paused);
+        let total = total_candidates;
+        thread::spawn(move || {
+            let mut last_tick = Instant::now();
+            let mut last_ui = Instant::now();
+            while !ticker_stop.load(Ordering::Relaxed) {
+                thread::sleep(Duration::from_millis(250));
+                let now = Instant::now();
+                let delta = now.saturating_duration_since(last_tick);
+                last_tick = now;
+                let running = !paused.load(Ordering::Relaxed) && !cancelled.load(Ordering::Relaxed);
+                if running {
+                    if let Ok(mut acc) = active_elapsed.lock() {
+                        *acc += delta;
+                    }
                 }
-            });
-        }
+                if now.saturating_duration_since(last_ui) >= Duration::from_secs(1) {
+                    last_ui = now;
+                    if ticker_stop.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let elapsed = active_elapsed.lock().map(|d| *d).unwrap_or_default();
+                    let processed = processed_counter.load(Ordering::Relaxed).min(total);
+                    let elapsed_text =
+                        format!("Elapsed: {}", format_duration_hms(elapsed.as_secs()));
+                    let eta_text = format_eta_text(elapsed.as_secs_f64(), processed, total);
+                    let limit_status = format_cooldown_status(&provider_cooldown_summary());
+                    let el = event_loop.clone();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(w) = el.upgrade() {
+                            w.set_batch_elapsed_text(elapsed_text.into());
+                            w.set_batch_eta_text(eta_text.into());
+                            w.set_batch_live_status(limit_status.into());
+                        }
+                    });
+                }
+            }
+        })
+    };
 
-        if was_cancelled {
-            break;
+    // Stops the ticker even if a worker panics out of the scope below, so a
+    // detached loop can never keep posting UI updates after this returns.
+    struct StopOnDrop(Arc<AtomicBool>);
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
         }
     }
+    let _ticker_stop_guard = StopOnDrop(Arc::clone(&ticker_stop));
 
-    (stats, was_cancelled)
+    // Stats, the capped log tail, and the last library-refresh time share one
+    // mutex, held only for microsecond-scale bookkeeping.
+    let progress_state: Mutex<(BatchStats, Vec<BatchLogEntry>, Instant)> =
+        Mutex::new((stats.clone(), Vec::new(), Instant::now()));
+    let next_index = AtomicUsize::new(0);
+    let worker_count = 4.min(total_candidates);
+
+    {
+        let next_index = &next_index;
+        let progress = &progress_state;
+        let shared = &shared_providers;
+        let processed_counter = &processed_counter;
+        let announced_cooldowns = &announced_cooldowns;
+        let download_options = &download_options;
+
+        thread::scope(|scope| {
+            for _ in 0..worker_count {
+                let event_loop = event_loop.clone();
+                let state = Arc::clone(state);
+                let art_loader = Arc::clone(art_loader);
+                scope.spawn(move || loop {
+                    if cancelled.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    while paused.load(Ordering::Relaxed) && !cancelled.load(Ordering::Relaxed) {
+                        thread::sleep(Duration::from_millis(150));
+                    }
+                    if cancelled.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let idx = next_index.fetch_add(1, Ordering::Relaxed);
+                    if idx >= total_candidates {
+                        break;
+                    }
+                    let track = &candidates[idx];
+                    let outcome = download_single_batch_track(
+                        db,
+                        track,
+                        mode,
+                        shared,
+                        download_options,
+                        cancelled,
+                    );
+                    processed_counter.fetch_add(1, Ordering::Relaxed);
+
+                    // Live rate-limit visibility: refresh the status line after each
+                    // track and log each provider's first cooldown of this batch once.
+                    let cooldowns = provider_cooldown_summary();
+                    let limit_status = format_cooldown_status(&cooldowns);
+                    let mut cooldown_entries: Vec<BatchLogEntry> = Vec::new();
+                    if let Ok(mut announced) = announced_cooldowns.lock() {
+                        for (provider, secs) in &cooldowns {
+                            if announced.insert(*provider) {
+                                cooldown_entries.push(BatchLogEntry {
+                                    timestamp: current_timestamp().into(),
+                                    track_title: format!("{} Rate Limit Reached", provider.label())
+                                        .into(),
+                                    track_artist: "Rate Limiter".into(),
+                                    details: format!(
+                                        "Paused for {} — skipping and continuing with remaining providers",
+                                        format_duration_hms(*secs)
+                                    )
+                                    .into(),
+                                    action_text: "".into(),
+                                    badge_text: "LIMIT".into(),
+                                    badge_type: "info".into(),
+                                    audio_path: "".into(),
+                                });
+                            }
+                        }
+                    }
+                    let (refresh_library, ui_update) = match progress.lock() {
+                        Ok(mut guard) => {
+                            let (shared_stats, shared_logs, last_refresh) = &mut *guard;
+                            shared_stats.processed += 1;
+                            shared_stats.remaining =
+                                (total_candidates as i32 - shared_stats.processed).max(0);
+                            shared_stats.synced += outcome.synced;
+                            shared_stats.plain += outcome.plain;
+                            shared_stats.not_found += outcome.not_found;
+                            shared_stats.errors += outcome.errors;
+                            shared_logs.push(outcome.entry.clone());
+                            for cooldown_entry in &cooldown_entries {
+                                shared_logs.push(cooldown_entry.clone());
+                            }
+                            if shared_logs.len() > 500 {
+                                let drop_count = shared_logs.len() - 500;
+                                shared_logs.drain(0..drop_count);
+                            }
+                            let refresh = last_refresh.elapsed() >= Duration::from_secs(3);
+                            if refresh {
+                                *last_refresh = Instant::now();
+                            }
+                            let done = shared_stats.processed as usize;
+                            (
+                                refresh,
+                                Some((
+                                    done as f32 / total_candidates as f32,
+                                    format!("{done} / {total_candidates}"),
+                                    shared_stats.clone(),
+                                    outcome.entry,
+                                )),
+                            )
+                        }
+                        Err(_) => (false, None),
+                    };
+
+                    if let Some((progress_value, progress_text, stats_snapshot, entry)) = ui_update
+                    {
+                        let el = event_loop.clone();
+                        let current = format!("{} — {}", track.artist, track.title);
+                        // Push just this entry into the model the UI already holds;
+                        // cloning the whole Vec every track is what made 1,000-song
+                        // runs stutter.
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(w) = el.upgrade() {
+                                w.set_batch_progress(progress_value);
+                                w.set_batch_progress_text(progress_text.into());
+                                w.set_batch_current_track(current.into());
+                                w.set_batch_stats(stats_snapshot);
+                                w.set_batch_live_status(limit_status.into());
+                                let model = w.get_batch_logs();
+                                if let Some(vec) =
+                                    model.as_any().downcast_ref::<VecModel<BatchLogEntry>>()
+                                {
+                                    vec.push(entry);
+                                    for cooldown_entry in cooldown_entries {
+                                        vec.push(cooldown_entry);
+                                    }
+                                    if vec.row_count() > 500 {
+                                        vec.remove(0);
+                                    }
+                                }
+                            }
+                        });
+                    }
+
+                    if refresh_library {
+                        let el = event_loop.clone();
+                        let st = Arc::clone(&state);
+                        let ac = Arc::clone(&art_loader);
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(w) = el.upgrade() {
+                                load_library_into_ui(&w, &st, &ac);
+                            }
+                        });
+                    }
+
+                    if cancelled.load(Ordering::Relaxed) {
+                        break;
+                    }
+                });
+            }
+        });
+    }
+
+    ticker_stop.store(true, Ordering::Relaxed);
+    let _ = ticker.join();
+
+    let (final_stats, shared_logs) = match progress_state.into_inner() {
+        Ok((final_stats, shared_logs, _)) => (final_stats, shared_logs),
+        Err(poisoned) => {
+            let (final_stats, shared_logs, _) = poisoned.into_inner();
+            (final_stats, shared_logs)
+        }
+    };
+    logs.extend(shared_logs);
+    if logs.len() > 500 {
+        let drop_count = logs.len() - 500;
+        logs.drain(0..drop_count);
+    }
+
+    (final_stats, cancelled.load(Ordering::Relaxed))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -464,6 +1009,7 @@ fn finish_batch_worker(
     stats: BatchStats,
     total_candidates: usize,
     was_cancelled: bool,
+    mode: DownloadMode,
 ) {
     if let Ok(mut lock) = job_ctrl.lock() {
         *lock = None;
@@ -493,9 +1039,55 @@ fn finish_batch_worker(
                 )
                 .into(),
             );
+            w.set_batch_live_status("".into());
             w.set_batch_is_running(false);
             w.set_batch_is_finished(true);
+            let summary = if mode == DownloadMode::UpgradePlain {
+                if was_cancelled {
+                    format!(
+                        "Batch upgrade stopped: {} upgraded to synced, {} kept plain.",
+                        stats.synced, stats.not_found
+                    )
+                } else {
+                    format!(
+                        "Batch upgrade complete: {} upgraded to synced, {} kept plain.",
+                        stats.synced, stats.not_found
+                    )
+                }
+            } else if was_cancelled {
+                format!(
+                    "Batch download stopped: {} synced, {} plain.",
+                    stats.synced, stats.plain
+                )
+            } else {
+                format!(
+                    "Batch download complete: {} synced, {} plain.",
+                    stats.synced, stats.plain
+                )
+            };
+            w.set_batch_eta_text(
+                if was_cancelled {
+                    "Remaining: Stopped"
+                } else {
+                    "Remaining: 00:00"
+                }
+                .into(),
+            );
+            // Sticky only while the summary is being published; single-track
+            // messages clear the flag again so they still fade after 5 seconds.
+            w.set_lyrics_action_sticky(true);
+            w.set_lyrics_action_is_busy(false);
+            w.set_lyrics_action_is_error(false);
+            w.set_lyrics_action_status(summary.clone().into());
             load_library_into_ui(&w, &st, &ac);
+            crate::notify_desktop(
+                if was_cancelled {
+                    "Batch Download Stopped"
+                } else {
+                    "Batch Download Complete"
+                },
+                &summary,
+            );
         }
     });
 }
@@ -522,6 +1114,7 @@ fn run_batch_download_worker(
                 action_text: "".into(),
                 badge_text: "ERROR".into(),
                 badge_type: "error".into(),
+                audio_path: "".into(),
             });
             let el = event_loop.clone();
             let logs_clone = logs.clone();
@@ -556,6 +1149,7 @@ fn run_batch_download_worker(
         action_text: "".into(),
         badge_text: "SCAN".into(),
         badge_type: "scan".into(),
+        audio_path: "".into(),
     });
 
     let el = event_loop.clone();
@@ -570,9 +1164,13 @@ fn run_batch_download_worker(
         return;
     }
 
+    let scope = state
+        .lock()
+        .map(|s| s.batch_scope.clone())
+        .unwrap_or_default();
     let candidates: Vec<Track> = all_tracks
         .into_iter()
-        .filter(|t| t.should_download(mode))
+        .filter(|t| scope.matches(t) && t.should_download(mode))
         .collect();
     let total_candidates = candidates.len();
     if total_candidates == 0 {
@@ -584,6 +1182,7 @@ fn run_batch_download_worker(
             action_text: "".into(),
             badge_text: "INFO".into(),
             badge_type: "info".into(),
+            audio_path: "".into(),
         });
         let el = event_loop.clone();
         let logs_clone = logs.clone();
@@ -596,6 +1195,13 @@ fn run_batch_download_worker(
                 w.set_batch_current_track("No tracks to download".into());
                 w.set_batch_is_running(false);
                 w.set_batch_is_finished(true);
+                w.set_batch_eta_text("Remaining: 00:00".into());
+                w.set_lyrics_action_sticky(true);
+                w.set_lyrics_action_is_busy(false);
+                w.set_lyrics_action_is_error(false);
+                let summary = "Batch download complete: no matching tracks found.";
+                w.set_lyrics_action_status(summary.into());
+                crate::notify_desktop("Batch Download Complete", summary);
             }
         });
         return;
@@ -611,8 +1217,11 @@ fn run_batch_download_worker(
         }
     });
 
+    // Workers share one database handle behind a mutex; it is only held for the
+    // brief cache lookups and status writes, never across network I/O.
+    let db_lock = Mutex::new(db);
     let (stats, was_cancelled) = execute_batch_download_loop(
-        &db,
+        &db_lock,
         &candidates,
         mode,
         &settings,
@@ -646,6 +1255,7 @@ fn run_batch_download_worker(
         action_text: "".into(),
         badge_text: if was_cancelled { "STOPPED" } else { "DONE" }.into(),
         badge_type: if was_cancelled { "missing" } else { "synced" }.into(),
+        audio_path: "".into(),
     });
 
     finish_batch_worker(
@@ -657,12 +1267,53 @@ fn run_batch_download_worker(
         stats,
         total_candidates,
         was_cancelled,
+        mode,
     );
 }
 
 // ---------------------------------------------------------------------------
 // Wiring Helpers (<150 lines each)
 // ---------------------------------------------------------------------------
+
+pub(crate) fn open_batch_dialog(w: &MainWindow, state: &Arc<Mutex<AppState>>) {
+    if w.get_batch_is_running() {
+        w.set_batch_download_open(true);
+        return;
+    }
+    let Ok(s) = state.lock() else { return };
+    let scope_tracks: Vec<&Track> = s
+        .all_tracks
+        .iter()
+        .filter(|t| s.batch_scope.matches(t))
+        .collect();
+    let total = scope_tracks.len() as i32;
+    let missing = scope_tracks
+        .iter()
+        .filter(|t| t.status == LyricsStatus::Missing)
+        .count() as i32;
+    let plain = scope_tracks
+        .iter()
+        .filter(|t| t.status == LyricsStatus::Plain)
+        .count() as i32;
+    let suspicious = scope_tracks
+        .iter()
+        .filter(|t| t.status == LyricsStatus::Suspicious)
+        .count() as i32;
+    let scope_label = s
+        .batch_scope
+        .label()
+        .map(|(kind, name)| format!("{kind}: {name}"))
+        .unwrap_or_default();
+    drop(s);
+
+    w.set_batch_scope_label(scope_label.into());
+    w.set_batch_total_count(total);
+    w.set_batch_missing_count(missing);
+    w.set_batch_plain_count(plain);
+    w.set_batch_suspicious_count(suspicious);
+    w.set_batch_download_stage(0);
+    w.set_batch_download_open(true);
+}
 
 pub(crate) fn wire_batch_dialog(
     window: &MainWindow,
@@ -675,43 +1326,21 @@ pub(crate) fn wire_batch_dialog(
         let state = Arc::clone(app_state);
         window.on_download_all(move || {
             let Some(w) = weak.upgrade() else { return };
-            if w.get_batch_is_running()
-                || (w.get_batch_is_finished() && w.get_batch_download_stage() == 1)
-            {
-                w.set_batch_download_open(true);
-                return;
+            if let Ok(mut s) = state.lock() {
+                s.batch_scope = crate::library_model::BatchScope::Library;
             }
-            let Ok(s) = state.lock() else { return };
-            let total = s.all_tracks.len() as i32;
-            let missing = s
-                .all_tracks
-                .iter()
-                .filter(|t| t.status == LyricsStatus::Missing)
-                .count() as i32;
-            let plain = s
-                .all_tracks
-                .iter()
-                .filter(|t| t.status == LyricsStatus::Plain)
-                .count() as i32;
-            let suspicious = s
-                .all_tracks
-                .iter()
-                .filter(|t| t.status == LyricsStatus::Suspicious)
-                .count() as i32;
-            drop(s);
-
-            w.set_batch_total_count(total);
-            w.set_batch_missing_count(missing);
-            w.set_batch_plain_count(plain);
-            w.set_batch_suspicious_count(suspicious);
-            w.set_batch_download_stage(0);
-            w.set_batch_download_open(true);
+            open_batch_dialog(&w, &state);
         });
     }
     {
         let weak = window.as_weak();
         window.on_batch_close(move || {
             if let Some(w) = weak.upgrade() {
+                if !w.get_batch_is_running() && w.get_batch_is_finished() {
+                    w.set_batch_is_finished(false);
+                    w.set_batch_pill_dismissed(true);
+                    w.set_batch_download_stage(0);
+                }
                 w.set_batch_download_open(false);
             }
         });
@@ -782,6 +1411,7 @@ pub(crate) fn wire_batch_dialog(
                 });
             }
 
+            w.set_batch_scope_label("".into());
             w.set_batch_mode_title(SharedString::from(mode_title));
             w.set_batch_phase_text(SharedString::from(
                 "Phase 1: Rescanning music directories...",
@@ -789,6 +1419,9 @@ pub(crate) fn wire_batch_dialog(
             w.set_batch_current_track(SharedString::from("Rescanning music directories..."));
             w.set_batch_progress(0.0);
             w.set_batch_progress_text(SharedString::from("Rescanning..."));
+            w.set_batch_elapsed_text("Elapsed: 00:00".into());
+            w.set_batch_eta_text("Remaining: Calculating…".into());
+            w.set_batch_live_status("".into());
             w.set_batch_stats(BatchStats {
                 total: 0,
                 processed: 0,
@@ -808,12 +1441,14 @@ pub(crate) fn wire_batch_dialog(
                 action_text: "".into(),
                 badge_text: "SCAN".into(),
                 badge_type: "scan".into(),
+                audio_path: "".into(),
             }];
             w.set_batch_logs(ModelRc::new(VecModel::from(initial_logs.clone())));
 
             w.set_batch_download_stage(1);
             w.set_batch_is_running(true);
             w.set_batch_is_paused(false);
+            w.set_batch_pill_dismissed(false);
             w.set_batch_is_finished(false);
 
             let event_loop = w.as_weak();
@@ -847,23 +1482,161 @@ pub(crate) fn wire_single_track_downloads(
         let weak = window.as_weak();
         let state = Arc::clone(app_state);
         let cache = Arc::clone(art_loader);
+        let engine = Arc::clone(audio);
+        let lyrics = Arc::clone(lyric_state);
         window.on_fetch_track(move |row_idx| {
-            let Ok(s) = state.lock() else { return };
-            let row = row_idx as usize;
-            let Some(&track_idx) = s.filtered_tracks.get(row) else {
+            let track = {
+                let Ok(s) = state.lock() else { return };
+                s.filtered_tracks
+                    .get(row_idx as usize)
+                    .and_then(|&idx| s.all_tracks.get(idx))
+                    .cloned()
+            };
+            let Some(track) = track else {
+                if let Some(w) = weak.upgrade() {
+                    w.set_lyrics_action_is_busy(false);
+                    w.set_lyrics_action_is_error(false);
+                    w.set_lyrics_action_sticky(false);
+                    w.set_lyrics_action_status("No track selected.".into());
+                }
                 return;
             };
-            let Some(track) = s.all_tracks.get(track_idx).cloned() else {
+            // A row action must never silently replace the lyrics panel with the
+            // playing track's lyrics: only refresh the panel when the row itself
+            // is the playing track.
+            let is_current = engine
+                .lock()
+                .ok()
+                .and_then(|e| e.current_path.clone())
+                .as_deref()
+                == Some(track.audio_path.as_str());
+            if let Some(w) = weak.upgrade() {
+                w.set_lyrics_action_is_error(false);
+                w.set_lyrics_action_is_busy(true);
+                // A single-track message must still auto-clear after the batch
+                // left the toast sticky.
+                w.set_lyrics_action_sticky(false);
+                w.set_lyrics_action_status(
+                    format!("Fetching lyrics for {} — {}…", track.artist, track.title).into(),
+                );
+            }
+            spawn_slow_fetch_notice(weak.clone(), format!("{} — {}", track.artist, track.title));
+            let event_loop = weak.clone();
+            let state = Arc::clone(&state);
+            let art_loader = Arc::clone(&cache);
+            let lyric_state = Arc::clone(&lyrics);
+            thread::spawn(move || {
+                let progress_weak = event_loop.clone();
+                let result = fetch_and_save_track_lyrics_with_events(
+                    &track,
+                    DownloadMode::ReplaceAll,
+                    move |event| {
+                        if let Some(text) = fetch_progress_text(&event) {
+                            let weak = progress_weak.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(w) = weak.upgrade() {
+                                    w.set_lyrics_action_is_busy(true);
+                                    w.set_lyrics_action_is_error(false);
+                                    w.set_lyrics_action_status(text.into());
+                                }
+                            });
+                        }
+                    },
+                );
+                let (message, is_error) = lyrics_action_message(&result);
+                let refreshed = refreshed_track(&track, &result);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = event_loop.upgrade() {
+                        w.set_lyrics_action_is_busy(false);
+                        w.set_lyrics_action_is_error(is_error);
+                        w.set_lyrics_action_status(message.into());
+                        load_library_into_ui(&w, &state, &art_loader);
+                        if is_current {
+                            if let Some(track) = refreshed {
+                                refresh_lyrics_panel(&w, &track, &lyric_state);
+                            }
+                        }
+                    }
+                });
+            });
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        let cache = Arc::clone(art_loader);
+        window.on_health_fetch_lyrics_by_path(move |audio_path| {
+            let track = {
+                let Ok(s) = state.lock() else { return };
+                let p_str = audio_path.as_str();
+                s.all_tracks
+                    .iter()
+                    .find(|t| {
+                        t.audio_path == p_str
+                            || t.audio_path.eq_ignore_ascii_case(p_str)
+                            || std::path::Path::new(&t.audio_path) == std::path::Path::new(p_str)
+                    })
+                    .cloned()
+                    .or_else(|| {
+                        let target_stem = std::path::Path::new(p_str).file_stem()?.to_str()?;
+                        s.all_tracks
+                            .iter()
+                            .find(|t| {
+                                std::path::Path::new(&t.audio_path)
+                                    .file_stem()
+                                    .and_then(|st| st.to_str())
+                                    == Some(target_stem)
+                            })
+                            .cloned()
+                    })
+            };
+            let Some(track) = track else {
+                if let Some(w) = weak.upgrade() {
+                    w.set_lyrics_action_is_busy(false);
+                    w.set_lyrics_action_is_error(false);
+                    w.set_lyrics_action_status(
+                        "This song is no longer in the library. Run Refresh audit.".into(),
+                    );
+                }
                 return;
             };
-            drop(s);
+            if let Some(w) = weak.upgrade() {
+                w.set_lyrics_action_is_error(false);
+                w.set_lyrics_action_is_busy(true);
+                // A single-track message must still auto-clear after the batch
+                // left the toast sticky.
+                w.set_lyrics_action_sticky(false);
+                w.set_lyrics_action_status(
+                    format!("Fetching lyrics for {} — {}…", track.artist, track.title).into(),
+                );
+            }
             let event_loop = weak.clone();
             let state = Arc::clone(&state);
             let art_loader = Arc::clone(&cache);
             thread::spawn(move || {
-                let _ = fetch_and_save_track_lyrics(&track, DownloadMode::ReplaceAll);
+                let progress_weak = event_loop.clone();
+                let result = fetch_and_save_track_lyrics_with_events(
+                    &track,
+                    DownloadMode::ReplaceAll,
+                    move |event| {
+                        if let Some(text) = fetch_progress_text(&event) {
+                            let weak = progress_weak.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(w) = weak.upgrade() {
+                                    w.set_lyrics_action_is_busy(true);
+                                    w.set_lyrics_action_is_error(false);
+                                    w.set_lyrics_action_status(text.into());
+                                }
+                            });
+                        }
+                    },
+                );
+                let (message, is_error) = lyrics_action_message(&result);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = event_loop.upgrade() {
+                        w.set_lyrics_action_is_busy(false);
+                        w.set_lyrics_action_is_error(is_error);
+                        w.set_lyrics_action_status(message.into());
                         load_library_into_ui(&w, &state, &art_loader);
                     }
                 });
@@ -875,30 +1648,68 @@ pub(crate) fn wire_single_track_downloads(
         let state = Arc::clone(app_state);
         let engine = Arc::clone(audio);
         let cache = Arc::clone(art_loader);
+        let lyrics = Arc::clone(lyric_state);
         window.on_fetch_current_lyrics(move || {
-            let Ok(eng) = engine.lock() else { return };
-            let Some(current_path) = eng.current_path.clone() else {
+            let current_path = engine.lock().ok().and_then(|e| e.current_path.clone());
+            let track = current_path.and_then(|path| {
+                state
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.all_tracks.iter().find(|t| t.audio_path == path).cloned())
+            });
+            let Some(track) = track else {
+                if let Some(w) = weak.upgrade() {
+                    w.set_lyrics_action_is_busy(false);
+                    w.set_lyrics_action_is_error(false);
+                    w.set_lyrics_action_sticky(false);
+                    w.set_lyrics_action_status("No track selected.".into());
+                }
                 return;
             };
-            drop(eng);
-            let Ok(s) = state.lock() else { return };
-            let Some(track) = s
-                .all_tracks
-                .iter()
-                .find(|t| t.audio_path == current_path)
-                .cloned()
-            else {
-                return;
-            };
-            drop(s);
+            if let Some(w) = weak.upgrade() {
+                w.set_lyrics_action_is_error(false);
+                w.set_lyrics_action_is_busy(true);
+                // A single-track message must still auto-clear after the batch
+                // left the toast sticky.
+                w.set_lyrics_action_sticky(false);
+                w.set_lyrics_action_status(
+                    format!("Fetching lyrics for {} — {}…", track.artist, track.title).into(),
+                );
+            }
+            spawn_slow_fetch_notice(weak.clone(), format!("{} — {}", track.artist, track.title));
             let event_loop = weak.clone();
             let state = Arc::clone(&state);
             let art_loader = Arc::clone(&cache);
+            let lyric_state = Arc::clone(&lyrics);
             thread::spawn(move || {
-                let _ = fetch_and_save_track_lyrics(&track, DownloadMode::ReplaceAll);
+                let progress_weak = event_loop.clone();
+                let result = fetch_and_save_track_lyrics_with_events(
+                    &track,
+                    DownloadMode::ReplaceAll,
+                    move |event| {
+                        if let Some(text) = fetch_progress_text(&event) {
+                            let weak = progress_weak.clone();
+                            let _ = slint::invoke_from_event_loop(move || {
+                                if let Some(w) = weak.upgrade() {
+                                    w.set_lyrics_action_is_busy(true);
+                                    w.set_lyrics_action_is_error(false);
+                                    w.set_lyrics_action_status(text.into());
+                                }
+                            });
+                        }
+                    },
+                );
+                let (message, is_error) = lyrics_action_message(&result);
+                let refreshed = refreshed_track(&track, &result);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = event_loop.upgrade() {
+                        w.set_lyrics_action_is_busy(false);
+                        w.set_lyrics_action_is_error(is_error);
+                        w.set_lyrics_action_status(message.into());
                         load_library_into_ui(&w, &state, &art_loader);
+                        if let Some(track) = refreshed {
+                            refresh_lyrics_panel(&w, &track, &lyric_state);
+                        }
                     }
                 });
             });
@@ -923,71 +1734,144 @@ pub(crate) fn wire_single_track_downloads(
             } else {
                 None
             };
-            let Some(track) = track_opt else { return };
+            let Some(track) = track_opt else {
+                if let Some(w) = weak.upgrade() {
+                    w.set_lyrics_action_is_busy(false);
+                    w.set_lyrics_action_is_error(false);
+                    w.set_lyrics_action_sticky(false);
+                    w.set_lyrics_action_status("No track selected.".into());
+                }
+                return;
+            };
             drop(s);
+
+            if let Some(w) = weak.upgrade() {
+                w.set_lyrics_action_is_error(false);
+                w.set_lyrics_action_is_busy(true);
+                w.set_lyrics_action_sticky(false);
+                w.set_lyrics_action_status(
+                    format!("Replacing lyrics for {} — {}…", track.artist, track.title).into(),
+                );
+            }
 
             let event_loop = weak.clone();
             let state = Arc::clone(&state);
             let art_loader = Arc::clone(&cache);
             let lyric_state = Arc::clone(&lyric_st);
             thread::spawn(move || {
-                let _ = (|| -> Result<(), String> {
+                let result = (|| -> Result<Option<(LyricsStatus, ProviderName)>, String> {
                     let db = open_database()?;
                     let settings = load_settings().map_err(|e| e.to_string())?;
+                    // A replacement must not be answered from the cache: the
+                    // cached row is the file the user is trying to replace.
                     let providers =
                         providers_for_settings_with_cache(&db, &track, &settings, false)?;
                     let cancelled = AtomicBool::new(false);
-                    let outcome = download_track(
+                    let options = DownloadOptions {
+                        embed_lyrics_in_tags: settings.embed_lyrics_in_tags,
+                        backup_before_overwrite: settings.backup_lyrics_before_overwrite,
+                        ..Default::default()
+                    };
+                    let outcome = download_track_with_options(
                         &track,
                         DownloadMode::ReplaceAll,
                         &providers,
                         &cancelled,
+                        options,
                         |_| {},
                     )
                     .map_err(|e| e.to_string())?;
-                    if let DownloadOutcome::Downloaded { provider, synced } = outcome {
-                        db.update_lyrics_status(
-                            &track.audio_path,
-                            if synced {
+                    match outcome {
+                        DownloadOutcome::Downloaded { provider, synced } => {
+                            let status = if synced {
                                 LyricsStatus::Synced
                             } else {
                                 LyricsStatus::Plain
-                            },
-                            Some(provider.label()),
-                        )
-                        .map_err(|e| e.to_string())?;
-                    }
-                    let track_lrc = track.lrc_path.clone();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        if let Some(w) = event_loop.upgrade() {
-                            load_library_into_ui(&w, &state, &art_loader);
-                            if let Ok(contents) = std::fs::read_to_string(&track_lrc) {
-                                let lines = lyrics_core::parse_lines(&contents);
-                                if !lines.is_empty() {
-                                    let ui_lines: Vec<crate::LyricLine> = lines
-                                        .iter()
-                                        .map(|l| crate::LyricLine {
-                                            timestamp: l.timestamp_seconds as f32,
-                                            text: l.text.clone().into(),
-                                        })
-                                        .collect();
-                                    w.set_lyrics_lines(ModelRc::new(VecModel::from(ui_lines)));
-                                    w.set_lyrics_plain_text("".into());
-                                    w.set_lyrics_status("synced".into());
-                                    w.set_lyrics_is_suspicious(false);
-                                    w.set_lyrics_suspicious_reason("".into());
-                                    w.set_lyrics_has_offset(false);
-                                    if let Ok(mut ls) = lyric_state.lock() {
-                                        *ls = lines;
-                                    }
-                                }
-                            }
+                            };
+                            db.update_lyrics_status(
+                                &track.audio_path,
+                                status,
+                                Some(provider.label()),
+                            )
+                            .map_err(|e| e.to_string())?;
+                            Ok(Some((status, provider)))
                         }
-                    });
-                    Ok(())
+                        DownloadOutcome::NotFound
+                        | DownloadOutcome::Skipped
+                        | DownloadOutcome::Cancelled => Ok(None),
+                        DownloadOutcome::DryRun { .. } => {
+                            Err("Provider returned a preview instead of saving lyrics.".to_string())
+                        }
+                    }
                 })();
+                let (message, is_error) = lyrics_action_message(&result);
+                let refreshed = refreshed_track(&track, &result);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = event_loop.upgrade() {
+                        w.set_lyrics_action_is_busy(false);
+                        w.set_lyrics_action_is_error(is_error);
+                        w.set_lyrics_action_status(message.into());
+                        load_library_into_ui(&w, &state, &art_loader);
+                        if let Some(track) = refreshed {
+                            refresh_lyrics_panel(&w, &track, &lyric_state);
+                        }
+                    }
+                });
             });
         });
+    }
+}
+
+/// Presents an Identify result without pretending an unchanged tag is a match,
+/// and fills the suggestion card's confidence/reason so the user can judge it.
+fn finish_identification(
+    window: &MainWindow,
+    track: &Track,
+    suggestion: Option<IdentificationSuggestion>,
+) {
+    window.set_lyrics_is_identifying(false);
+    window.set_lyrics_action_is_busy(false);
+    window.set_lyrics_action_is_error(false);
+    // A single-track identify result auto-clears like any other action message.
+    window.set_lyrics_action_sticky(false);
+    match suggestion {
+        Some(sug) => {
+            let percent = (sug.confidence * 100.0).round().clamp(0.0, 100.0) as i32;
+            let same_tags = sug
+                .suggested_artist
+                .trim()
+                .eq_ignore_ascii_case(track.artist.trim())
+                && sug
+                    .suggested_title
+                    .trim()
+                    .eq_ignore_ascii_case(track.title.trim());
+            window.set_lyrics_suggestion_confidence(percent);
+            window.set_lyrics_suggestion_reason(sug.reason.clone().into());
+            if same_tags {
+                window.set_lyrics_has_identification_suggestion(false);
+                window.set_lyrics_action_status(
+                    format!("Tags already look correct ({percent}% confidence).").into(),
+                );
+            } else {
+                window.set_lyrics_suggested_artist(sug.suggested_artist.clone().into());
+                window.set_lyrics_suggested_title(sug.suggested_title.clone().into());
+                window.set_lyrics_suggested_album(sug.suggested_album.unwrap_or_default().into());
+                window.set_lyrics_has_identification_suggestion(true);
+                window.set_lyrics_action_status(
+                    format!(
+                        "Match found: {} — {} ({percent}%).",
+                        sug.suggested_artist, sug.suggested_title
+                    )
+                    .into(),
+                );
+            }
+        }
+        None => {
+            window.set_lyrics_has_identification_suggestion(false);
+            window.set_lyrics_action_status(
+                "No better match found. Use Search all platforms to pick lyrics manually.".into(),
+            );
+        }
     }
 }
 
@@ -1003,13 +1887,26 @@ fn wire_identify_track_actions(
             let Ok(s) = state.lock() else { return };
             let row = row_idx as usize;
             let Some(&track_idx) = s.filtered_tracks.get(row) else {
+                if let Some(w) = weak.upgrade() {
+                    w.set_lyrics_action_is_busy(false);
+                    w.set_lyrics_action_status("No track selected.".into());
+                }
                 return;
             };
             let Some(track) = s.all_tracks.get(track_idx).cloned() else {
+                if let Some(w) = weak.upgrade() {
+                    w.set_lyrics_action_is_busy(false);
+                    w.set_lyrics_action_status("No track selected.".into());
+                }
                 return;
             };
             drop(s);
             let event_loop = weak.clone();
+            if let Some(w) = event_loop.upgrade() {
+                w.set_lyrics_is_identifying(true);
+                w.set_lyrics_action_is_busy(true);
+                w.set_lyrics_action_sticky(false);
+            }
             thread::spawn(move || {
                 let settings = load_settings().unwrap_or_default();
                 let lrclib_url = if settings.lrclib_enabled {
@@ -1019,13 +1916,8 @@ fn wire_identify_track_actions(
                 };
                 let suggestion = lyrics_core::identify_track(&track, lrclib_url);
                 let _ = slint::invoke_from_event_loop(move || {
-                    if let (Some(w), Some(sug)) = (event_loop.upgrade(), suggestion) {
-                        w.set_lyrics_suggested_artist(sug.suggested_artist.into());
-                        w.set_lyrics_suggested_title(sug.suggested_title.into());
-                        w.set_lyrics_suggested_album(
-                            sug.suggested_album.unwrap_or_default().into(),
-                        );
-                        w.set_lyrics_has_identification_suggestion(true);
+                    if let Some(w) = event_loop.upgrade() {
+                        finish_identification(&w, &track, suggestion);
                     }
                 });
             });
@@ -1038,6 +1930,11 @@ fn wire_identify_track_actions(
         window.on_identify_current_track(move || {
             let Ok(eng) = engine.lock() else { return };
             let Some(current_path) = eng.current_path.clone() else {
+                if let Some(w) = weak.upgrade() {
+                    w.set_lyrics_is_identifying(false);
+                    w.set_lyrics_action_is_busy(false);
+                    w.set_lyrics_action_status("No track selected.".into());
+                }
                 return;
             };
             drop(eng);
@@ -1048,12 +1945,19 @@ fn wire_identify_track_actions(
                 .find(|t| t.audio_path == current_path)
                 .cloned()
             else {
+                if let Some(w) = weak.upgrade() {
+                    w.set_lyrics_is_identifying(false);
+                    w.set_lyrics_action_is_busy(false);
+                    w.set_lyrics_action_status("No track selected.".into());
+                }
                 return;
             };
             drop(s);
             let event_loop = weak.clone();
             if let Some(w) = event_loop.upgrade() {
                 w.set_lyrics_is_identifying(true);
+                w.set_lyrics_action_is_busy(true);
+                w.set_lyrics_action_sticky(false);
             }
             thread::spawn(move || {
                 let settings = load_settings().unwrap_or_default();
@@ -1065,15 +1969,7 @@ fn wire_identify_track_actions(
                 let suggestion = lyrics_core::identify_track(&track, lrclib_url);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = event_loop.upgrade() {
-                        w.set_lyrics_is_identifying(false);
-                        if let Some(sug) = suggestion {
-                            w.set_lyrics_suggested_artist(sug.suggested_artist.into());
-                            w.set_lyrics_suggested_title(sug.suggested_title.into());
-                            w.set_lyrics_suggested_album(
-                                sug.suggested_album.unwrap_or_default().into(),
-                            );
-                            w.set_lyrics_has_identification_suggestion(true);
-                        }
+                        finish_identification(&w, &track, suggestion);
                     }
                 });
             });

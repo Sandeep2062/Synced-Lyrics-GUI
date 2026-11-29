@@ -67,14 +67,40 @@ pub(crate) fn wire_add_directory(
         else {
             return;
         };
+        let Some(w) = weak.upgrade() else { return };
+
+        // Persist and show the folder immediately so the list updates before
+        // the background scan starts, and keep the dialog open throughout.
+        let dirs = match (|| -> Result<Vec<String>, String> {
+            let db = open_database()?;
+            db.add_directory(folder.to_string_lossy().as_ref())
+                .map_err(|e| e.to_string())?;
+            db.directories().map_err(|e| e.to_string())
+        })() {
+            Ok(dirs) => dirs,
+            Err(e) => {
+                w.set_directories_scanning(false);
+                w.set_directories_scan_status(SharedString::from(format!(
+                    "Could not add folder: {e}"
+                )));
+                return;
+            }
+        };
+        w.set_settings_music_dirs(ModelRc::new(VecModel::from(
+            dirs.into_iter().map(SharedString::from).collect::<Vec<_>>(),
+        )));
+        w.set_directories_scanning(true);
+        w.set_directories_scan_status(SharedString::from(format!(
+            "Scanning {}…",
+            folder.display()
+        )));
+
         let event_loop = weak.clone();
         let state = Arc::clone(&state);
         let art_loader = Arc::clone(&cache);
         thread::spawn(move || {
-            let result = (|| -> Result<(), String> {
+            let result = (|| -> Result<usize, String> {
                 let db = open_database()?;
-                db.add_directory(folder.to_string_lossy().as_ref())
-                    .map_err(|e| e.to_string())?;
                 let existing_map = db.get_tracks_map().map_err(|e| e.to_string())?;
                 let res = scan_directory_incremental(&folder, Some(&existing_map))
                     .map_err(|e| format!("{e:?}"))?;
@@ -82,15 +108,21 @@ pub(crate) fn wire_add_directory(
                     db.upsert_tracks(&res.changed_tracks)
                         .map_err(|e| e.to_string())?;
                 }
-                Ok(())
+                Ok(res.all_tracks.len())
             })();
-            if let Err(e) = result {
+            let scan_status = match &result {
+                Ok(count) => format!("Scanned {count} track(s)."),
+                Err(e) => format!("Scan failed: {e}"),
+            };
+            if let Err(e) = &result {
                 eprintln!("Scan error: {e}");
             }
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(w) = event_loop.upgrade() {
                     art_loader.reset_after_scan();
                     load_library_into_ui(&w, &state, &art_loader);
+                    w.set_directories_scanning(false);
+                    w.set_directories_scan_status(SharedString::from(scan_status));
                 }
             });
         });
@@ -113,12 +145,14 @@ pub(crate) fn wire_refresh(
         w.set_is_refreshing(true);
         w.set_refresh_progress(0.0);
         w.set_refresh_text(SharedString::from("Refreshing..."));
+        w.set_directories_scanning(true);
+        w.set_directories_scan_status(SharedString::from("Scanning library…"));
 
         let event_loop = weak.clone();
         let state = Arc::clone(&state);
         let art_loader = Arc::clone(&cache);
         thread::spawn(move || {
-            let result = (|| -> Result<(), String> {
+            let result = (|| -> Result<usize, String> {
                 let db = open_database()?;
                 let dirs = db.directories().map_err(|e| e.to_string())?;
                 let existing_map = db.get_tracks_map().map_err(|e| e.to_string())?;
@@ -136,7 +170,7 @@ pub(crate) fn wire_refresh(
 
                 let total_files = all_paths.len();
                 if total_files == 0 {
-                    return Ok(());
+                    return Ok(0);
                 }
 
                 let last_update = Arc::new(Mutex::new(std::time::Instant::now()));
@@ -174,6 +208,9 @@ pub(crate) fn wire_refresh(
                                     w.set_refresh_text(SharedString::from(format!(
                                         "Refreshing... {pct}%"
                                     )));
+                                    w.set_directories_scan_status(SharedString::from(format!(
+                                        "Scanning library… {pct}%"
+                                    )));
                                 }
                             });
                         }
@@ -183,10 +220,14 @@ pub(crate) fn wire_refresh(
                 if !res.changed_tracks.is_empty() {
                     let _ = db.upsert_tracks(&res.changed_tracks);
                 }
-                Ok(())
+                Ok(res.all_tracks.len())
             })();
 
-            if let Err(e) = result {
+            let scan_status = match &result {
+                Ok(count) => format!("Scanned {count} track(s)."),
+                Err(e) => format!("Scan failed: {e}"),
+            };
+            if let Err(e) = &result {
                 eprintln!("Refresh scan error: {e}");
             }
 
@@ -197,6 +238,8 @@ pub(crate) fn wire_refresh(
                 if let Some(w) = el.upgrade() {
                     art_loader.reset_after_scan();
                     load_library_into_ui(&w, &st, &ac);
+                    w.set_directories_scanning(false);
+                    w.set_directories_scan_status(SharedString::from(scan_status));
                     w.set_refresh_progress(1.0);
                     w.set_refresh_text(SharedString::from("Done!"));
                 }
@@ -221,6 +264,7 @@ pub(crate) fn wire_directory_dialog(window: &MainWindow) {
         let weak = window.as_weak();
         window.on_manage_directories(move || {
             if let Some(w) = weak.upgrade() {
+                w.set_directories_scan_status(SharedString::from(""));
                 w.set_directories_open(true);
             }
         });
@@ -230,6 +274,7 @@ pub(crate) fn wire_directory_dialog(window: &MainWindow) {
         window.on_close_directories(move || {
             if let Some(w) = weak.upgrade() {
                 w.set_directories_open(false);
+                w.set_directories_scan_status(SharedString::from(""));
             }
         });
     }

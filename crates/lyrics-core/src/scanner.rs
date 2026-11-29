@@ -106,11 +106,20 @@ where
 
             if audio_mtime_matches {
                 let lrc_exists = lrc_path.is_file();
-                let (status, suspicious_reason) = if !lrc_exists {
+                let (mut status, mut suspicious_reason) = if !lrc_exists {
                     (LyricsStatus::Missing, None)
                 } else {
                     lyric_status(&lrc_path, prev_track.duration_seconds, &prev_track.title)
                 };
+
+                // A user-approved song stays approved across scans: the audit
+                // warning it was cleared for must not come back. Missing or
+                // plain lyrics are still reported truthfully, only the audit
+                // suspicion is silenced.
+                if prev_track.audit_approved && status == LyricsStatus::Suspicious {
+                    status = LyricsStatus::Synced;
+                    suspicious_reason = None;
+                }
 
                 let track_changed = status != prev_track.status
                     || suspicious_reason != prev_track.suspicious_reason;
@@ -127,6 +136,7 @@ where
                     last_checked: prev_track.last_checked,
                     suspicious_reason,
                     lyrics_offset_ms: prev_track.lyrics_offset_ms,
+                    audit_approved: prev_track.audit_approved,
                 };
 
                 match status {
@@ -155,7 +165,20 @@ where
 
         let metadata = read_metadata(&path);
         let title = metadata.title.as_deref().unwrap_or(&fallback_title);
-        let (status, suspicious_reason) = lyric_status(&lrc_path, metadata.duration_seconds, title);
+        let (mut status, mut suspicious_reason) =
+            lyric_status(&lrc_path, metadata.duration_seconds, title);
+
+        // Retagging audio changes its mtime and lands here, but the lyrics file
+        // is the same one the user approved: keep the approval so the warning
+        // does not reappear just because the file was re-read.
+        let approved_prev = existing
+            .and_then(|map| map.get(&path_str))
+            .map(|track| track.audit_approved)
+            .unwrap_or(false);
+        if approved_prev && status == LyricsStatus::Suspicious {
+            status = LyricsStatus::Synced;
+            suspicious_reason = None;
+        }
 
         match status {
             LyricsStatus::Missing => summary.missing += 1,
@@ -178,6 +201,7 @@ where
             last_checked: None,
             suspicious_reason,
             lyrics_offset_ms: 0,
+            audit_approved: approved_prev,
         };
 
         changed_tracks.push(track.clone());
@@ -376,6 +400,7 @@ mod tests {
                 last_checked: None,
                 suspicious_reason: None,
                 lyrics_offset_ms: 0,
+                audit_approved: false,
             },
         );
 
@@ -388,6 +413,113 @@ mod tests {
             result.changed_tracks.is_empty(),
             "Unchanged track must not be marked as changed!"
         );
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn approved_track_stays_synced_when_a_rescan_audits_it_suspicious() {
+        let root = std::env::temp_dir().join(format!(
+            "synced-lyrics-approved-scan-test-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let audio_path = root.join("Artist - Backwards.mp3");
+        fs::write(&audio_path, []).unwrap();
+        let lrc_path = root.join("Artist - Backwards.lrc");
+        fs::write(
+            &lrc_path,
+            "[00:20.00]Line 2\n[00:10.00]Line 1\n[00:30.00]Line 3",
+        )
+        .unwrap();
+
+        let mtime = std::fs::metadata(&audio_path)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64();
+
+        let mut existing = std::collections::HashMap::new();
+        existing.insert(
+            audio_path.to_string_lossy().into_owned(),
+            Track {
+                audio_path: audio_path.to_string_lossy().into_owned(),
+                lrc_path: lrc_path.to_string_lossy().into_owned(),
+                artist: "Artist".to_string(),
+                title: "Backwards".to_string(),
+                album: "Album".to_string(),
+                duration_seconds: None,
+                status: LyricsStatus::Suspicious,
+                mtime: Some(mtime),
+                last_checked: None,
+                suspicious_reason: Some("Words or lines out of order".to_string()),
+                lyrics_offset_ms: 0,
+                audit_approved: true,
+            },
+        );
+
+        let result = scan_directory_incremental(&root, Some(&existing)).unwrap();
+        assert_eq!(result.all_tracks.len(), 1);
+        assert_eq!(result.all_tracks[0].status, LyricsStatus::Synced);
+        assert_eq!(result.all_tracks[0].suspicious_reason, None);
+        assert!(result.all_tracks[0].audit_approved);
+        assert_eq!(result.summary.synced, 1);
+        assert_eq!(result.summary.suspicious, 0);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn approved_track_without_lyrics_still_reports_missing() {
+        let root = std::env::temp_dir().join(format!(
+            "synced-lyrics-approved-missing-test-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let audio_path = root.join("Artist - Song.mp3");
+        fs::write(&audio_path, []).unwrap();
+
+        let mtime = std::fs::metadata(&audio_path)
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64();
+
+        let mut existing = std::collections::HashMap::new();
+        existing.insert(
+            audio_path.to_string_lossy().into_owned(),
+            Track {
+                audio_path: audio_path.to_string_lossy().into_owned(),
+                lrc_path: root
+                    .join("Artist - Song.lrc")
+                    .to_string_lossy()
+                    .into_owned(),
+                artist: "Artist".to_string(),
+                title: "Song".to_string(),
+                album: "Album".to_string(),
+                duration_seconds: None,
+                status: LyricsStatus::Synced,
+                mtime: Some(mtime),
+                last_checked: None,
+                suspicious_reason: None,
+                lyrics_offset_ms: 0,
+                audit_approved: true,
+            },
+        );
+
+        let result = scan_directory_incremental(&root, Some(&existing)).unwrap();
+        assert_eq!(result.all_tracks[0].status, LyricsStatus::Missing);
+        assert!(result.all_tracks[0].audit_approved);
 
         fs::remove_dir_all(root).unwrap();
     }

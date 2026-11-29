@@ -97,8 +97,8 @@ impl LibraryDb {
             transaction.execute(
                 r#"
                 INSERT INTO tracks
-                    (audio_path, artist, title, album, duration, lrc_path, lrc_status, mtime, last_checked, suspicious_reason, offset_ms)
-                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                    (audio_path, artist, title, album, duration, lrc_path, lrc_status, mtime, last_checked, suspicious_reason, offset_ms, audit_approved)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                 ON CONFLICT(audio_path) DO UPDATE SET
                     artist = excluded.artist,
                     title = excluded.title,
@@ -109,6 +109,7 @@ impl LibraryDb {
                     mtime = excluded.mtime,
                     suspicious_reason = excluded.suspicious_reason,
                     offset_ms = CASE WHEN excluded.offset_ms != 0 THEN excluded.offset_ms ELSE tracks.offset_ms END,
+                    audit_approved = CASE WHEN excluded.audit_approved != 0 OR tracks.audit_approved != 0 THEN 1 ELSE 0 END,
                     updated_at = unixepoch()
                 "#,
                 params![
@@ -123,6 +124,7 @@ impl LibraryDb {
                     track.last_checked,
                     track.suspicious_reason,
                     track.lyrics_offset_ms,
+                    track.audit_approved as i64,
                 ],
             )?;
         }
@@ -132,7 +134,7 @@ impl LibraryDb {
 
     pub fn tracks(&self) -> Result<Vec<Track>, RepositoryError> {
         let mut statement = self.connection.prepare(
-            "SELECT audio_path, lrc_path, artist, title, album, duration, lrc_status, mtime, last_checked, suspicious_reason, COALESCE(offset_ms, 0)
+            "SELECT audio_path, lrc_path, artist, title, album, duration, lrc_status, mtime, last_checked, suspicious_reason, COALESCE(offset_ms, 0), COALESCE(audit_approved, 0) != 0
              FROM tracks ORDER BY album COLLATE NOCASE, title COLLATE NOCASE",
         )?;
         let tracks = statement
@@ -149,6 +151,7 @@ impl LibraryDb {
                     last_checked: row.get(8)?,
                     suspicious_reason: row.get(9)?,
                     lyrics_offset_ms: row.get(10).unwrap_or(0),
+                    audit_approved: row.get(11).unwrap_or(false),
                 })
             })?
             .collect::<Result<Vec<Track>, _>>()?;
@@ -157,7 +160,7 @@ impl LibraryDb {
 
     pub fn track(&self, audio_path: &str) -> Result<Option<Track>, RepositoryError> {
         let mut statement = self.connection.prepare(
-            "SELECT audio_path, lrc_path, artist, title, album, duration, lrc_status, mtime, last_checked, suspicious_reason, COALESCE(offset_ms, 0)
+            "SELECT audio_path, lrc_path, artist, title, album, duration, lrc_status, mtime, last_checked, suspicious_reason, COALESCE(offset_ms, 0), COALESCE(audit_approved, 0) != 0
              FROM tracks WHERE audio_path = ?1",
         )?;
         statement
@@ -174,6 +177,7 @@ impl LibraryDb {
                     last_checked: row.get(8)?,
                     suspicious_reason: row.get(9)?,
                     lyrics_offset_ms: row.get(10).unwrap_or(0),
+                    audit_approved: row.get(11).unwrap_or(false),
                 })
             })
             .optional()
@@ -260,9 +264,20 @@ impl LibraryDb {
         source: Option<&str>,
     ) -> Result<(), RepositoryError> {
         self.connection.execute(
-            "UPDATE tracks SET lrc_status = ?1, lyrics_source = ?2, suspicious_reason = NULL, updated_at = unixepoch()
+            "UPDATE tracks SET lrc_status = ?1, lyrics_source = ?2, suspicious_reason = NULL, audit_approved = 0, updated_at = unixepoch()
              WHERE audio_path = ?3",
             params![status_name(status), source, audio_path],
+        )?;
+        Ok(())
+    }
+
+    /// Accept the current lyrics as good despite the audit warning. Clears the
+    /// suspicion and keeps the flag so later scans do not flag the same song.
+    pub fn approve_track_audit(&self, audio_path: &str) -> Result<(), RepositoryError> {
+        self.connection.execute(
+            "UPDATE tracks SET audit_approved = 1, lrc_status = 'synced', suspicious_reason = NULL, updated_at = unixepoch()
+             WHERE audio_path = ?1",
+            params![audio_path],
         )?;
         Ok(())
     }
@@ -290,7 +305,7 @@ impl LibraryDb {
         reason: Option<&str>,
     ) -> Result<(), RepositoryError> {
         self.connection.execute(
-            "UPDATE tracks SET lrc_status = ?1, lyrics_source = ?2, suspicious_reason = ?3, updated_at = unixepoch()
+            "UPDATE tracks SET lrc_status = ?1, lyrics_source = ?2, suspicious_reason = ?3, audit_approved = 0, updated_at = unixepoch()
              WHERE audio_path = ?4",
             params![status_name(status), source, reason, audio_path],
         )?;
@@ -635,6 +650,7 @@ impl LibraryDb {
                  last_checked REAL,
                  suspicious_reason TEXT,
                  offset_ms INTEGER NOT NULL DEFAULT 0,
+                 audit_approved INTEGER NOT NULL DEFAULT 0,
                  created_at INTEGER NOT NULL DEFAULT (unixepoch()),
                  updated_at INTEGER NOT NULL DEFAULT (unixepoch())
              );
@@ -703,6 +719,10 @@ impl LibraryDb {
             .execute("ALTER TABLE tracks ADD COLUMN suspicious_reason TEXT", []);
         let _ = self.connection.execute(
             "ALTER TABLE tracks ADD COLUMN offset_ms INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = self.connection.execute(
+            "ALTER TABLE tracks ADD COLUMN audit_approved INTEGER NOT NULL DEFAULT 0",
             [],
         );
 
@@ -846,6 +866,7 @@ mod tests {
                 last_checked: None,
                 suspicious_reason: None,
                 lyrics_offset_ms: 0,
+                audit_approved: false,
             }])
             .unwrap();
 
@@ -943,6 +964,7 @@ mod tests {
             last_checked: None,
             suspicious_reason: Some("Offset: +2.00s".to_string()),
             lyrics_offset_ms: 200,
+            audit_approved: false,
         };
         db.upsert_tracks(std::slice::from_ref(&track)).unwrap();
 
@@ -976,6 +998,58 @@ mod tests {
         assert_eq!(synced.status, LyricsStatus::Synced);
         assert_eq!(synced.suspicious_reason, None);
         assert_eq!(synced.lyrics_offset_ms, -500);
+    }
+
+    #[test]
+    fn approve_track_audit_clears_suspicion_and_survives_rescans() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        let track = Track {
+            audio_path: "/music/approved.mp3".to_string(),
+            lrc_path: "/music/approved.lrc".to_string(),
+            artist: "Artist".to_string(),
+            title: "Approved".to_string(),
+            album: "Album".to_string(),
+            duration_seconds: Some(180.0),
+            status: LyricsStatus::Suspicious,
+            mtime: Some(100.0),
+            last_checked: None,
+            suspicious_reason: Some("Wrong song detected".to_string()),
+            lyrics_offset_ms: 0,
+            audit_approved: false,
+        };
+        db.upsert_tracks(std::slice::from_ref(&track)).unwrap();
+
+        db.approve_track_audit("/music/approved.mp3").unwrap();
+        let approved = db.track("/music/approved.mp3").unwrap().unwrap();
+        assert!(approved.audit_approved);
+        assert_eq!(approved.status, LyricsStatus::Synced);
+        assert_eq!(approved.suspicious_reason, None);
+
+        // A later scan may still report the song as suspicious; the upsert has to
+        // keep the approval instead of clearing it again.
+        let rescan = Track {
+            status: LyricsStatus::Suspicious,
+            suspicious_reason: Some("Wrong song detected".to_string()),
+            ..track.clone()
+        };
+        db.upsert_tracks(std::slice::from_ref(&rescan)).unwrap();
+        assert!(
+            db.track("/music/approved.mp3")
+                .unwrap()
+                .unwrap()
+                .audit_approved
+        );
+
+        // Freshly downloaded/edited lyrics must be audited again.
+        db.update_lyrics_status("/music/approved.mp3", LyricsStatus::Synced, Some("Lrclib"))
+            .unwrap();
+        assert!(
+            !db.track("/music/approved.mp3")
+                .unwrap()
+                .unwrap()
+                .audit_approved
+        );
+        assert!(db.tracks().unwrap().iter().all(|t| !t.audit_approved));
     }
 
     #[test]

@@ -236,6 +236,7 @@ mod tests {
             last_checked: None,
             suspicious_reason: None,
             lyrics_offset_ms: 0,
+            audit_approved: false,
         };
         let cand = parse_record(payload, &track).unwrap();
         assert_eq!(cand.provider, ProviderName::Lrclib);
@@ -264,6 +265,7 @@ mod tests {
             last_checked: None,
             suspicious_reason: None,
             lyrics_offset_ms: 0,
+            audit_approved: false,
         };
         assert!(parse_record(payload, &track).is_none());
     }
@@ -289,6 +291,7 @@ mod tests {
             last_checked: None,
             suspicious_reason: None,
             lyrics_offset_ms: 0,
+            audit_approved: false,
         };
         let cands: Vec<Candidate> = payload
             .into_iter()
@@ -326,6 +329,7 @@ mod tests {
             last_checked: None,
             suspicious_reason: None,
             lyrics_offset_ms: 0,
+            audit_approved: false,
         };
 
         for json_str in &malformed {

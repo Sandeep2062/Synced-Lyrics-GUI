@@ -10,10 +10,10 @@ component ProviderCard inherits Rectangle {
     in property <string> description: "";
     callback toggled(bool);
 
-    background: row_ta.has-hover ? #0E1118 : #07080B;
+    background: row_ta.has-hover ? Theme.bg-sunken-hover : Theme.bg-sunken;
     border-radius: 8px;
     border-width: 1px;
-    border-color: root.checked ? (row_ta.has-hover ? #10B98160 : #10B98130) : (row_ta.has-hover ? Theme.stroke-strong : Theme.stroke-soft);
+    border-color: root.checked ? Theme.badge-green-border : (row_ta.has-hover ? Theme.stroke-strong : Theme.stroke-soft);
     animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
 
     HorizontalLayout {
@@ -45,9 +45,9 @@ component ProviderCard inherits Rectangle {
                 Rectangle {
                     height: 18px;
                     border-radius: 9px;
-                    background: #111C2D;
+                    background: Theme.badge-blue-bg;
                     border-width: 1px;
-                    border-color: #2563EB40;
+                    border-color: Theme.badge-blue-border;
 
                     HorizontalLayout {
                         padding-left: 8px;
@@ -55,7 +55,7 @@ component ProviderCard inherits Rectangle {
                         alignment: center;
                         Text {
                             text: root.type-tag;
-                            color: #60A5FA;
+                            color: Theme.accent-blue;
                             font-size: 10px;
                             font-weight: 600;
                             vertical-alignment: center;
@@ -67,9 +67,9 @@ component ProviderCard inherits Rectangle {
                 Rectangle {
                     height: 18px;
                     border-radius: 9px;
-                    background: #0E2419;
+                    background: Theme.badge-green-bg;
                     border-width: 1px;
-                    border-color: #10B98140;
+                    border-color: Theme.badge-green-border;
 
                     HorizontalLayout {
                         padding-left: 8px;
@@ -77,7 +77,7 @@ component ProviderCard inherits Rectangle {
                         alignment: center;
                         Text {
                             text: root.auth-tag;
-                            color: #34D399;
+                            color: Theme.status-synced;
                             font-size: 10px;
                             font-weight: 600;
                             vertical-alignment: center;
@@ -100,7 +100,7 @@ component ProviderCard inherits Rectangle {
 
             Text {
                 text: root.checked ? "ON" : "OFF";
-                color: root.checked ? #34D399 : Theme.text-dim;
+                color: root.checked ? Theme.status-synced : Theme.text-dim;
                 font-size: 11px;
                 font-weight: 700;
                 vertical-alignment: center;
@@ -139,6 +139,10 @@ export component SettingsView inherits Rectangle {
     in-out property <int> cache-period-idx: 1;
     in-out property <bool> scan-on-startup: false;
     in-out property <bool> backup-before-overwrite: true;
+    // Appearance lives on the Theme global so flipping it repaints every view
+    // immediately; the Rust side persists it on every toggle.
+    in-out property <bool> is-dark <=> Theme.is-dark;
+    in-out property <bool> embed-lyrics-in-tags: false;
 
     // Shown next to the save button ("Saved", "Saving…") and next to the update
     // button ("Up to date", "v1.2.0 available").
@@ -197,9 +201,9 @@ export component SettingsView inherits Rectangle {
                             Rectangle {
                                 height: 26px;
                                 border-radius: 13px;
-                                background: en_all_ta.pressed ? Theme.bg-active : (en_all_ta.has-hover ? #15201A : #0D1612);
+                                background: en_all_ta.pressed ? Theme.bg-active : (en_all_ta.has-hover ? Theme.badge-green-bg : Theme.tint-green);
                                 border-width: 1px;
-                                border-color: #10B98160;
+                                border-color: Theme.badge-green-border;
                                 animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
 
                                 HorizontalLayout {
@@ -208,7 +212,7 @@ export component SettingsView inherits Rectangle {
                                     alignment: center;
                                     Text {
                                         text: "✓ Enable All (5/5)";
-                                        color: #34D399;
+                                        color: Theme.status-synced;
                                         font-size: 11px;
                                         font-weight: 700;
                                         vertical-alignment: center;
@@ -232,9 +236,9 @@ export component SettingsView inherits Rectangle {
                             Rectangle {
                                 height: 26px;
                                 border-radius: 13px;
-                                background: sync_only_ta.pressed ? Theme.bg-active : (sync_only_ta.has-hover ? #141A28 : #0C101A);
+                                background: sync_only_ta.pressed ? Theme.bg-active : (sync_only_ta.has-hover ? Theme.badge-blue-bg : Theme.tint-blue);
                                 border-width: 1px;
-                                border-color: #3B82F660;
+                                border-color: Theme.badge-blue-border;
                                 animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
 
                                 HorizontalLayout {
@@ -243,7 +247,7 @@ export component SettingsView inherits Rectangle {
                                     alignment: center;
                                     Text {
                                         text: "Synced Only (4/5)";
-                                        color: #60A5FA;
+                                        color: Theme.accent-blue;
                                         font-size: 11px;
                                         font-weight: 600;
                                         vertical-alignment: center;
@@ -311,15 +315,15 @@ export component SettingsView inherits Rectangle {
                     ProviderCard {
                         name: "Genius";
                         type-tag: "Plain Text";
-                        auth-tag: "Web Search Bypass";
-                        description: "Massive library for plain lyrics and annotations. Public search bypass is active without a token.";
+                        auth-tag: root.genius-token != "" ? "Token Configured" : "Public Web Search";
+                        description: "Massive library for plain lyrics. Uses public web search when no token is set (optional token helps if Cloudflare blocks your network).";
                         checked <=> root.enable-genius;
                         toggled(v) => { root.save-settings(); }
                     }
                 }
             }
 
-            // 2. Optional API Keys & Custom Instance URLs
+            // 3. Optional API Keys & Custom Instance URLs
             Rectangle {
                 background: Theme.bg-card;
                 border-radius: 12px;
@@ -365,9 +369,9 @@ export component SettingsView inherits Rectangle {
 
                     VerticalLayout {
                         spacing: 6px;
-                        Text { text: "Genius Client Token"; color: Theme.text-muted; font-size: 12px; }
+                        Text { text: "Genius Access Token (optional)"; color: Theme.text-muted; font-size: 12px; }
                         TextField {
-                            placeholder: "Optional — public web search bypass is used automatically";
+                            placeholder: "Leave empty to use the public Genius web search";
                             text <=> root.genius-token;
                         }
                     }
@@ -392,12 +396,12 @@ export component SettingsView inherits Rectangle {
                             border-radius: Theme.radius-sm;
                             background: save_ta.pressed
                                 ? Theme.accent-violet-strong
-                                : (save_ta.has-hover ? #9D72FF : Theme.accent-violet);
+                                : (save_ta.has-hover ? Theme.accent-violet-hover : Theme.accent-violet);
                             animate background { duration: Theme.motion-fast; easing: ease-out; }
 
                             Text {
                                 text: "Save";
-                                color: #FFFFFF;
+                                color: Theme.text-on-accent;
                                 font-size: 12px;
                                 font-weight: 700;
                                 horizontal-alignment: center;
@@ -413,7 +417,101 @@ export component SettingsView inherits Rectangle {
                 }
             }
 
-            // 3. Performance & Scanning
+            // 2. Appearance & Lyrics Files
+            Rectangle {
+                background: Theme.bg-card;
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: Theme.stroke-soft;
+
+                VerticalLayout {
+                    padding: 16px;
+                    spacing: 14px;
+
+                    VerticalLayout {
+                        spacing: 2px;
+                        Text {
+                            text: "Appearance & Lyrics Files";
+                            color: Theme.text-primary;
+                            font-size: 15px;
+                            font-weight: 700;
+                        }
+                        Text {
+                            text: "How the app looks and where downloaded lyrics are written.";
+                            color: Theme.text-dim;
+                            font-size: 11px;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        height: 32px;
+                        alignment: space-between;
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: "Dark Mode"; color: Theme.text-primary; font-size: 12px; font-weight: 600; }
+                            Text { text: "Switch between the dark and light theme"; color: Theme.text-dim; font-size: 11px; }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: center;
+
+                            Text {
+                                text: root.is-dark ? "ON" : "OFF";
+                                color: root.is-dark ? Theme.status-synced : Theme.text-dim;
+                                font-size: 11px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                                width: 26px;
+                                horizontal-alignment: right;
+                            }
+
+                            ToggleSwitch {
+                                checked <=> root.is-dark;
+                                toggled(v) => { root.save-settings(); }
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.divider; }
+
+                    HorizontalLayout {
+                        height: 32px;
+                        alignment: space-between;
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: "Embed Lyrics in Audio Tags"; color: Theme.text-primary; font-size: 12px; font-weight: 600; }
+                            Text { text: "Also write synced/plain lyrics into audio file metadata tags (USLT / Vorbis LYRICS / MP4) alongside .lrc files"; color: Theme.text-dim; font-size: 11px; }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: center;
+
+                            Text {
+                                text: root.embed-lyrics-in-tags ? "ON" : "OFF";
+                                color: root.embed-lyrics-in-tags ? Theme.status-synced : Theme.text-dim;
+                                font-size: 11px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                                width: 26px;
+                                horizontal-alignment: right;
+                            }
+
+                            ToggleSwitch {
+                                checked <=> root.embed-lyrics-in-tags;
+                                toggled(v) => { root.save-settings(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 4. Performance & Scanning
             Rectangle {
                 background: Theme.bg-card;
                 border-radius: 12px;
@@ -491,7 +589,7 @@ export component SettingsView inherits Rectangle {
 
                             Text {
                                 text: root.scan-on-startup ? "ON" : "OFF";
-                                color: root.scan-on-startup ? #34D399 : Theme.text-dim;
+                                color: root.scan-on-startup ? Theme.status-synced : Theme.text-dim;
                                 font-size: 11px;
                                 font-weight: 700;
                                 vertical-alignment: center;
@@ -526,7 +624,7 @@ export component SettingsView inherits Rectangle {
 
                             Text {
                                 text: root.backup-before-overwrite ? "ON" : "OFF";
-                                color: root.backup-before-overwrite ? #34D399 : Theme.text-dim;
+                                color: root.backup-before-overwrite ? Theme.status-synced : Theme.text-dim;
                                 font-size: 11px;
                                 font-weight: 700;
                                 vertical-alignment: center;
@@ -543,7 +641,7 @@ export component SettingsView inherits Rectangle {
                 }
             }
 
-            // 4. About & Updates
+            // 5. About & Updates
             Rectangle {
                 background: Theme.bg-card;
                 border-radius: 12px;
@@ -595,7 +693,7 @@ export component SettingsView inherits Rectangle {
                                 height: 17px;
                                 horizontal-alignment: center;
                                 vertical-alignment: center;
-                                colorize: gh_ta.has-hover ? #FFFFFF : Theme.text-muted;
+                                colorize: gh_ta.has-hover ? Theme.text-primary : Theme.text-muted;
                                 animate colorize { duration: Theme.motion-fast; easing: ease-out; }
                             }
 

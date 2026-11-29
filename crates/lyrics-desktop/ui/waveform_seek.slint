@@ -1,0 +1,51 @@
+import { Theme } from "theme.slint";
+
+export component WaveformSeek inherits Rectangle {
+    in property <[float]> bars;
+    in property <float> progress: 0;
+    in property <bool> has-track: false;
+    callback seek(float);
+    private property <length> inset: 6px;
+    private property <length> span: max(1px, root.width - 2 * root.inset);
+    private property <float> displayed-position: hit.pressed
+        ? max(0, min(1, (hit.mouse-x - root.inset) / root.span)) : max(0, min(1, root.progress));
+    height: 36px;
+    min-width: 0px;
+    background: root.has-track ? Theme.waveform-track : transparent;
+    border-radius: 8px;
+    border-width: root.has-track ? 1px : 0px;
+    border-color: hit.has-hover ? Theme.stroke-strong : Theme.stroke-soft;
+    clip: true;
+    animate border-color { duration: Theme.motion-base; }
+
+    Rectangle {
+        x: root.inset; width: root.span; height: 1px;
+        y: (root.height - self.height) / 2;
+        background: Theme.stroke-soft;
+    }
+    if root.has-track: Rectangle {
+        x: root.inset; width: root.span; height: root.height - 8px; y: 4px;
+        for bar[i] in root.bars: Rectangle {
+            private property <length> slot: parent.width / max(1, root.bars.length);
+            x: i * self.slot;
+            width: max(0.5px, self.slot * 0.68);
+            height: max(2px, parent.height * max(0.06, min(1, bar)));
+            y: (parent.height - self.height) / 2;
+            border-radius: min(2px, self.width / 2);
+            background: (i + 0.5) / max(1, root.bars.length) <= root.displayed-position
+                ? (hit.has-hover ? Theme.waveform-hover : Theme.waveform-played) : Theme.waveform-idle;
+            animate height { duration: 100ms; easing: ease-out; }
+        }
+    }
+    if root.has-track: Rectangle {
+        x: Math.round((root.inset + root.span * root.displayed-position - 1px) / 1px) * 1px;
+        y: 3px; width: 2px; height: root.height - 6px;
+        border-radius: 1px; background: Theme.waveform-playhead;
+    }
+    hit := TouchArea {
+        enabled: root.has-track;
+        mouse-cursor: root.has-track ? pointer : default;
+        clicked => { root.seek(max(0, min(1, (self.mouse-x - root.inset) / root.span))); }
+        moved => { if self.pressed { root.seek(max(0, min(1, (self.mouse-x - root.inset) / root.span))); } }
+    }
+}

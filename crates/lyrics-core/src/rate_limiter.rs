@@ -33,6 +33,7 @@ struct RateLimiterState {
     daily_reset: Instant,
     current_interval: Duration,
     next_slot: Instant,
+    cooldown_until: Option<Instant>,
 }
 
 impl AdaptiveRateLimiter {
@@ -46,6 +47,7 @@ impl AdaptiveRateLimiter {
                 daily_reset: now + Duration::from_secs(86400),
                 current_interval: config.base_interval,
                 next_slot: now,
+                cooldown_until: None,
             }),
         }
     }
@@ -116,19 +118,35 @@ impl AdaptiveRateLimiter {
         }
     }
 
+    /// How long the provider asked us to stay away for, if it is still cooling
+    /// down. `None` when there is no active cooldown.
+    ///
+    /// A provider can answer `429` with an enormous `Retry-After` (Megalobiz:
+    /// `44408` seconds once the daily quota is gone). That is a *cooldown*, not a
+    /// per-request delay, so it is tracked separately from `next_slot`: blocking
+    /// `next_slot` for 12 hours would stall every later track in the batch.
+    pub fn cooldown_remaining(&self) -> Option<Duration> {
+        let state = self.state.lock_ignore_poison();
+        let until = state.cooldown_until?;
+        until.checked_duration_since(Instant::now())
+    }
+
     pub fn penalize(&self, retry_after: Option<Duration>) {
         let mut state = self.state.lock_ignore_poison();
+        let now = Instant::now();
         if let Some(dur) = retry_after {
-            state.next_slot = Instant::now() + dur;
+            state.cooldown_until = Some(now + dur);
             state.current_interval = dur.min(self.config.max_backoff);
+            state.next_slot = now + state.current_interval;
         } else {
             state.current_interval = (state.current_interval * 2).min(self.config.max_backoff);
-            state.next_slot = Instant::now() + state.current_interval;
+            state.next_slot = now + state.current_interval;
         }
     }
 
     pub fn relax(&self) {
         let mut state = self.state.lock_ignore_poison();
+        state.cooldown_until = None;
         let current_secs = state.current_interval.as_secs_f64();
         let new_secs = current_secs * 0.9;
         let mut new_interval = Duration::from_secs_f64(new_secs);
@@ -185,6 +203,38 @@ mod tests {
             let state = limiter.state.lock_ignore_poison();
             assert_eq!(state.current_interval, Duration::from_millis(900));
         }
+    }
+
+    #[test]
+    fn large_retry_after_sets_cooldown_without_blocking_next_slot() {
+        let config = RateLimitConfig {
+            max_backoff: Duration::from_secs(30),
+            ..Default::default()
+        };
+        let limiter = AdaptiveRateLimiter::new(config);
+
+        // Megalobiz's 12-hour Retry-After after the daily quota is exhausted.
+        limiter.penalize(Some(Duration::from_secs(44408)));
+
+        let remaining = limiter
+            .cooldown_remaining()
+            .expect("a large retry-after must arm a cooldown");
+        assert!(
+            remaining > Duration::from_secs(3600),
+            "cooldown must outlive an hour, got {remaining:?}"
+        );
+
+        let state = limiter.state.lock_ignore_poison();
+        assert!(
+            state.current_interval <= Duration::from_secs(30),
+            "current_interval must stay within max_backoff, got {:?}",
+            state.current_interval
+        );
+        assert!(
+            state.next_slot <= Instant::now() + Duration::from_secs(31),
+            "next_slot must not be parked 12 hours out, got {:?}",
+            state.next_slot
+        );
     }
 
     #[test]

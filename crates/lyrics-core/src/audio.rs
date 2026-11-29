@@ -46,7 +46,7 @@ impl WaveformStore {
 
     fn entry_path(&self, audio_path: &str, stamp: u64) -> PathBuf {
         self.directory.join(format!(
-            "{:016x}.wf",
+            "{:016x}.energy-v2.wf",
             crate::art::fingerprint(audio_path, stamp)
         ))
     }
