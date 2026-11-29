@@ -10,7 +10,10 @@
 //! - Single track download & lyrics replacement (`fetch-track`, `replace-lyrics`)
 //! - Batch download lifecycle (`download-all`, `batch-start-mode`, `batch-pause-resume`, `batch-stop`)
 //! - Health audit, diff preview, and apply safe fixes (`health-fix-all-safe`, `health-preview-single-issue`, `health-apply-fixes`)
+//! - Approving lyrics (`health-mark-track-good`, `mark-current-lyrics-good`)
+//! - Deleting lyrics (`delete-track-lyrics`, `health-delete-lyrics-by-path`, `delete-current-lyrics`)
 //! - Track identification & tag suggestions (`identify-track`, `accept-current-identification`, `ignore-current-identification`)
+//! - Lyrics editor plain/synced editing, mode conversion, and saving (`editor-*`)
 
 use crate::art_loader::ArtLoader;
 use crate::downloads::ActiveBatchJob;
@@ -69,6 +72,8 @@ struct TestHarness {
     waveform_cache: WaveformCacheMap,
     batch_job_control: Arc<Mutex<Option<ActiveBatchJob>>>,
     health_job_control: Arc<Mutex<Option<ActiveBatchJob>>>,
+    _chooser_timer: slint::Timer,
+    _editor_timer: slint::Timer,
 }
 
 impl TestHarness {
@@ -114,6 +119,9 @@ impl TestHarness {
             &app_state,
             &art_loader,
             &health_job_control,
+            &audio,
+            &lyric_state,
+            &waveform_cache,
         );
         crate::library_model::wire_search_and_filters(&window, &app_state, &art_loader);
         crate::lyrics_sync::wire_lyrics_sync(
@@ -123,6 +131,15 @@ impl TestHarness {
             &lyric_state,
             &art_loader,
             &waveform_cache,
+        );
+        let chooser_timer =
+            crate::lyrics_chooser::wire_lyrics_chooser(&window, &app_state, &audio, &art_loader);
+        let editor_timer = crate::lyrics_editor::wire_lyrics_editor(
+            &window,
+            &app_state,
+            &audio,
+            &art_loader,
+            &lyric_state,
         );
         crate::library_model::wire_album_and_artist_views(&window, &app_state, &art_loader);
         crate::settings_wiring::wire_settings_and_updates(&window);
@@ -137,6 +154,8 @@ impl TestHarness {
             waveform_cache,
             batch_job_control,
             health_job_control,
+            _chooser_timer: chooser_timer,
+            _editor_timer: editor_timer,
         }
     }
 }
@@ -162,6 +181,12 @@ where
     panic!("drain_until timed out after {:?}", timeout);
 }
 
+fn press_key(window: &MainWindow, key: impl Into<slint::SharedString>) {
+    window
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: key.into() });
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -169,6 +194,9 @@ where
 #[test]
 fn test_all_headless_features() {
     let _guard = TEST_MUTEX.lock().unwrap();
+
+    eprintln!("Running stable lyric typography assertions...");
+    crate::ui_snapshot::assert_stable_lyric_typography();
 
     eprintln!("Running test_settings_persistence...");
     run_test_settings_persistence();
@@ -196,6 +224,9 @@ fn test_all_headless_features() {
     eprintln!("Running test_health_preview_and_apply_safe_fixes...");
     run_test_health_preview_and_apply_safe_fixes();
 
+    eprintln!("Running test_mark_lyrics_good_clears_suspicion...");
+    run_test_mark_lyrics_good_clears_suspicion();
+
     eprintln!("Running test_track_identification_accept_and_ignore...");
     run_test_track_identification_accept_and_ignore();
 
@@ -213,6 +244,21 @@ fn test_all_headless_features() {
 
     eprintln!("Running test_keyboard_shortcuts...");
     run_test_keyboard_shortcuts();
+
+    eprintln!("Running test_chooser_keyboard_and_preview...");
+    run_test_chooser_keyboard_and_preview();
+
+    eprintln!("Running test_scoped_batch_from_album_and_artist...");
+    run_test_scoped_batch_from_album_and_artist();
+
+    eprintln!("Running test_lyrics_editor_workflow...");
+    run_test_lyrics_editor_workflow();
+
+    eprintln!("Running test_delete_lyrics...");
+    run_test_delete_lyrics();
+
+    eprintln!("Running test_every_action_is_wired...");
+    run_test_every_action_is_wired();
 
     eprintln!("Running test_view_snapshots...");
     run_test_view_snapshots();
@@ -236,6 +282,11 @@ fn run_test_settings_persistence() {
     h.window.set_volume(0.82);
     h.window.set_settings_scan_on_startup(true);
     h.window.set_settings_backup_before_overwrite(false);
+    // Appearance: flip both toggles away from their defaults so a save that
+    // ignored them (as the old hard-coded literals did) fails this test.
+    assert!(h.window.get_is_dark(), "dark mode must be the default");
+    h.window.set_is_dark(false);
+    h.window.set_settings_embed_lyrics_in_tags(true);
 
     h.window.invoke_save_settings();
 
@@ -247,6 +298,18 @@ fn run_test_settings_persistence() {
     assert_eq!(saved.retry_days, 30);
     assert!(saved.scan_on_startup);
     assert!(!saved.backup_lyrics_before_overwrite);
+    assert!(!saved.is_dark, "light-mode choice must persist");
+    assert!(saved.embed_lyrics_in_tags, "embed-tags choice must persist");
+
+    // Re-applying what was saved must restore the toggles into the UI.
+    crate::settings_wiring::apply_settings_to_ui(&h.window, &saved);
+    assert!(!h.window.get_is_dark());
+    assert!(h.window.get_settings_embed_lyrics_in_tags());
+
+    // Theme.is-dark is a process-wide global and the snapshot gate that runs
+    // later in this test renders the dark theme, so put it back.
+    h.window.set_is_dark(true);
+    h.window.set_settings_embed_lyrics_in_tags(false);
 }
 
 fn run_test_directory_management_and_remove() {
@@ -258,8 +321,13 @@ fn run_test_directory_management_and_remove() {
     h.window.invoke_close_directories();
     assert!(!h.window.get_directories_open());
 
-    // Setup directories in DB
+    // Setup directories in DB. Clear whatever the platform seeded (on Windows
+    // the first run adds the user's Music folder), so this test measures the
+    // handler rather than the platform's default-directory policy.
     let db = open_database().expect("open db");
+    for existing in db.directories().expect("directories") {
+        db.remove_directory(&existing).expect("clear directories");
+    }
     let dir1 = h.temp_dir.join("music_dir1");
     let dir2 = h.temp_dir.join("music_dir2");
     std::fs::create_dir_all(&dir1).unwrap();
@@ -273,6 +341,18 @@ fn run_test_directory_management_and_remove() {
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0], dir2.to_str().unwrap());
     assert_eq!(h.window.get_settings_music_dirs().row_count(), 1);
+
+    // Loading the library refreshes the folder list but must not close the
+    // dialog while the user is still managing directories.
+    h.window.invoke_manage_directories();
+    assert!(h.window.get_directories_open());
+    load_library_into_ui(&h.window, &h.app_state, &h.art_loader);
+    assert!(h.window.get_directories_open());
+    assert_eq!(h.window.get_settings_music_dirs().row_count(), 1);
+    assert_eq!(
+        h.window.get_settings_music_dirs().row_data(0).unwrap(),
+        dir2.to_str().unwrap()
+    );
 }
 
 fn run_test_scan_and_refresh_incremental() {
@@ -286,6 +366,9 @@ fn run_test_scan_and_refresh_incremental() {
     write_test_wav(&track2, 8000, 1, 1.0);
 
     let db = open_database().unwrap();
+    for existing in db.directories().expect("directories") {
+        db.remove_directory(&existing).expect("clear directories");
+    }
     db.add_directory(music_dir.to_str().unwrap()).unwrap();
 
     // Trigger refresh scan
@@ -337,6 +420,7 @@ fn run_test_offset_adjustment_and_file_rewrite() {
         last_checked: None,
         suspicious_reason: None,
         lyrics_offset_ms: 0,
+        audit_approved: false,
     };
     db.upsert_tracks(std::slice::from_ref(&track)).unwrap();
     h.app_state.lock().unwrap().all_tracks = vec![track];
@@ -398,6 +482,7 @@ fn run_test_batch_download_modal_lifecycle() {
         last_checked: None,
         suspicious_reason: None,
         lyrics_offset_ms: 0,
+        audit_approved: false,
     };
     let t2 = Track {
         audio_path: "t2.wav".into(),
@@ -411,6 +496,7 @@ fn run_test_batch_download_modal_lifecycle() {
         last_checked: None,
         suspicious_reason: None,
         lyrics_offset_ms: 0,
+        audit_approved: false,
     };
     h.app_state.lock().unwrap().all_tracks = vec![t1, t2];
 
@@ -470,6 +556,7 @@ fn run_test_coldhart_live_batch() {
         last_checked: None,
         suspicious_reason: None,
         lyrics_offset_ms: 0,
+        audit_approved: false,
     };
     db.upsert_tracks(std::slice::from_ref(&track)).unwrap();
     h.app_state.lock().unwrap().all_tracks = vec![track];
@@ -590,6 +677,103 @@ fn test_real_album_scan_and_live_batch() {
     h.window.invoke_batch_close();
 }
 
+fn run_test_mark_lyrics_good_clears_suspicion() {
+    let h = TestHarness::new("mark_good");
+
+    let music_dir = h.temp_dir.join("music");
+    std::fs::create_dir_all(&music_dir).unwrap();
+    let audio_path = music_dir.join("Artist - Backwards.wav");
+    let lrc_path = music_dir.join("Artist - Backwards.lrc");
+    write_test_wav(&audio_path, 8000, 1, 5.0);
+    std::fs::write(
+        &lrc_path,
+        "[00:20.00]Line 2\n[00:10.00]Line 1\n[00:30.00]Line 3",
+    )
+    .unwrap();
+
+    let audio = audio_path.to_str().unwrap().to_string();
+    let track = Track {
+        audio_path: audio.clone(),
+        lrc_path: lrc_path.to_str().unwrap().to_string(),
+        artist: "Artist".into(),
+        title: "Backwards".into(),
+        album: "Album".into(),
+        duration_seconds: Some(5.0),
+        status: LyricsStatus::Suspicious,
+        mtime: None,
+        last_checked: None,
+        suspicious_reason: Some("Words or lines out of order".into()),
+        lyrics_offset_ms: 0,
+        audit_approved: false,
+    };
+    let db = open_database().unwrap();
+    db.upsert_tracks(std::slice::from_ref(&track)).unwrap();
+    load_library_into_ui(&h.window, &h.app_state, &h.art_loader);
+    h.window.invoke_health_re_audit();
+    assert_eq!(h.window.get_health_suspicious_count(), 1);
+
+    // SideLyricsPanel path: load the song, then approve it from the panel.
+    h.window.set_lyrics_visible(true);
+    h.window.invoke_select_track(0);
+    crate::ui_snapshot::settle(50);
+    assert!(h.window.get_lyrics_is_suspicious());
+
+    h.window.invoke_mark_current_lyrics_good();
+    crate::ui_snapshot::settle(50);
+    assert!(
+        !h.window.get_lyrics_is_suspicious(),
+        "the suspicious banner must clear immediately"
+    );
+    assert!(h.window.get_lyrics_visible(), "the panel must stay open");
+    // `lyrics-action-status` auto-clears after a short read window; assert the
+    // cleared banner and status here instead of the transient message.
+
+    let stored = db.track(&audio).unwrap().unwrap();
+    assert!(stored.audit_approved);
+    assert_eq!(stored.status, LyricsStatus::Synced);
+    assert_eq!(stored.suspicious_reason, None);
+    assert_eq!(h.window.get_health_suspicious_count(), 0);
+
+    // HealthView path: a second suspicious song approved straight from a row.
+    let health_audio = music_dir.join("Artist - Another.wav");
+    let health_lrc = music_dir.join("Artist - Another.lrc");
+    write_test_wav(&health_audio, 8000, 1, 5.0);
+    std::fs::write(
+        &health_lrc,
+        "[00:20.00]Line 2\n[00:10.00]Line 1\n[00:30.00]Line 3",
+    )
+    .unwrap();
+    let health_track = Track {
+        audio_path: health_audio.to_str().unwrap().to_string(),
+        lrc_path: health_lrc.to_str().unwrap().to_string(),
+        artist: "Artist".into(),
+        title: "Another".into(),
+        album: "Album".into(),
+        duration_seconds: Some(5.0),
+        status: LyricsStatus::Suspicious,
+        mtime: None,
+        last_checked: None,
+        suspicious_reason: Some("Words or lines out of order".into()),
+        lyrics_offset_ms: 0,
+        audit_approved: false,
+    };
+    db.upsert_tracks(std::slice::from_ref(&health_track))
+        .unwrap();
+    load_library_into_ui(&h.window, &h.app_state, &h.art_loader);
+    h.window.invoke_health_re_audit();
+    assert_eq!(h.window.get_health_suspicious_count(), 1);
+
+    h.window
+        .invoke_health_mark_track_good(health_track.audio_path.clone().into());
+    assert!(
+        db.track(&health_track.audio_path)
+            .unwrap()
+            .unwrap()
+            .audit_approved
+    );
+    assert_eq!(h.window.get_health_suspicious_count(), 0);
+}
+
 fn run_test_health_preview_and_apply_safe_fixes() {
     let h = TestHarness::new("health");
 
@@ -616,6 +800,7 @@ fn run_test_health_preview_and_apply_safe_fixes() {
         last_checked: None,
         suspicious_reason: Some("Offset: +0.50s".into()),
         lyrics_offset_ms: 0,
+        audit_approved: false,
     };
     let db = open_database().unwrap();
     db.upsert_tracks(std::slice::from_ref(&track)).unwrap();
@@ -629,7 +814,7 @@ fn run_test_health_preview_and_apply_safe_fixes() {
     // Preview safe fix
     h.window.invoke_health_fix_all_safe();
     drain_until(&h.window, Duration::from_secs(4), |w| {
-        w.get_health_preview_modal_open()
+        w.get_health_preview_modal_open() && !w.get_health_preview_is_loading()
     });
     assert!(h.window.get_health_preview_modal_open());
     assert_eq!(h.window.get_health_preview_items().row_count(), 1);
@@ -639,6 +824,11 @@ fn run_test_health_preview_and_apply_safe_fixes() {
     drain_until(&h.window, Duration::from_secs(6), |w| {
         !w.get_health_is_running()
     });
+    assert_eq!(
+        h.window.get_health_current_track_text(),
+        "Batch fix finished: 1 completed, 0 failed."
+    );
+    assert_eq!(h.window.get_health_progress_text(), "1 completed, 0 failed");
 
     // Verify backup .bak file was created and lrc file was modified
     let bak_path = music_dir.join("Queen - Under Pressure.lrc.bak");
@@ -672,6 +862,7 @@ fn run_test_track_identification_accept_and_ignore() {
         last_checked: None,
         suspicious_reason: None,
         lyrics_offset_ms: 0,
+        audit_approved: false,
     };
     let db = open_database().unwrap();
     db.upsert_tracks(std::slice::from_ref(&track)).unwrap();
@@ -836,6 +1027,7 @@ fn run_test_queue_play_track() {
         last_checked: None,
         suspicious_reason: None,
         lyrics_offset_ms: 0,
+        audit_approved: false,
     };
     let t2 = Track {
         audio_path: "q2.wav".into(),
@@ -849,6 +1041,7 @@ fn run_test_queue_play_track() {
         last_checked: None,
         suspicious_reason: None,
         lyrics_offset_ms: 0,
+        audit_approved: false,
     };
     h.app_state.lock().unwrap().all_tracks = vec![t1.clone(), t2.clone()];
     h.app_state.lock().unwrap().filtered_tracks = vec![0, 1];
@@ -878,6 +1071,7 @@ fn run_test_search_and_filter() {
         last_checked: None,
         suspicious_reason: None,
         lyrics_offset_ms: 0,
+        audit_approved: false,
     };
     let t2 = Track {
         audio_path: "b.wav".into(),
@@ -891,6 +1085,7 @@ fn run_test_search_and_filter() {
         last_checked: None,
         suspicious_reason: None,
         lyrics_offset_ms: 0,
+        audit_approved: false,
     };
     let db = open_database().unwrap();
     db.upsert_tracks(&[t1, t2]).unwrap();
@@ -929,6 +1124,7 @@ fn run_test_album_and_artist_views() {
         last_checked: None,
         suspicious_reason: None,
         lyrics_offset_ms: 0,
+        audit_approved: false,
     };
     let db = open_database().unwrap();
     db.upsert_tracks(&[t1]).unwrap();
@@ -1034,6 +1230,848 @@ fn run_test_keyboard_shortcuts() {
         .window()
         .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: "0".into() });
     assert_eq!(h.window.get_lyrics_offset_ms(), 0);
+
+    // Media keys are available globally: stop, next and previous.
+    press_key(&h.window, "s");
+    assert!(!h.window.get_is_playing());
+    press_key(&h.window, "n");
+    press_key(&h.window, "b");
+}
+
+fn chooser_candidate(provider: &str, first: &str) -> crate::ProviderCandidate {
+    let synced = format!("[00:06.00]{first}\n[00:09.00]{first} (outro)");
+    let plain = format!("{first}\n{first} (outro)");
+    crate::ProviderCandidate {
+        provider: provider.into(),
+        kind: "synced".into(),
+        score: 98,
+        reason: "Exact title and duration match".into(),
+        title: "Preview test".into(),
+        artist: "Test Artist".into(),
+        duration: "3:20".into(),
+        body: synced.clone().into(),
+        synced_body: synced.into(),
+        plain_body: plain.into(),
+        artist_mismatch: false,
+        has_timestamps: true,
+    }
+}
+
+/// The chooser is modal: its keyboard contract is Space = audition,
+/// Up/Down = choose an answer, Enter = use it, Esc = close. The synced preview
+/// must follow the selected answer on its own.
+fn run_test_chooser_keyboard_and_preview() {
+    let h = TestHarness::new("chooser_keyboard_preview");
+    let rows = vec![
+        chooser_candidate("LRCLib", "first line"),
+        chooser_candidate("NetEase", "second line"),
+    ];
+    h.window.set_chooser_open(true);
+    h.window.set_chooser_body_mode(0);
+    h.window.set_chooser_selected_index(0);
+    h.window
+        .set_chooser_candidates(ModelRc::new(VecModel::from(rows)));
+
+    drain_until(&h.window, Duration::from_secs(3), |w| {
+        w.get_chooser_preview_lines().row_count() == 2
+            && w.get_chooser_preview_lines()
+                .row_data(0)
+                .map(|line| line.text.as_str() == "first line")
+                .unwrap_or(false)
+    });
+
+    press_key(&h.window, slint::platform::Key::DownArrow);
+    assert_eq!(h.window.get_chooser_selected_index(), 1);
+    drain_until(&h.window, Duration::from_secs(3), |w| {
+        w.get_chooser_preview_lines()
+            .row_data(0)
+            .map(|line| line.text.as_str() == "second line")
+            .unwrap_or(false)
+    });
+
+    // No chooser target exists in this isolated fixture, so audition reports a
+    // status instead of panicking.
+    press_key(&h.window, " ");
+    assert!(!h.window.get_chooser_search_status().is_empty());
+
+    press_key(&h.window, slint::platform::Key::Escape);
+    assert!(!h.window.get_chooser_open());
+}
+
+/// Builds a two-album / two-artist library on disk plus DB rows, then loads it
+/// into the UI so the album and artist models exist for the card buttons.
+fn seed_two_album_library(h: &TestHarness) -> PathBuf {
+    let root = h.temp_dir.join("library");
+    std::fs::create_dir_all(&root).unwrap();
+    let mk = |file: &str, artist: &str, album: &str, title: &str, status: LyricsStatus| {
+        let audio = root.join(file);
+        write_test_wav(&audio, 8000, 1, 1.0);
+        // The batch worker rescans before it filters. A `None` mtime makes the
+        // scanner treat the file as changed and re-derive artist/album from the
+        // (tagless) WAV name, which would silently empty the album scope. Record
+        // the real mtime so the rescan keeps the seeded metadata, exactly like a
+        // library that was scanned normally.
+        let mtime = std::fs::metadata(&audio)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs_f64());
+        Track {
+            lrc_path: audio.with_extension("lrc").to_str().unwrap().into(),
+            audio_path: audio.to_str().unwrap().into(),
+            artist: artist.into(),
+            title: title.into(),
+            album: album.into(),
+            duration_seconds: Some(1.0),
+            status,
+            mtime,
+            last_checked: None,
+            suspicious_reason: None,
+            lyrics_offset_ms: 0,
+            audit_approved: false,
+        }
+    };
+    let tracks = vec![
+        mk(
+            "a1.wav",
+            "Cold Hart",
+            "anxious",
+            "Anxiety",
+            LyricsStatus::Missing,
+        ),
+        mk(
+            "a2.wav",
+            "Cold Hart",
+            "anxious",
+            "Heavy",
+            LyricsStatus::Missing,
+        ),
+        mk(
+            "b1.wav",
+            "Other Act",
+            "different",
+            "Some Song",
+            LyricsStatus::Missing,
+        ),
+    ];
+    let db = open_database().unwrap();
+    db.add_directory(root.to_str().unwrap()).unwrap();
+    db.upsert_tracks(&tracks).unwrap();
+    crate::library_model::load_library_into_ui(&h.window, &h.app_state, &h.art_loader);
+    root
+}
+
+/// The album card and artist page each have a Download button. They used to only
+/// reload the list, so the batch they were supposed to start never happened.
+fn run_test_scoped_batch_from_album_and_artist() {
+    let h = TestHarness::new("scoped_batch");
+    seed_two_album_library(&h);
+
+    let albums = h.window.get_albums();
+    let album_idx = (0..albums.row_count())
+        .find(|&i| {
+            albums
+                .row_data(i)
+                .map(|a| a.name == "anxious")
+                .unwrap_or(false)
+        })
+        .expect("the anxious album must be in the albums model");
+
+    h.window.invoke_download_album(album_idx as i32);
+    assert!(
+        h.window.get_batch_download_open(),
+        "the album Download button must open the batch dialog"
+    );
+    assert_eq!(
+        h.window.get_batch_total_count(),
+        2,
+        "the album batch must only count that album's tracks"
+    );
+    assert_eq!(h.window.get_batch_missing_count(), 2);
+    assert_eq!(
+        h.window.get_batch_scope_label().to_string(),
+        "Album: anxious",
+        "the dialog has to say what it is limited to"
+    );
+
+    // Starting the run hands the scope to the worker and clears it, so the next
+    // dialog cannot silently inherit this album.
+    h.window.invoke_batch_start_mode(1);
+    assert_eq!(
+        h.window.get_batch_scope_label().to_string(),
+        "",
+        "the dialog must stop advertising a scope the running job now owns"
+    );
+    assert!(h.window.get_batch_is_running());
+    // The worker's candidate count is the evidence that the filter applied: two
+    // tracks in this album, not all three in the library.
+    drain_until(&h.window, Duration::from_secs(20), |w| {
+        w.get_batch_stats().total > 0 || w.get_batch_is_finished()
+    });
+    assert_eq!(
+        h.window.get_batch_stats().total,
+        2,
+        "batch must download only the album's tracks"
+    );
+    h.window.invoke_batch_stop();
+    drain_until(&h.window, Duration::from_secs(10), |w| {
+        !w.get_batch_is_running()
+    });
+    h.window.invoke_batch_close();
+
+    // And the scope does not leak into the next, library-wide run.
+    h.window.invoke_download_all();
+    assert_eq!(h.window.get_batch_scope_label().to_string(), "");
+    assert_eq!(
+        h.window.get_batch_total_count(),
+        3,
+        "the header button covers the whole library again"
+    );
+    h.window.invoke_batch_close();
+
+    // Same for the artist page.
+    let artists = h.window.get_artists();
+    let artist_idx = (0..artists.row_count())
+        .find(|&i| {
+            artists
+                .row_data(i)
+                .map(|a| a.name == "Other Act")
+                .unwrap_or(false)
+        })
+        .expect("the second artist must be in the artists model");
+    h.window.invoke_download_artist(artist_idx as i32);
+    assert!(h.window.get_batch_download_open());
+    assert_eq!(
+        h.window.get_batch_scope_label().to_string(),
+        "Artist: Other Act"
+    );
+    assert_eq!(h.window.get_batch_total_count(), 1);
+    h.window.invoke_batch_close();
+}
+
+/// Drives the Lyrics Editor end to end: both modes, every line action, the mode
+/// round trip, and saving to disk. Visual-only bugs (a new blank line that never
+/// appears, a save that quietly loses edits) can only be caught through the
+/// same callbacks the UI invokes.
+fn run_test_lyrics_editor_workflow() {
+    let h = TestHarness::new("editor");
+    let root = h.temp_dir.join("library");
+    std::fs::create_dir_all(&root).unwrap();
+
+    let mk_track = |file: &str, title: &str, status: LyricsStatus| {
+        let audio = root.join(file);
+        write_test_wav(&audio, 8000, 1, 6.0);
+        let mtime = std::fs::metadata(&audio)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs_f64());
+        Track {
+            audio_path: audio.to_str().unwrap().into(),
+            lrc_path: audio.with_extension("lrc").to_str().unwrap().into(),
+            artist: "Editor Artist".into(),
+            title: title.into(),
+            album: "Editor Album".into(),
+            duration_seconds: Some(6.0),
+            status,
+            mtime,
+            last_checked: None,
+            suspicious_reason: None,
+            lyrics_offset_ms: 0,
+            audit_approved: false,
+        }
+    };
+
+    let plain_track = mk_track("plain.wav", "Plain Song", LyricsStatus::Plain);
+    let synced_track = mk_track("synced.wav", "Synced Song", LyricsStatus::Synced);
+    std::fs::write(
+        &plain_track.lrc_path,
+        "First plain line\nSecond plain line\nThird plain line",
+    )
+    .unwrap();
+    let initial_synced =
+        "[00:01.00]First synced line\n[00:03.00]Second synced line\n[00:05.00]Third synced line";
+    std::fs::write(&synced_track.lrc_path, initial_synced).unwrap();
+
+    let db = open_database().unwrap();
+    db.add_directory(root.to_str().unwrap()).unwrap();
+    db.upsert_tracks(&[plain_track.clone(), synced_track.clone()])
+        .unwrap();
+    load_library_into_ui(&h.window, &h.app_state, &h.art_loader);
+
+    let plain_row = (0..h.window.get_tracks().row_count())
+        .find(|&i| {
+            h.window
+                .get_tracks()
+                .row_data(i)
+                .map(|row| row.path.as_str() == plain_track.audio_path)
+                .unwrap_or(false)
+        })
+        .expect("the plain track must be listed") as i32;
+    let synced_row = (0..h.window.get_tracks().row_count())
+        .find(|&i| {
+            h.window
+                .get_tracks()
+                .row_data(i)
+                .map(|row| row.path.as_str() == synced_track.audio_path)
+                .unwrap_or(false)
+        })
+        .expect("the synced track must be listed") as i32;
+
+    // --- Plain track: every line action -------------------------------
+    h.window.invoke_edit_lyrics_for_track(plain_row);
+    assert!(h.window.get_editor_open());
+    assert_eq!(
+        h.window.get_editor_mode(),
+        0,
+        "plain lyrics open in Plain mode"
+    );
+    assert!(!h.window.get_editor_is_dirty());
+    assert!(!h.window.get_editor_status_is_error());
+    assert_eq!(h.window.get_editor_plain_lines().row_count(), 3);
+
+    // "+ Add Line" used to append text that `str::lines()` dropped, so the list
+    // never grew. Both the text and the row model must gain that blank line.
+    h.window.invoke_editor_add_plain_line();
+    assert!(h.window.get_editor_is_dirty());
+    assert_eq!(h.window.get_editor_plain_lines().row_count(), 4);
+    assert_eq!(
+        h.window.get_editor_plain_text().to_string(),
+        "First plain line\nSecond plain line\nThird plain line\n"
+    );
+    let added = h.window.get_editor_plain_lines().row_data(3).unwrap();
+    assert_eq!(added.line_number, 4);
+    assert_eq!(added.text.as_str(), "");
+
+    h.window
+        .invoke_editor_edit_plain_line(3, "Fourth plain line".into());
+    assert_eq!(
+        h.window.get_editor_plain_text().to_string(),
+        "First plain line\nSecond plain line\nThird plain line\nFourth plain line"
+    );
+
+    h.window.invoke_editor_delete_plain_line(1);
+    assert_eq!(h.window.get_editor_plain_lines().row_count(), 3);
+    assert_eq!(
+        h.window
+            .get_editor_plain_lines()
+            .row_data(1)
+            .unwrap()
+            .text
+            .as_str(),
+        "Third plain line"
+    );
+
+    h.window
+        .invoke_editor_plain_text_changed("Alpha\nBeta".into());
+    assert_eq!(h.window.get_editor_plain_lines().row_count(), 2);
+    assert_eq!(h.window.get_editor_plain_text().to_string(), "Alpha\nBeta");
+
+    h.window
+        .invoke_editor_apply_freeform_text("Alpha\nBeta\n".into());
+    // The trailing empty line is a real line the user can type into.
+    assert_eq!(h.window.get_editor_plain_lines().row_count(), 3);
+    assert_eq!(
+        h.window
+            .get_editor_plain_lines()
+            .row_data(2)
+            .unwrap()
+            .text
+            .as_str(),
+        ""
+    );
+
+    // --- Mode round trip: Synced -> Plain -> edit -> Synced ------------
+    h.window.invoke_editor_convert_mode(1);
+    assert_eq!(h.window.get_editor_mode(), 1);
+    let converted = h.window.get_editor_synced_lines();
+    assert_eq!(
+        converted.row_count(),
+        2,
+        "blank lines never become timed lines"
+    );
+    assert_eq!(converted.row_data(0).unwrap().timestamp, 0.0);
+    assert_eq!(converted.row_data(1).unwrap().timestamp, 3.0);
+
+    // Retime and rewrite in Synced mode. There is no audition engine in a
+    // headless run, so Set time stamps from the seeked playhead.
+    h.window.invoke_editor_seek(1.5);
+    h.window.invoke_editor_set_line_time(0);
+    h.window.invoke_editor_nudge_line_time(0, 2.0);
+    h.window.invoke_editor_shift_all(0.5);
+    h.window
+        .invoke_editor_edit_line_text(1, "Beta edited".into());
+    let retimed = h.window.get_editor_synced_lines();
+    let first_ts = retimed.row_data(0).unwrap().timestamp;
+    let second_ts = retimed.row_data(1).unwrap().timestamp;
+    // Set time -> 1.5, nudge +2.0 -> 3.5, shift all +0.5 -> 4.0.
+    assert!(
+        (first_ts - 4.0).abs() < 1e-4,
+        "unexpected first timestamp {first_ts}"
+    );
+    assert!(
+        (second_ts - 3.5).abs() < 1e-4,
+        "shift-all must move every line"
+    );
+
+    // Back to Plain: the text edit must be visible in the plain view.
+    h.window.invoke_editor_convert_mode(0);
+    assert_eq!(h.window.get_editor_mode(), 0);
+    assert_eq!(
+        h.window.get_editor_plain_text().to_string(),
+        "Alpha\nBeta edited"
+    );
+
+    // Plain edit, then back to Synced: the retimed line keeps its timestamp.
+    h.window
+        .invoke_editor_edit_plain_line(0, "Alpha edited".into());
+    h.window.invoke_editor_convert_mode(1);
+    let round_trip = h.window.get_editor_synced_lines();
+    assert_eq!(round_trip.row_count(), 2);
+    assert_eq!(
+        round_trip.row_data(0).unwrap().text.as_str(),
+        "Alpha edited"
+    );
+    assert_eq!(round_trip.row_data(1).unwrap().text.as_str(), "Beta edited");
+    assert!(
+        (round_trip.row_data(0).unwrap().timestamp - first_ts).abs() < 1e-4,
+        "converting Plain -> Synced must preserve the timestamps that already exist"
+    );
+    assert!((round_trip.row_data(1).unwrap().timestamp - second_ts).abs() < 1e-4);
+
+    // Save, then switch back and forth: a no-op conversion must not claim the
+    // file is dirty again.
+    h.window.invoke_editor_save();
+    assert!(!h.window.get_editor_is_dirty());
+    assert!(!h.window.get_editor_status_is_error());
+    let saved_synced = std::fs::read_to_string(&plain_track.lrc_path).unwrap();
+    assert!(saved_synced.contains("] Alpha edited"));
+    assert!(saved_synced.contains("] Beta edited"));
+
+    h.window.invoke_editor_convert_mode(0);
+    h.window.invoke_editor_convert_mode(1);
+    let post_save = h.window.get_editor_synced_lines();
+    assert_eq!(post_save.row_data(0).unwrap().text.as_str(), "Beta edited");
+    assert_eq!(post_save.row_data(0).unwrap().timestamp, second_ts);
+    assert_eq!(post_save.row_data(1).unwrap().text.as_str(), "Alpha edited");
+    assert_eq!(post_save.row_data(1).unwrap().timestamp, first_ts);
+    assert!(
+        !h.window.get_editor_is_dirty(),
+        "a no-op mode switch must not mark the editor dirty"
+    );
+
+    // --- Synced track: line actions and chronological save -------------
+    h.window.invoke_editor_close();
+    h.window.invoke_edit_lyrics_for_track(synced_row);
+    assert_eq!(h.window.get_editor_mode(), 1);
+    assert_eq!(h.window.get_editor_synced_lines().row_count(), 3);
+
+    h.window.invoke_editor_seek(2.0);
+    assert!((h.window.get_editor_current_time() - 2.0).abs() < 1e-4);
+
+    h.window
+        .invoke_editor_edit_line_text(0, "First synced line (edited)".into());
+    h.window.invoke_editor_add_line();
+    assert_eq!(h.window.get_editor_synced_lines().row_count(), 4);
+    h.window.invoke_editor_delete_line(3);
+    assert_eq!(h.window.get_editor_synced_lines().row_count(), 3);
+
+    // Stamp the first line at the very end of the song: the working order is now
+    // [6.0, 2.0, 3.0] and saving has to write it chronologically.
+    h.window.invoke_editor_seek(6.0);
+    h.window.invoke_editor_set_line_time(0);
+    h.window.invoke_editor_save();
+    assert!(!h.window.get_editor_is_dirty());
+    assert!(!h.window.get_editor_status_is_error());
+    let saved = std::fs::read_to_string(&synced_track.lrc_path).unwrap();
+    let saved_lines: Vec<&str> = saved.lines().collect();
+    assert_eq!(saved_lines.len(), 3);
+    assert!(
+        saved_lines[0].starts_with("[00:02.00]"),
+        "the earliest timestamp must be written first: {saved_lines:?}"
+    );
+    assert!(saved_lines[2].ends_with("First synced line (edited)"));
+    let saved_timestamps: Vec<f64> = lyrics_core::parse_timestamps(&saved);
+    assert_eq!(saved_timestamps, vec![2.0, 3.0, 6.0]);
+    assert!(
+        saved_timestamps.windows(2).all(|pair| pair[0] <= pair[1]),
+        "saved LRC must be chronological: {saved_timestamps:?}"
+    );
+    let rows = h.window.get_editor_synced_lines();
+    assert_eq!(
+        rows.row_data(0).unwrap().text.as_str(),
+        "New lyric line",
+        "the editor list must be resorted to match the saved file order"
+    );
+    assert_eq!(
+        rows.row_data(2).unwrap().text.as_str(),
+        "First synced line (edited)"
+    );
+
+    let stored = db.track(&synced_track.audio_path).unwrap().unwrap();
+    assert_eq!(stored.status, LyricsStatus::Synced);
+
+    // --- The current playing track refreshes its lyrics panel ----------
+    h.audio.lock().unwrap().current_path = Some(synced_track.audio_path.clone());
+    h.window.invoke_editor_save();
+    assert!(!h.window.get_editor_is_dirty());
+    assert!(!h.window.get_editor_status_is_error());
+    match h.window.get_lyrics_status().as_str() {
+        "synced" => {}
+        other => panic!("the lyrics panel must show the saved lyrics, got {other:?}"),
+    }
+    let panel: Vec<String> = (0..h.window.get_lyrics_lines().row_count())
+        .filter_map(|i| h.window.get_lyrics_lines().row_data(i))
+        .map(|line| line.text.to_string())
+        .collect();
+    assert!(
+        panel
+            .iter()
+            .any(|line| line.contains("First synced line (edited)")),
+        "the refreshed lyrics panel must show the edited line: {panel:?}"
+    );
+
+    // --- Save failures are reported as errors --------------------------
+    h.window.invoke_editor_close();
+    h.window.invoke_edit_lyrics_for_track(synced_row);
+    h.window.invoke_editor_close();
+
+    // Saving with no open track is the only reachable failure here: the editor
+    // must say so in red instead of the green "Saved" styling.
+    h.window.invoke_editor_save();
+    assert!(h.window.get_editor_status_is_error());
+    assert!(h
+        .window
+        .get_editor_status_message()
+        .to_string()
+        .contains("No track"));
+
+    // --- Plain save keeps the plain text verbatim ----------------------
+    h.window.invoke_editor_close();
+    h.window.invoke_edit_lyrics_for_track(plain_row);
+    h.window.invoke_editor_convert_mode(0);
+    h.window
+        .invoke_editor_apply_freeform_text("Line one\n\nLine three".into());
+    h.window.invoke_editor_save();
+    assert!(!h.window.get_editor_is_dirty());
+    assert!(!h.window.get_editor_status_is_error());
+    assert_eq!(
+        std::fs::read_to_string(&plain_track.lrc_path).unwrap(),
+        "Line one\n\nLine three"
+    );
+    let stored_plain = db.track(&plain_track.audio_path).unwrap().unwrap();
+    assert_eq!(stored_plain.status, LyricsStatus::Plain);
+
+    h.window.invoke_editor_close();
+    assert!(!h.window.get_editor_open());
+}
+
+fn run_test_delete_lyrics() {
+    let h = TestHarness::new("delete_lyrics");
+
+    let music_dir = h.temp_dir.join("music");
+    std::fs::create_dir_all(&music_dir).unwrap();
+
+    let mut tracks = Vec::new();
+    for (stem, approved, offset) in [
+        ("Alpha", true, 500i64),
+        ("Beta", false, 0),
+        ("Gamma", false, 0),
+    ] {
+        let audio_path = music_dir.join(format!("Artist - {stem}.wav"));
+        let lrc_path = music_dir.join(format!("Artist - {stem}.lrc"));
+        write_test_wav(&audio_path, 8000, 1, 5.0);
+        std::fs::write(
+            &lrc_path,
+            "[00:00.00]First line\n[00:02.00]Second line\n[00:04.00]Third line",
+        )
+        .unwrap();
+        tracks.push(Track {
+            audio_path: audio_path.to_str().unwrap().to_string(),
+            lrc_path: lrc_path.to_str().unwrap().to_string(),
+            artist: "Artist".into(),
+            title: stem.into(),
+            album: "Album".into(),
+            duration_seconds: Some(5.0),
+            status: LyricsStatus::Synced,
+            mtime: None,
+            last_checked: None,
+            suspicious_reason: None,
+            lyrics_offset_ms: offset,
+            audit_approved: approved,
+        });
+    }
+
+    let db = open_database().unwrap();
+    db.upsert_tracks(&tracks).unwrap();
+    load_library_into_ui(&h.window, &h.app_state, &h.art_loader);
+    assert_eq!(h.window.get_health_missing_count(), 0);
+
+    // Row index of a track in the list the views are actually showing.
+    let row_of = |audio_path: &str| -> i32 {
+        let s = h.app_state.lock().unwrap();
+        s.filtered_tracks
+            .iter()
+            .position(|&idx| s.all_tracks[idx].audio_path == audio_path)
+            .expect("track is in the filtered list") as i32
+    };
+
+    // TracksView: delete the approved song with an offset straight from its row.
+    let alpha = &tracks[0];
+    h.window
+        .invoke_delete_track_lyrics(row_of(&alpha.audio_path));
+    crate::ui_snapshot::settle(30);
+    assert!(
+        !Path::new(&alpha.lrc_path).exists(),
+        "the .lrc file must be removed from disk"
+    );
+    let stored = db.track(&alpha.audio_path).unwrap().unwrap();
+    assert_eq!(stored.status, LyricsStatus::Missing);
+    assert!(
+        !stored.audit_approved,
+        "deleting lyrics clears the approval"
+    );
+    assert_eq!(
+        stored.lyrics_offset_ms, 0,
+        "deleting lyrics clears the offset"
+    );
+    assert_eq!(h.window.get_health_missing_count(), 1);
+    let action_status = h.window.get_lyrics_action_status();
+    assert!(action_status.as_str().starts_with("Deleted lyrics for"));
+    let track_rows = h.window.get_tracks();
+    let ui_alpha = (0..track_rows.row_count())
+        .find(|&i| track_rows.row_data(i).unwrap().path.as_str() == alpha.audio_path)
+        .and_then(|i| track_rows.row_data(i))
+        .expect("the track is still listed");
+    assert_eq!(ui_alpha.status.as_str(), "missing");
+
+    let health_rows = h.window.get_health_issues();
+    let ui_health = (0..health_rows.row_count())
+        .find(|&i| health_rows.row_data(i).unwrap().path.as_str() == alpha.audio_path)
+        .and_then(|i| health_rows.row_data(i))
+        .expect("the deleted song is still listed in Health");
+    assert_eq!(ui_health.status.as_str(), "missing");
+
+    // HealthView: delete a second song by path, like the row action does.
+    let beta = &tracks[1];
+    h.window
+        .invoke_health_delete_lyrics_by_path(beta.audio_path.clone().into());
+    crate::ui_snapshot::settle(30);
+    assert!(!Path::new(&beta.lrc_path).exists());
+    assert_eq!(
+        db.track(&beta.audio_path).unwrap().unwrap().status,
+        LyricsStatus::Missing
+    );
+    assert_eq!(h.window.get_health_missing_count(), 2);
+
+    // SideLyricsPanel: load the third song, then delete what the panel shows.
+    let gamma = &tracks[2];
+    h.window.set_lyrics_visible(true);
+    h.window.invoke_select_track(row_of(&gamma.audio_path));
+    crate::ui_snapshot::settle(50);
+    assert_eq!(h.window.get_lyrics_status().as_str(), "synced");
+
+    h.window.invoke_delete_current_lyrics();
+    crate::ui_snapshot::settle(30);
+    assert!(!Path::new(&gamma.lrc_path).exists());
+    assert_eq!(
+        h.window.get_lyrics_status().as_str(),
+        "missing",
+        "the open panel must switch to missing"
+    );
+    assert!(h.window.get_lyrics_visible(), "the panel must stay open");
+    assert_eq!(h.window.get_health_missing_count(), 3);
+
+    let stored = db.track(&gamma.audio_path).unwrap().unwrap();
+    assert_eq!(stored.status, LyricsStatus::Missing);
+    assert_eq!(stored.lyrics_offset_ms, 0);
+    assert!(!stored.audit_approved);
+}
+
+/// Every remaining top-level callback must be wired and must survive being fired
+/// without a display, without a network and without a playing track. Dead handlers
+/// are exactly what a user hits first: buttons that do nothing, or buttons that
+/// take the process down.
+fn run_test_every_action_is_wired() {
+    let h = TestHarness::new("all_actions");
+    let root = seed_two_album_library(&h);
+
+    // Transport with nothing loaded: must be inert, not fatal.
+    h.window.invoke_play_pause();
+    h.window.invoke_forward();
+    h.window.invoke_rewind();
+    h.window.invoke_fetch_current_lyrics();
+    assert!(!h.window.get_lyrics_action_is_busy());
+    h.window.invoke_identify_current_track();
+    assert!(!h.window.get_lyrics_is_identifying());
+    assert!(!h.window.get_lyrics_action_is_busy());
+    h.window.invoke_replace_lyrics();
+    assert!(!h.window.get_lyrics_action_is_busy());
+    assert!(!h.window.get_lyrics_action_status().is_empty());
+    h.window.set_chooser_open(true);
+    h.window.invoke_chooser_identify_track();
+    assert!(!h.window.get_chooser_open());
+    assert!(h.window.get_lyrics_visible());
+    assert!(!h.window.get_lyrics_is_identifying());
+    assert!(!h.window.get_lyrics_action_is_busy());
+    h.window.set_lyrics_visible(false);
+    h.window.invoke_next_track();
+    h.window.invoke_prev_track();
+
+    // Copy lyrics with an empty lyric list, then with real lines. The clipboard
+    // itself is unavailable in headless CI, so this asserts the handler runs and
+    // reports failure instead of panicking.
+    h.window.invoke_copy_lyrics();
+    let lines = lyrics_core::parse_lines("[00:01.00]first line\n[00:02.00]second line");
+    h.window.set_lyrics_lines(ModelRc::new(VecModel::from(
+        lines
+            .iter()
+            .map(|l| crate::LyricLine {
+                timestamp: l.timestamp_seconds as f32,
+                text: l.text.clone().into(),
+            })
+            .collect::<Vec<_>>(),
+    )));
+    h.window.invoke_copy_lyrics();
+
+    // Row-level actions on populated models.
+    h.window.invoke_play_track(0);
+    // Use a deterministic high-confidence filename/tag swap so Identify exercises
+    // its async completion path without depending on the network.
+    {
+        let mut state = h.app_state.lock().expect("lock app state");
+        let track_idx = state.filtered_tracks[0];
+        let track = &mut state.all_tracks[track_idx];
+        track.audio_path = root
+            .join("Cold Hart - Passion.mp3")
+            .to_string_lossy()
+            .into_owned();
+        track.lrc_path = root
+            .join("Cold Hart - Passion.lrc")
+            .to_string_lossy()
+            .into_owned();
+        track.artist = "Passion".to_string();
+        track.title = "Cold Hart".to_string();
+    }
+    h.window.invoke_identify_track(0);
+    drain_until(&h.window, Duration::from_secs(5), |w| {
+        !w.get_lyrics_is_identifying() && !w.get_lyrics_action_is_busy()
+    });
+    let identify_status = h.window.get_lyrics_action_status().to_string();
+    assert!(
+        identify_status.starts_with("Match found:")
+            || identify_status.starts_with("Tags already look correct"),
+        "unexpected Identify result: {identify_status}"
+    );
+    // Invalid row is a deterministic terminal Fetch path and still proves the
+    // populated-table callback cannot leave the shared busy state stuck.
+    h.window.invoke_fetch_track(999);
+    assert!(!h.window.get_lyrics_action_is_busy());
+    assert_eq!(
+        h.window.get_lyrics_action_status().to_string(),
+        "No track selected."
+    );
+
+    h.window.invoke_choose_lyrics_for_track(0);
+    assert!(h.window.get_chooser_open());
+    // Auditioning must be inert-but-safe even without an audio device.
+    h.window.invoke_chooser_toggle_preview();
+    h.window.invoke_chooser_seek_preview(0.5);
+    h.window.invoke_chooser_toggle_preview();
+    h.window.invoke_chooser_custom_search(
+        "Test Title".into(),
+        "Test Artist".into(),
+        "Test Album".into(),
+        "lrclib".into(),
+    );
+    assert_eq!(h.window.get_chooser_track_title().as_str(), "Test Title");
+    h.window.invoke_chooser_close();
+    assert!(!h.window.get_chooser_open());
+
+    h.window.invoke_health_choose_lyrics_by_path(
+        root.join("Cold Hart - Passion.mp3")
+            .to_string_lossy()
+            .to_string()
+            .into(),
+    );
+    assert!(h.window.get_chooser_open());
+    h.window.invoke_chooser_close();
+    assert!(!h.window.get_chooser_open());
+
+    // Lyrics Editor invocation
+    h.window.invoke_edit_lyrics_for_track(0);
+    assert!(h.window.get_editor_open());
+    h.window.invoke_editor_close();
+    assert!(!h.window.get_editor_open());
+
+    h.window.invoke_edit_lyrics_by_path(
+        root.join("Cold Hart - Passion.mp3")
+            .to_string_lossy()
+            .to_string()
+            .into(),
+    );
+    assert!(h.window.get_editor_open());
+    h.window.invoke_editor_close();
+    assert!(!h.window.get_editor_open());
+
+    // Health view controls.
+    h.window.invoke_health_view_tab_changed(1);
+    assert_eq!(h.window.get_health_active_view_tab(), 1);
+    h.window.invoke_health_view_tab_changed(0);
+    h.window.invoke_health_filter_changed(1);
+    assert_eq!(h.window.get_health_issue_filter(), 1);
+    h.window.invoke_health_filter_changed(0);
+    h.window.invoke_health_search_changed("anxiety".into());
+    h.window.invoke_health_search_changed("".into());
+    h.window.invoke_health_re_audit();
+    drain_until(&h.window, Duration::from_secs(20), |w| {
+        !w.get_health_is_running()
+    });
+    h.window.invoke_health_toggle_backup(false);
+    assert!(!h.window.get_settings_backup_before_overwrite());
+    h.window.invoke_health_toggle_backup(true);
+    assert!(h.window.get_settings_backup_before_overwrite());
+    h.window.invoke_health_cancel_preview();
+    assert!(!h.window.get_health_preview_modal_open());
+    h.window.invoke_health_pause_resume_batch();
+    h.window.invoke_health_resume_batch();
+    h.window.invoke_health_stop_batch();
+    h.window.invoke_health_dismiss_resumable();
+    assert!(!h.window.get_health_has_resumable_job());
+    h.window.invoke_health_select_preview_item(0);
+
+    // Approving lyrics must be safe from a row path and with nothing loaded.
+    h.window.invoke_health_mark_track_good(
+        root.join("Cold Hart - Passion.mp3")
+            .to_string_lossy()
+            .to_string()
+            .into(),
+    );
+    assert_eq!(
+        h.window.get_lyrics_action_status().to_string(),
+        "Marked lyrics as good."
+    );
+    h.window
+        .invoke_health_mark_track_good("not-in-the-library.mp3".into());
+    assert!(h.window.get_lyrics_action_is_error());
+    h.window.invoke_mark_current_lyrics_good();
+    assert!(!h.window.get_lyrics_action_is_error());
+
+    // Settings / update plumbing. The update check needs the network; offline it
+    // must still leave the "checking" state instead of spinning forever.
+    h.window.invoke_check_updates();
+    drain_until(&h.window, Duration::from_secs(30), |w| {
+        !w.get_updates_checking()
+    });
+    assert!(
+        !h.window.get_updates_checking(),
+        "the update check must always finish"
+    );
+
+    // Every file the library references is still where the scan found it, and no
+    // handler above may have silently deleted or rewritten one.
+    assert!(root.exists());
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 3);
 }
 
 fn run_test_view_snapshots() {

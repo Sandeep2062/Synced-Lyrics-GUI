@@ -34,6 +34,111 @@ export global Theme {
     out property <color> bg-card-hover: root.is-dark ? #222C3E : #F8FAFC;
     out property <color> bg-card-active: root.is-dark ? #28324A : #EDF2F7;
 
+    // Sunken wells (provider rows, metric strips) — near-black in dark mode,
+    // a soft grey plate in light mode.
+    out property <color> bg-sunken: root.is-dark ? #07080B : #F8FAFC;
+    out property <color> bg-sunken-hover: root.is-dark ? #0E1118 : #EFF3F8;
+
+    // Neutral control chips (compact pills, offset steppers).
+    out property <color> control-bg: root.is-dark ? #161824 : #F1F5F9;
+    out property <color> control-bg-hover: root.is-dark ? #1B1E2C : #E2E8F0;
+    out property <color> control-border: root.is-dark ? #282D3E : #CBD5E1;
+
+    // ---------------------------------------------------------------------------
+    // Floating Chrome & Modal Scrims
+    // ---------------------------------------------------------------------------
+    // Surfaces that float above the page (toasts, pills, hover toolbars).
+    out property <color> bg-floating-strong: root.is-dark ? #070912F5 : #FFFFFFF7;
+    out property <color> bg-floating-veil: root.is-dark ? #171A24EE : #FFFFFFF2;
+    out property <color> bg-floating-toolbar: root.is-dark ? #0B0F19EE : #FFFFFFF2;
+
+    // Full-window dimmers behind dialogs.
+    out property <color> scrim: root.is-dark ? #000000B0 : #0F172A66;
+    out property <color> scrim-strong: root.is-dark ? #000000F0 : #0F172AF0;
+    out property <color> scrim-full: root.is-dark ? #000000F5 : #0F172AFA;
+    out property <color> scrim-dialog: root.is-dark ? #000000D9 : #0F172ACC;
+    // Scrim that sits on top of artwork; dark in both themes so a white glyph
+    // stays legible over any cover.
+    out property <color> media-overlay: #00000088;
+    // Pale wash used for count badges riding on a solid accent button.
+    out property <color> scrim-veil: #FFFFFF26;
+
+    // Elevation shadows read as shadow in both themes, so they stay black.
+    out property <color> shadow-soft: #00000066;
+    out property <color> shadow-medium: #000000AA;
+    out property <color> shadow-strong: #000000CC;
+
+    // ---------------------------------------------------------------------------
+    // Accent Text Tones (hover affordances, badges)
+    // ---------------------------------------------------------------------------
+    out property <color> accent-blue: root.is-dark ? #60A5FA : #2563EB;
+    out property <color> accent-blue-hover: root.is-dark ? #93C5FD : #1D4ED8;
+    out property <color> accent-blue-strong: root.is-dark ? #3B82F6 : #2563EB;
+    out property <color> accent-blue-active: root.is-dark ? #1E3A8A : #1E40AF;
+    out property <color> accent-pink: root.is-dark ? #F472B6 : #DB2777;
+    out property <color> accent-pink-hover: root.is-dark ? #FDF2F8 : #BE185D;
+    out property <color> accent-pink-strong: root.is-dark ? #EC4899 : #DB2777;
+    out property <color> accent-violet-bright: root.is-dark ? #C4B5FD : #6D28D9;
+
+    // Solid blue action buttons (compare / identify / accept). These keep a
+    // saturated fill in both themes so their white label stays legible.
+    out property <color> btn-blue: root.is-dark ? #1E3A8A : #1D4ED8;
+    out property <color> btn-blue-hover: root.is-dark ? #1D4ED8 : #2563EB;
+    out property <color> btn-blue-pressed: root.is-dark ? #173A75 : #1E40AF;
+    out property <color> icon-on-blue: root.is-dark ? #93C5FD : #DBEAFE;
+    out property <color> text-on-blue: root.is-dark ? #BFDBFE : #EFF6FF;
+    out property <color> accent-red: root.is-dark ? #FF4D6D : #DC2626;
+    out property <color> accent-red-strong: root.is-dark ? #E11D48 : #BE123C;
+    out property <color> accent-red-bright: root.is-dark ? #EF4444 : #DC2626;
+    out property <color> accent-amber: root.is-dark ? #F59E0B : #B45309;
+
+    // ---------------------------------------------------------------------------
+    // Semantic Badge Surfaces (provider tags, batch log badges, metric chips)
+    // ---------------------------------------------------------------------------
+    out property <color> badge-violet-bg: root.is-dark ? #221B3D : #F3E8FF;
+    out property <color> badge-violet-border: root.is-dark ? #4C3278 : #C4B5FD;
+    out property <color> badge-blue-bg: root.is-dark ? #111C2D : #E0F2FE;
+    out property <color> badge-blue-border: root.is-dark ? #2563EB40 : #7DD3FC;
+    out property <color> badge-green-bg: root.is-dark ? #0E2419 : #DCFCE7;
+    out property <color> badge-green-border: root.is-dark ? #10B98140 : #86EFAC;
+    out property <color> badge-red-bg: root.is-dark ? #2B1117 : #FFE4E6;
+    out property <color> badge-red-border: root.is-dark ? #E11D4840 : #FDA4AF;
+    out property <color> badge-amber-bg: root.is-dark ? #2B210C : #FEF3C7;
+    out property <color> badge-amber-border: root.is-dark ? #F59E0B40 : #FCD34D;
+    out property <color> badge-neutral-bg: root.is-dark ? #10121A : #F1F5F9;
+    out property <color> badge-neutral-border: root.is-dark ? #2A3042 : #E2E8F0;
+
+    // ---------------------------------------------------------------------------
+    // Tinted Selectable Surfaces (batch mode cards, suggestion blocks)
+    // ---------------------------------------------------------------------------
+    out property <color> tint-violet: root.is-dark ? #0B0E14 : #FAF5FF;
+    out property <color> tint-violet-hover: root.is-dark ? #110D1E : #F3E8FF;
+    out property <color> tint-violet-active: root.is-dark ? #1E1535 : #EDE9FE;
+    out property <color> tint-violet-icon-bg: root.is-dark ? #24163E : #EDE9FE;
+    out property <color> tint-violet-icon-border: root.is-dark ? #5B3598 : #C4B5FD;
+    out property <color> tint-green: root.is-dark ? #081611 : #ECFDF5;
+    out property <color> tint-blue: root.is-dark ? #081724 : #F0F9FF;
+    out property <color> tint-red: root.is-dark ? #1C0C12 : #FFF1F2;
+    out property <color> tint-neutral: root.is-dark ? #10121A : #F8FAFC;
+
+    // Tint painted across the row of the track that owns the speakers.
+    out property <color> row-playing-tint: root.is-dark ? #8B5CF61F : #8B5CF614;
+    // Tint / border of the row being edited in the lyrics editor.
+    out property <color> row-editing-tint: root.is-dark ? #8B5CF622 : #8B5CF614;
+    out property <color> row-editing-border: root.is-dark ? #8B5CF666 : #8B5CF699;
+    // Gutter line numbers in the editor (neutral, never accent).
+    out property <color> gutter-text: root.is-dark ? #6B7280 : #64748B;
+
+    // ---------------------------------------------------------------------------
+    // Toggle Switch
+    // ---------------------------------------------------------------------------
+    out property <color> toggle-track: root.is-dark ? #1D212D : #CBD5E1;
+    out property <color> toggle-track-hover: root.is-dark ? #2F3547 : #94A3B8;
+    out property <color> toggle-track-disabled: root.is-dark ? #1E222D : #E2E8F0;
+    out property <color> toggle-on: root.is-dark ? #10B981 : #059669;
+    out property <color> toggle-on-border: root.is-dark ? #34D399 : #047857;
+    out property <color> toggle-knob: #FFFFFF;
+
     // ---------------------------------------------------------------------------
     // Focus Rings (WCAG 2.4.7 / 2.4.11 / 2.4.12)
     // ---------------------------------------------------------------------------
@@ -59,6 +164,11 @@ export global Theme {
     out property <string> font-mono: "Cascadia Code, Consolas, 'Courier New', monospace";
 
     out property <color> text-primary: root.is-dark ? #F8FAFC : #0F172A;
+    // Hover emphasis for a row title: brighter than body text in both themes.
+    out property <color> text-emphasis: root.is-dark ? #FFFFFF : #020617;
+    // Foreground for solid accent buttons (violet / green / red / blue). These
+    // fills stay saturated in both themes, so the label must stay white.
+    out property <color> text-on-accent: #FFFFFF;
     out property <color> text-muted: root.is-dark ? #9BB0C7 : #475569;
     // Remediated text-dim: >= 7.0:1 in Dark, >= 6.3:1 in Light
     out property <color> text-dim: root.is-dark ? #94A7BD : #526173;
@@ -118,11 +228,18 @@ export global Theme {
 
     // ---------------------------------------------------------------------------
     // Waveform Scrubber Tokens
+    // The idle bar must read as a bar, not melt into the card behind it: on the
+    // old #263147 against #1B2332 the unplayed waveform was ~4 luma apart, which
+    // is invisible on a laptop panel. #3A4766 is a clear step up while staying
+    // quiet enough that the played (violet) bars still lead.
     // ---------------------------------------------------------------------------
-    out property <color> waveform-idle: root.is-dark ? #263147 : #E2E8F0;
+    out property <color> waveform-idle: root.is-dark ? #64748B : #94A3B8;
     out property <color> waveform-played: root.accent-violet;
     out property <color> waveform-hover: root.is-dark ? #A78BFA : #7C3AED;
     out property <color> waveform-playhead: root.is-dark ? #FFFFFF : #0F172A;
+    /// Surface behind the bars. Darker than g-card so the idle bars sit on a
+    /// visible plate instead of matching their own background.
+    out property <color> waveform-track: root.is-dark ? #12171F : #EEF2F7;
 
     // ---------------------------------------------------------------------------
     // Type Scale Tokens

@@ -13,10 +13,16 @@ export component QueueDrawer inherits Rectangle {
     in-out property <string> now-playing-artist: "";
     in-out property <image> now-playing-cover;
     in-out property <bool> now-playing-has-cover: false;
+    in property <string> playing-path: "";
+    in property <bool> is-playing: false;
+    in-out property <int> repeat-mode: 0;
+    in-out property <bool> shuffle-enabled: false;
 
     callback close();
     callback play-track(int);
     callback clear-queue();
+    callback cycle-repeat();
+    callback toggle-shuffle();
 
     // Left border divider
     Rectangle {
@@ -86,7 +92,38 @@ export component QueueDrawer inherits Rectangle {
                 alignment: end;
 
                 IconButton {
+                    icon: @image-url("../assets/shuffle.svg");
+                    tooltip: root.shuffle-enabled ? "Shuffle: On" : "Shuffle: Off";
+                    button-size: 28px;
+                    icon-size: 14px;
+                    icon-color: root.shuffle-enabled ? Theme.accent-violet : Theme.text-muted;
+                    icon-hover-color: root.shuffle-enabled ? Theme.accent-violet-bright : Theme.text-primary;
+                    idle-tint: root.shuffle-enabled ? Theme.accent-violet-soft : transparent;
+                    idle-border: root.shuffle-enabled ? Theme.accent-violet : Theme.stroke-soft;
+                    hover-tint: root.shuffle-enabled ? Theme.tint-violet-active : Theme.bg-hover;
+                    clicked => { root.toggle-shuffle(); }
+                }
+
+                IconButton {
+                    icon: root.repeat-mode == 2
+                        ? @image-url("../assets/repeat_one.svg")
+                        : @image-url("../assets/repeat.svg");
+                    tooltip: root.repeat-mode == 2
+                        ? "Repeat: One"
+                        : (root.repeat-mode == 1 ? "Repeat: All" : "Repeat: Off");
+                    button-size: 28px;
+                    icon-size: 14px;
+                    icon-color: root.repeat-mode != 0 ? Theme.accent-violet : Theme.text-muted;
+                    icon-hover-color: root.repeat-mode != 0 ? Theme.accent-violet-bright : Theme.text-primary;
+                    idle-tint: root.repeat-mode != 0 ? Theme.accent-violet-soft : transparent;
+                    idle-border: root.repeat-mode != 0 ? Theme.accent-violet : Theme.stroke-soft;
+                    hover-tint: root.repeat-mode != 0 ? Theme.tint-violet-active : Theme.bg-hover;
+                    clicked => { root.cycle-repeat(); }
+                }
+
+                IconButton {
                     icon: @image-url("../assets/close.svg");
+                    tooltip: "Close queue";
                     button-size: 28px;
                     icon-size: 13px;
                     clicked => { root.close(); }
@@ -183,6 +220,33 @@ export component QueueDrawer inherits Rectangle {
                     letter-spacing: 1px;
                     vertical-alignment: center;
                 }
+
+                if root.queue-tracks.length > 0: Rectangle {
+                    height: 24px;
+                    border-radius: 12px;
+                    background: clear_ta.has-hover ? Theme.bg-hover : transparent;
+                    border-width: 1px;
+                    border-color: clear_ta.has-hover ? Theme.stroke-strong : Theme.stroke-soft;
+                    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+                    HorizontalLayout {
+                        padding-left: 9px;
+                        padding-right: 9px;
+                        alignment: center;
+                        Text {
+                            text: "Clear queue";
+                            color: clear_ta.has-hover ? Theme.text-primary : Theme.text-muted;
+                            font-size: 10px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    clear_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.clear-queue(); }
+                    }
+                }
             }
 
             // Queue List
@@ -196,9 +260,20 @@ export component QueueDrawer inherits Rectangle {
                     for track[idx] in root.queue-tracks: Rectangle {
                         height: 48px;
                         border-radius: Theme.radius-sm;
-                        background: q_item_ta.pressed ? Theme.bg-active : (q_item_ta.has-hover ? Theme.bg-hover : transparent);
+                        background: track.path == root.playing-path
+                            ? (q_item_ta.pressed ? Theme.bg-active : (root.is-playing ? Theme.row-playing-tint : Theme.bg-hover))
+                            : (q_item_ta.pressed ? Theme.bg-active : (q_item_ta.has-hover ? Theme.bg-hover : transparent));
                         border-width: 1px;
                         border-color: idx == root.current-queue-index ? Theme.accent-violet : transparent;
+
+                        if track.path == root.playing-path: Rectangle {
+                            x: 1px;
+                            y: (parent.height - self.height) / 2;
+                            width: 3px;
+                            height: 22px;
+                            border-radius: 2px;
+                            background: root.is-playing ? Theme.accent-violet : Theme.accent-violet-soft;
+                        }
 
                         HorizontalLayout {
                             padding-left: 8px;
@@ -229,7 +304,7 @@ export component QueueDrawer inherits Rectangle {
 
                                 Text {
                                     text: track.title;
-                                    color: idx == root.current-queue-index ? Theme.accent-violet : Theme.text-primary;
+                                    color: track.path == root.playing-path ? Theme.accent-violet : Theme.text-primary;
                                     font-size: 12px;
                                     font-weight: 600;
                                     overflow: elide;

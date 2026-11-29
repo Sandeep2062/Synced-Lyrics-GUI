@@ -4,7 +4,7 @@ use crate::matching::{artist_matches, score_candidate, similarity, Candidate};
 use crate::model::{DownloadMode, Track};
 use crate::providers::{LyricsProvider, ProviderError, ProviderName};
 use crate::rate_limiter::{sleep_cancellable, AdaptiveRateLimiter, RateLimitConfig};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
@@ -29,6 +29,11 @@ pub enum DownloadEvent {
     },
     ProviderNotFound {
         provider: ProviderName,
+    },
+    /// The provider returned candidates, but none survived the match filters.
+    ProviderRejected {
+        provider: ProviderName,
+        reason: String,
     },
     Retrying {
         provider: ProviderName,
@@ -86,6 +91,15 @@ pub struct DownloadOptions {
     pub dry_run: bool,
     pub max_threads: usize,
     pub backup_before_overwrite: bool,
+    /// Skip the slow Megalobiz/Genius fallback providers once a fast synced
+    /// provider (LRCLib/NetEase/Musixmatch) already returned a high-confidence
+    /// synced match. Mass batch downloads save minutes per 1,000 tracks; the
+    /// default `false` keeps single-track and chooser behavior identical.
+    pub fast_synced_short_circuit: bool,
+    /// Also write the chosen lyrics into the audio file's tags (`ItemKey::Lyrics`)
+    /// alongside the `.lrc` file. Best-effort: a tag failure never blocks the
+    /// authoritative `.lrc` write.
+    pub embed_lyrics_in_tags: bool,
 }
 
 impl Default for DownloadOptions {
@@ -95,6 +109,8 @@ impl Default for DownloadOptions {
             dry_run: false,
             max_threads: 4,
             backup_before_overwrite: true,
+            fast_synced_short_circuit: false,
+            embed_lyrics_in_tags: false,
         }
     }
 }
@@ -112,34 +128,34 @@ fn default_provider_limiter(name: ProviderName) -> &'static AdaptiveRateLimiter 
         for &name in &ProviderName::ALL {
             let config = match name {
                 ProviderName::Lrclib => RateLimitConfig {
-                    requests_per_minute: 60,
+                    requests_per_minute: 120,
                     requests_per_day: 0,
-                    base_interval: Duration::from_millis(500),
-                    max_backoff: Duration::from_secs(60),
+                    base_interval: Duration::from_millis(150),
+                    max_backoff: Duration::from_secs(15),
                 },
                 ProviderName::Musixmatch => RateLimitConfig {
                     requests_per_minute: 40,
                     requests_per_day: 0,
-                    base_interval: Duration::from_millis(1000),
-                    max_backoff: Duration::from_secs(60),
+                    base_interval: Duration::from_millis(800),
+                    max_backoff: Duration::from_secs(30),
                 },
                 ProviderName::Netease => RateLimitConfig {
-                    requests_per_minute: 60,
+                    requests_per_minute: 90,
                     requests_per_day: 0,
-                    base_interval: Duration::from_millis(500),
-                    max_backoff: Duration::from_secs(60),
+                    base_interval: Duration::from_millis(250),
+                    max_backoff: Duration::from_secs(20),
                 },
                 ProviderName::Megalobiz => RateLimitConfig {
                     requests_per_minute: 30,
                     requests_per_day: 0,
-                    base_interval: Duration::from_millis(1000),
-                    max_backoff: Duration::from_secs(60),
+                    base_interval: Duration::from_millis(400),
+                    max_backoff: Duration::from_secs(30),
                 },
                 ProviderName::Genius => RateLimitConfig {
                     requests_per_minute: 60,
                     requests_per_day: 0,
-                    base_interval: Duration::from_millis(500),
-                    max_backoff: Duration::from_secs(60),
+                    base_interval: Duration::from_millis(300),
+                    max_backoff: Duration::from_secs(20),
                 },
             };
             m.insert(name, AdaptiveRateLimiter::new(config));
@@ -147,6 +163,21 @@ fn default_provider_limiter(name: ProviderName) -> &'static AdaptiveRateLimiter 
         m
     });
     map.get(&name).expect("all provider names initialized")
+}
+
+/// Providers currently in a meaningful cooldown, with the seconds remaining.
+///
+/// The UI polls this to show rate-limit status without reaching into the private
+/// per-provider limiter map. Cooldowns of 5 seconds or less are transient
+/// throttles rather than something worth surfacing.
+pub fn provider_cooldown_summary() -> Vec<(ProviderName, u64)> {
+    ProviderName::ALL
+        .iter()
+        .filter_map(|&name| {
+            let remaining = default_provider_limiter(name).cooldown_remaining()?;
+            (remaining > Duration::from_secs(5)).then_some((name, remaining.as_secs()))
+        })
+        .collect()
 }
 
 pub fn download_track(
@@ -178,6 +209,8 @@ pub fn download_track_dry_run(
         dry_run: true,
         max_threads: 4,
         backup_before_overwrite: true,
+        fast_synced_short_circuit: false,
+        embed_lyrics_in_tags: false,
     };
     match download_track_with_options(track, mode, providers, cancelled, options, |_| {})? {
         DownloadOutcome::DryRun { candidates, .. } => Ok(candidates),
@@ -185,33 +218,140 @@ pub fn download_track_dry_run(
     }
 }
 
-pub fn download_track_with_options(
+/// Every candidate every provider returned for `track`, scored and ranked, with
+/// **no** match-threshold or artist filtering.
+///
+/// This powers the "compare providers" chooser: the user sees exactly what each
+/// platform offered (synced and plain) and decides, instead of the app silently
+/// picking one. The caller is responsible for warning about low scores or a
+/// different artist before writing anything.
+pub fn collect_all_candidates(
     track: &Track,
-    mode: DownloadMode,
     providers: &[Box<dyn LyricsProvider>],
     cancelled: &AtomicBool,
-    options: DownloadOptions,
+) -> Vec<ScoredCandidate> {
+    collect_all_candidates_with_events(track, providers, cancelled, |_| {})
+}
+
+pub fn collect_all_candidates_with_events(
+    track: &Track,
+    providers: &[Box<dyn LyricsProvider>],
+    cancelled: &AtomicBool,
     mut emit: impl FnMut(DownloadEvent),
-) -> Result<DownloadOutcome, DownloadError> {
-    emit(DownloadEvent::Started {
-        title: track.display_title().to_string(),
+) -> Vec<ScoredCandidate> {
+    if providers.is_empty() {
+        return Vec::new();
+    }
+
+    let pool_size = 4.min(providers.len());
+    let queue = Arc::new(Mutex::new(
+        (0..providers.len()).collect::<VecDeque<usize>>(),
+    ));
+    let provider_results = Arc::new(Mutex::new(Vec::<(
+        usize,
+        Result<Vec<Candidate>, ProviderError>,
+    )>::new()));
+    let (tx, rx) = mpsc::channel();
+
+    thread::scope(|s| {
+        for _ in 0..pool_size {
+            let tx = tx.clone();
+            let queue = Arc::clone(&queue);
+            let provider_results = Arc::clone(&provider_results);
+            s.spawn(move || loop {
+                if cancelled.load(Ordering::Relaxed) {
+                    break;
+                }
+                let idx = {
+                    let mut q = queue.lock_ignore_poison();
+                    match q.pop_front() {
+                        Some(i) => i,
+                        None => break,
+                    }
+                };
+                let provider = &providers[idx];
+                let name = provider.name();
+                let _ = tx.send(DownloadEvent::Searching { provider: name });
+                let res = search_provider_with_retry_and_limiter(
+                    provider.as_ref(),
+                    track,
+                    cancelled,
+                    &tx,
+                );
+
+                match &res {
+                    Ok(candidates) => {
+                        let with_lyrics: Vec<&Candidate> = candidates
+                            .iter()
+                            .filter(|candidate| {
+                                candidate.synced.is_some() || candidate.plain.is_some()
+                            })
+                            .collect();
+                        if with_lyrics.is_empty() {
+                            let _ = tx.send(DownloadEvent::ProviderNotFound { provider: name });
+                        } else {
+                            let _ = tx.send(DownloadEvent::ProviderFound {
+                                provider: name,
+                                synced: with_lyrics.iter().any(|candidate| candidate.is_synced()),
+                            });
+                        }
+                    }
+                    Err(ProviderError::NotFound) => {
+                        let _ = tx.send(DownloadEvent::ProviderNotFound { provider: name });
+                    }
+                    Err(error) => {
+                        let _ = tx.send(DownloadEvent::ProviderFailed {
+                            provider: name,
+                            message: error.to_string(),
+                        });
+                    }
+                }
+
+                provider_results.lock_ignore_poison().push((idx, res));
+            });
+        }
+        drop(tx);
+        for event in rx {
+            emit(event);
+        }
     });
 
-    if !track.should_download(mode) {
-        emit(DownloadEvent::Skipped);
-        return Ok(DownloadOutcome::Skipped);
+    let mut raw_candidates = Vec::new();
+    for (_idx, res) in provider_results.lock_ignore_poison().iter() {
+        if let Ok(cands) = res {
+            for c in cands {
+                if c.synced.is_some() || c.plain.is_some() {
+                    raw_candidates.push(c.clone());
+                }
+            }
+        }
     }
 
-    if cancelled.load(Ordering::Relaxed) {
-        emit(DownloadEvent::Cancelled);
-        return Ok(DownloadOutcome::Cancelled);
+    if raw_candidates.is_empty() {
+        return Vec::new();
     }
 
+    evaluate_and_rank_candidates(track, raw_candidates)
+}
+
+/// Queries `providers` in parallel through the bounded thread pool, shared rate
+/// limiters and retry policy, forwarding progress events to `emit`.
+///
+/// Returns every candidate that actually carried lyrics (synced or plain), in
+/// completion order. Both the default single-pass path and the fast
+/// primary/fallback split use this, so the thread-pool plumbing lives in exactly
+/// one place.
+fn query_providers_parallel(
+    track: &Track,
+    providers: &[&dyn LyricsProvider],
+    cancelled: &AtomicBool,
+    options: &DownloadOptions,
+    emit: &mut impl FnMut(DownloadEvent),
+) -> Vec<Candidate> {
     if providers.is_empty() {
-        return Ok(DownloadOutcome::NotFound);
+        return Vec::new();
     }
 
-    // 1. Query providers in parallel with bounded thread pool and rate limiting
     let pool_size = options.max_threads.max(1).min(providers.len());
     let queue = Arc::new(Mutex::new(
         (0..providers.len()).collect::<VecDeque<usize>>(),
@@ -239,16 +379,11 @@ pub fn download_track_with_options(
                     }
                 };
 
-                let provider = &providers[idx];
+                let provider = providers[idx];
                 let name = provider.name();
                 let _ = tx.send(DownloadEvent::Searching { provider: name });
 
-                let res = search_provider_with_retry_and_limiter(
-                    provider.as_ref(),
-                    track,
-                    cancelled,
-                    &tx,
-                );
+                let res = search_provider_with_retry_and_limiter(provider, track, cancelled, &tx);
 
                 match &res {
                     Ok(candidates) => {
@@ -287,15 +422,8 @@ pub fn download_track_with_options(
         }
     });
 
-    if cancelled.load(Ordering::Relaxed) {
-        emit(DownloadEvent::Cancelled);
-        return Ok(DownloadOutcome::Cancelled);
-    }
-
-    // 2. Gather all candidates
     let mut raw_candidates = Vec::new();
-    let results = provider_results.lock_ignore_poison();
-    for (_idx, res) in results.iter() {
+    for (_idx, res) in provider_results.lock_ignore_poison().iter() {
         if let Ok(cands) = res {
             for c in cands {
                 if c.synced.is_some() || c.plain.is_some() {
@@ -303,6 +431,83 @@ pub fn download_track_with_options(
                 }
             }
         }
+    }
+    raw_candidates
+}
+
+pub fn download_track_with_options(
+    track: &Track,
+    mode: DownloadMode,
+    providers: &[Box<dyn LyricsProvider>],
+    cancelled: &AtomicBool,
+    options: DownloadOptions,
+    mut emit: impl FnMut(DownloadEvent),
+) -> Result<DownloadOutcome, DownloadError> {
+    emit(DownloadEvent::Started {
+        title: track.display_title().to_string(),
+    });
+
+    if !track.should_download(mode) {
+        emit(DownloadEvent::Skipped);
+        return Ok(DownloadOutcome::Skipped);
+    }
+
+    if cancelled.load(Ordering::Relaxed) {
+        emit(DownloadEvent::Cancelled);
+        return Ok(DownloadOutcome::Cancelled);
+    }
+
+    if providers.is_empty() {
+        return Ok(DownloadOutcome::NotFound);
+    }
+
+    // A candidate must clear the same bar whether it is used to short-circuit the
+    // slow fallback providers or to seed the final ranking.
+    let passes_filters =
+        |cand: &Candidate| candidate_rejection(track, cand, options.match_threshold).is_none();
+
+    // 1. Query providers in parallel with bounded thread pool and rate limiting.
+    //    Fast mode runs the quick synced-capable providers first and skips the
+    //    slow Megalobiz/Genius fallback once a strong synced match is in hand.
+    let raw_candidates = if options.fast_synced_short_circuit {
+        let mut primary: Vec<&dyn LyricsProvider> = Vec::new();
+        let mut fallback: Vec<&dyn LyricsProvider> = Vec::new();
+        for provider in providers {
+            match provider.name() {
+                ProviderName::Lrclib | ProviderName::Netease | ProviderName::Musixmatch => {
+                    primary.push(provider.as_ref())
+                }
+                ProviderName::Megalobiz | ProviderName::Genius => fallback.push(provider.as_ref()),
+            }
+        }
+
+        let primary_candidates =
+            query_providers_parallel(track, &primary, cancelled, &options, &mut emit);
+        let has_strong_synced = primary_candidates
+            .iter()
+            .filter(|cand| passes_filters(cand))
+            .any(|cand| {
+                cand.synced.is_some()
+                    && score_candidate(track, cand).total >= 0.85_f64.max(options.match_threshold)
+            });
+
+        if has_strong_synced {
+            primary_candidates
+        } else {
+            let mut combined = primary_candidates;
+            combined.extend(query_providers_parallel(
+                track, &fallback, cancelled, &options, &mut emit,
+            ));
+            combined
+        }
+    } else {
+        let all: Vec<&dyn LyricsProvider> = providers.iter().map(|p| p.as_ref()).collect();
+        query_providers_parallel(track, &all, cancelled, &options, &mut emit)
+    };
+
+    if cancelled.load(Ordering::Relaxed) {
+        emit(DownloadEvent::Cancelled);
+        return Ok(DownloadOutcome::Cancelled);
     }
 
     if raw_candidates.is_empty() {
@@ -313,14 +518,17 @@ pub fn download_track_with_options(
     //    artist, or carry time-synced lyrics our own audit rejects (e.g. timestamps
     //    past the end of the audio). Writing those would mean shipping lyrics the
     //    Health view immediately flags as wrong.
+    //    Providers whose every candidate the filters drop are reported with the
+    //    reason, so a "not found" can explain *why* (wrong artist, low score, or
+    //    a failed timing audit) instead of staying silent.
+    let rejections = provider_rejection_summary(track, &raw_candidates, options.match_threshold);
+    for (provider, reason) in rejections {
+        emit(DownloadEvent::ProviderRejected { provider, reason });
+    }
+
     let passing_candidates: Vec<Candidate> = raw_candidates
         .into_iter()
-        .filter(|cand| {
-            let score = score_candidate(track, cand);
-            score.total >= options.match_threshold
-        })
-        .filter(|cand| artist_matches(&track.artist, &cand.artist))
-        .filter(|cand| !is_rejected_synced_lyrics(track, cand))
+        .filter(|cand| candidate_rejection(track, cand, options.match_threshold).is_none())
         .collect();
 
     if passing_candidates.is_empty() {
@@ -368,6 +576,17 @@ pub fn download_track_with_options(
     // Write lyrics file
     let text = best.candidate.best_text().unwrap_or_default();
     write_atomic_with_backup(&track.lrc_path, text, options.backup_before_overwrite)?;
+    // The `.lrc` file stays authoritative: a tag write is best-effort, so a
+    // container that refuses extra tags (or a read-only file) is reported but
+    // never fails the download.
+    if options.embed_lyrics_in_tags && !text.trim().is_empty() {
+        if let Err(error) = crate::identify::embed_lyrics_in_audio_tags(&track.audio_path, text) {
+            eprintln!(
+                "Could not embed lyrics into tags for {}: {error}",
+                track.audio_path
+            );
+        }
+    }
     let synced = best.is_synced;
     emit(DownloadEvent::Written {
         provider: best.candidate.provider,
@@ -379,6 +598,18 @@ pub fn download_track_with_options(
     })
 }
 
+/// Auth/Cloudflare errors will not succeed on a retry; retrying them only keeps
+/// the chooser in a "searching" state while the other providers already answered.
+fn is_permanent_provider_error(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    message.contains("401")
+        || message.contains("403")
+        || message.contains("token")
+        || message.contains("restricted")
+        || message.contains("forbidden")
+        || message.contains("cloudflare")
+}
+
 fn search_provider_with_retry_and_limiter(
     provider: &dyn LyricsProvider,
     track: &Track,
@@ -386,6 +617,11 @@ fn search_provider_with_retry_and_limiter(
     tx: &mpsc::Sender<DownloadEvent>,
 ) -> Result<Vec<Candidate>, ProviderError> {
     const MAX_RETRIES: u8 = 2;
+    // A provider that asks us to wait longer than this is cooling down, not
+    // briefly throttling us. Sleeping on a 12-hour `Retry-After` inside a batch
+    // of 1,000+ tracks is what caused the multi-hour hang; we record the
+    // cooldown and move on to the next provider/track instead.
+    const MAX_COOLDOWN_WAIT: Duration = Duration::from_secs(5);
     let mut attempt = 0;
     let limiter = provider
         .rate_limiter()
@@ -394,6 +630,14 @@ fn search_provider_with_retry_and_limiter(
     loop {
         if cancelled.load(Ordering::Relaxed) {
             return Ok(Vec::new());
+        }
+
+        if let Some(remaining) = limiter.cooldown_remaining() {
+            if remaining > MAX_COOLDOWN_WAIT {
+                return Err(ProviderError::RateLimited {
+                    retry_after_seconds: Some(remaining.as_secs().max(1)),
+                });
+            }
         }
 
         if !limiter.wait_cancellable(cancelled) {
@@ -406,7 +650,11 @@ fn search_provider_with_retry_and_limiter(
                 return Ok(candidates);
             }
             Err(error @ (ProviderError::Request(_) | ProviderError::RateLimited { .. }))
-                if attempt < MAX_RETRIES =>
+                if attempt < MAX_RETRIES
+                    && match &error {
+                        ProviderError::Request(message) => !is_permanent_provider_error(message),
+                        _ => true,
+                    } =>
             {
                 attempt += 1;
                 if let ProviderError::RateLimited {
@@ -414,6 +662,11 @@ fn search_provider_with_retry_and_limiter(
                 } = error
                 {
                     limiter.penalize(retry_after_seconds.map(Duration::from_secs));
+                    // Only sleep-and-retry short throttles; a long cooldown is
+                    // recorded above and returned immediately.
+                    if retry_after_seconds.unwrap_or(60) > MAX_COOLDOWN_WAIT.as_secs() {
+                        return Err(error);
+                    }
                 } else {
                     limiter.penalize(None);
                 }
@@ -699,6 +952,68 @@ pub fn evaluate_and_rank_candidates(
     scored
 }
 
+/// Explains why one candidate may not be written, together with its match score.
+/// `None` means it passes every filter. The order mirrors the filters themselves:
+/// score, then artist, then the timing audit, so the reported reason is the first
+/// bar the candidate missed.
+fn candidate_rejection(
+    track: &Track,
+    candidate: &Candidate,
+    threshold: f64,
+) -> Option<(f64, String)> {
+    let score = score_candidate(track, candidate).total;
+    if score < threshold {
+        let reason = format!("score {:.0}% < {:.0}%", score * 100.0, threshold * 100.0);
+        return Some((score, reason));
+    }
+    if !artist_matches(&track.artist, &candidate.artist) {
+        return Some((score, "artist mismatch".to_string()));
+    }
+    if is_rejected_synced_lyrics(track, candidate) {
+        return Some((score, "bad timing audit".to_string()));
+    }
+    None
+}
+
+/// One rejection reason per provider that offered candidates but had none survive
+/// the filters, taken from that provider's highest-scoring candidate.
+fn provider_rejection_summary(
+    track: &Track,
+    candidates: &[Candidate],
+    threshold: f64,
+) -> Vec<(ProviderName, String)> {
+    let mut order: Vec<ProviderName> = Vec::new();
+    let mut best: HashMap<ProviderName, (f64, String)> = HashMap::new();
+    let mut accepted: HashSet<ProviderName> = HashSet::new();
+
+    for candidate in candidates {
+        let provider = candidate.provider;
+        if !order.contains(&provider) {
+            order.push(provider);
+        }
+        let Some((score, reason)) = candidate_rejection(track, candidate, threshold) else {
+            accepted.insert(provider);
+            continue;
+        };
+        let is_better = match best.get(&provider) {
+            Some((best_score, _)) => score > *best_score,
+            None => true,
+        };
+        if is_better {
+            best.insert(provider, (score, reason));
+        }
+    }
+
+    order
+        .into_iter()
+        .filter(|provider| !accepted.contains(provider))
+        .filter_map(|provider| {
+            best.get(&provider)
+                .map(|(_, reason)| (provider, reason.clone()))
+        })
+        .collect()
+}
+
 /// Whether a candidate must never be written: time-synced lyrics that our own audit
 /// says belong to a different song or run past the end of the audio file.
 fn is_rejected_synced_lyrics(track: &Track, candidate: &Candidate) -> bool {
@@ -760,7 +1075,7 @@ fn score_existing_lyrics(track: &Track) -> Option<f64> {
 mod tests {
     use super::*;
     use crate::providers::ProviderName;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
 
     #[derive(Clone)]
     struct FakeProvider {
@@ -806,6 +1121,30 @@ mod tests {
         }
     }
 
+    /// Always answers with Megalobiz's daily-quota `429` (`Retry-After: 44408s`)
+    /// and counts how many times `search` was actually attempted.
+    struct CooldownProvider {
+        limiter: AdaptiveRateLimiter,
+        calls: std::sync::Arc<AtomicUsize>,
+    }
+
+    impl LyricsProvider for CooldownProvider {
+        fn name(&self) -> ProviderName {
+            ProviderName::Megalobiz
+        }
+
+        fn search(&self, _track: &Track) -> Result<Vec<Candidate>, ProviderError> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            Err(ProviderError::RateLimited {
+                retry_after_seconds: Some(44408),
+            })
+        }
+
+        fn rate_limiter(&self) -> Option<&AdaptiveRateLimiter> {
+            Some(&self.limiter)
+        }
+    }
+
     fn track(path: &str) -> Track {
         Track {
             audio_path: format!("{path}.mp3"),
@@ -819,6 +1158,92 @@ mod tests {
             last_checked: None,
             suspicious_reason: None,
             lyrics_offset_ms: 0,
+            audit_approved: false,
+        }
+    }
+
+    #[test]
+    fn collect_all_candidates_emits_provider_progress() {
+        let target = track("provider-progress");
+        let providers: Vec<Box<dyn LyricsProvider>> = vec![
+            Box::new(FlakyProvider {
+                attempts: std::sync::Mutex::new(0),
+            }),
+            Box::new(FakeProvider {
+                provider: ProviderName::Netease,
+                result: Err(ProviderError::NotFound),
+            }),
+            Box::new(FakeProvider {
+                provider: ProviderName::Genius,
+                result: Err(ProviderError::Parse("invalid response".to_string())),
+            }),
+        ];
+        let mut events = Vec::new();
+
+        let rows = collect_all_candidates_with_events(
+            &target,
+            &providers,
+            &AtomicBool::new(false),
+            |event| events.push(event),
+        );
+
+        assert!(!rows.is_empty());
+        for provider in [
+            ProviderName::Lrclib,
+            ProviderName::Netease,
+            ProviderName::Genius,
+        ] {
+            assert!(events.iter().any(|event| matches!(event,
+                DownloadEvent::Searching { provider: actual } if *actual == provider
+            )));
+        }
+        assert!(events.iter().any(|event| matches!(
+            event,
+            DownloadEvent::Retrying {
+                provider: ProviderName::Lrclib,
+                ..
+            }
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            DownloadEvent::ProviderFound {
+                provider: ProviderName::Lrclib,
+                synced: true
+            }
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            DownloadEvent::ProviderNotFound {
+                provider: ProviderName::Netease
+            }
+        )));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            DownloadEvent::ProviderFailed {
+                provider: ProviderName::Genius,
+                ..
+            }
+        )));
+
+        for provider in [
+            ProviderName::Lrclib,
+            ProviderName::Netease,
+            ProviderName::Genius,
+        ] {
+            let terminal_count = events
+                .iter()
+                .filter(|event| match event {
+                    DownloadEvent::ProviderFound {
+                        provider: actual, ..
+                    }
+                    | DownloadEvent::ProviderNotFound { provider: actual }
+                    | DownloadEvent::ProviderFailed {
+                        provider: actual, ..
+                    } => *actual == provider,
+                    _ => false,
+                })
+                .count();
+            assert_eq!(terminal_count, 1, "{provider:?} must finish exactly once");
         }
     }
 
@@ -993,6 +1418,77 @@ mod tests {
             .iter()
             .any(|event| matches!(event, DownloadEvent::Retrying { attempt: 1, .. })));
         let _ = std::fs::remove_file(target.lrc_path);
+    }
+
+    #[test]
+    fn large_retry_after_returns_promptly_and_skips_cooled_down_provider() {
+        let root = std::env::temp_dir().join(format!(
+            "synced-lyrics-cooldown-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let target = track(root.to_str().unwrap());
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let providers: Vec<Box<dyn LyricsProvider>> = vec![Box::new(CooldownProvider {
+            limiter: AdaptiveRateLimiter::new(RateLimitConfig {
+                requests_per_minute: 30,
+                requests_per_day: 0,
+                base_interval: Duration::from_millis(1),
+                max_backoff: Duration::from_secs(30),
+            }),
+            calls: std::sync::Arc::clone(&calls),
+        })];
+
+        let started = std::time::Instant::now();
+        let outcome = download_track(
+            &target,
+            DownloadMode::MissingOnly,
+            &providers,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(outcome, DownloadOutcome::NotFound);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "a 12-hour Retry-After must not block the download, took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            1,
+            "the provider must be queried exactly once before cooling down"
+        );
+
+        let remaining = providers[0]
+            .rate_limiter()
+            .and_then(AdaptiveRateLimiter::cooldown_remaining)
+            .expect("the large Retry-After must arm a cooldown");
+        assert!(remaining > Duration::from_secs(3600));
+
+        let started = std::time::Instant::now();
+        let outcome = download_track(
+            &target,
+            DownloadMode::MissingOnly,
+            &providers,
+            &AtomicBool::new(false),
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(outcome, DownloadOutcome::NotFound);
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "a cooled-down provider must be skipped immediately, took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            1,
+            "search must not run again while the provider is cooling down"
+        );
     }
 
     #[test]
@@ -1710,5 +2206,193 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    /// A provider whose `search` calls are counted, so a test can prove it was
+    /// never queried.
+    struct CountingProvider {
+        provider: ProviderName,
+        result: Result<Vec<Candidate>, ProviderError>,
+        search_count: std::sync::Arc<AtomicUsize>,
+    }
+
+    impl LyricsProvider for CountingProvider {
+        fn name(&self) -> ProviderName {
+            self.provider
+        }
+
+        fn search(&self, _track: &Track) -> Result<Vec<Candidate>, ProviderError> {
+            self.search_count.fetch_add(1, Ordering::Relaxed);
+            self.result.clone()
+        }
+    }
+
+    #[test]
+    fn fast_synced_short_circuit_skips_fallback_provider() {
+        let root = std::env::temp_dir().join(format!(
+            "synced-lyrics-fast-short-circuit-{}",
+            std::process::id()
+        ));
+        let target = track(root.to_str().unwrap());
+
+        let fallback_searches = std::sync::Arc::new(AtomicUsize::new(0));
+        let providers: Vec<Box<dyn LyricsProvider>> = vec![
+            Box::new(FakeProvider {
+                provider: ProviderName::Lrclib,
+                result: Ok(vec![Candidate {
+                    title: "Song".to_string(),
+                    artist: "Artist".to_string(),
+                    album: Some("Album".to_string()),
+                    duration_seconds: Some(200.0),
+                    synced: Some("[00:10.00]high confidence synced line 1\n[00:15.00]high confidence synced line 2\n[00:20.00]high confidence synced line 3".to_string()),
+                    plain: None,
+                    provider: ProviderName::Lrclib,
+                }]),
+            }),
+            Box::new(CountingProvider {
+                provider: ProviderName::Megalobiz,
+                result: Ok(vec![Candidate {
+                    title: "Song".to_string(),
+                    artist: "Artist".to_string(),
+                    album: Some("Album".to_string()),
+                    duration_seconds: Some(200.0),
+                    synced: Some("[00:01]fallback".to_string()),
+                    plain: None,
+                    provider: ProviderName::Megalobiz,
+                }]),
+                search_count: std::sync::Arc::clone(&fallback_searches),
+            }),
+        ];
+
+        let opts = DownloadOptions {
+            fast_synced_short_circuit: true,
+            ..Default::default()
+        };
+
+        let outcome = download_track_with_options(
+            &target,
+            DownloadMode::MissingOnly,
+            &providers,
+            &AtomicBool::new(false),
+            opts,
+            |_| {},
+        )
+        .unwrap();
+
+        assert_eq!(
+            outcome,
+            DownloadOutcome::Downloaded {
+                provider: ProviderName::Lrclib,
+                synced: true,
+            }
+        );
+        assert_eq!(
+            fallback_searches.load(Ordering::Relaxed),
+            0,
+            "the slow Megalobiz fallback must not be queried after a strong synced match"
+        );
+
+        let _ = std::fs::remove_file(target.lrc_path);
+    }
+
+    /// Collects the `ProviderRejected` reasons emitted during one download so a
+    /// test can assert both that the event fired and what it said.
+    fn rejected_reasons(target: &Track, providers: &[Box<dyn LyricsProvider>]) -> Vec<String> {
+        let events = std::cell::RefCell::new(Vec::new());
+        let outcome = download_track(
+            target,
+            DownloadMode::MissingOnly,
+            providers,
+            &AtomicBool::new(false),
+            |event| events.borrow_mut().push(event),
+        )
+        .unwrap();
+        assert_eq!(outcome, DownloadOutcome::NotFound);
+        events
+            .into_inner()
+            .into_iter()
+            .filter_map(|event| match event {
+                DownloadEvent::ProviderRejected { reason, .. } => Some(reason),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn emits_provider_rejected_for_artist_mismatch() {
+        let mut target = track("reject-artist-mismatch");
+        target.artist = "Cold Hart".to_string();
+        target.title = "Anxiety".to_string();
+        // Exact title/album/duration clears the score bar, but the artist is a
+        // different act, so the artist filter is what rejects it.
+        let providers: Vec<Box<dyn LyricsProvider>> = vec![Box::new(FakeProvider {
+            provider: ProviderName::Megalobiz,
+            result: Ok(vec![Candidate {
+                title: "Anxiety".to_string(),
+                artist: "Frank Carter & The Rattlesnakes".to_string(),
+                album: Some("Album".to_string()),
+                duration_seconds: Some(200.0),
+                synced: Some("[00:10.00]wrong act line one\n[00:15.00]wrong act line two\n[00:20.00]wrong act line three".to_string()),
+                plain: None,
+                provider: ProviderName::Megalobiz,
+            }]),
+        })];
+
+        let reasons = rejected_reasons(&target, &providers);
+        assert_eq!(reasons, vec!["artist mismatch".to_string()]);
+    }
+
+    #[test]
+    fn emits_provider_rejected_for_low_score() {
+        let target = track("reject-low-score");
+        // Same artist, but an unrelated title and no duration to borrow points
+        // from: the composite score stays below the match threshold.
+        let providers: Vec<Box<dyn LyricsProvider>> = vec![Box::new(FakeProvider {
+            provider: ProviderName::Lrclib,
+            result: Ok(vec![Candidate {
+                title: "Zzzqqq".to_string(),
+                artist: "Artist".to_string(),
+                album: None,
+                duration_seconds: None,
+                synced: Some("[00:10.00]elsewhere line one\n[00:15.00]elsewhere line two\n[00:20.00]elsewhere line three".to_string()),
+                plain: None,
+                provider: ProviderName::Lrclib,
+            }]),
+        })];
+
+        let reasons = rejected_reasons(&target, &providers);
+        assert_eq!(reasons.len(), 1);
+        assert!(
+            reasons[0].starts_with("score ") && reasons[0].contains("< 75%"),
+            "expected a low-score rejection, got {:?}",
+            reasons[0]
+        );
+    }
+
+    #[test]
+    fn emits_provider_rejected_for_bad_timing_audit() {
+        let target = track("reject-bad-timing");
+        // Exact metadata, but the synced timestamps keep singing well past the
+        // 200s audio, which the LRC audit flags as wrong.
+        let providers: Vec<Box<dyn LyricsProvider>> = vec![Box::new(FakeProvider {
+            provider: ProviderName::Megalobiz,
+            result: Ok(vec![Candidate {
+                title: "Song".to_string(),
+                artist: "Artist".to_string(),
+                album: Some("Album".to_string()),
+                duration_seconds: Some(200.0),
+                synced: Some(
+                    "[00:01.00]first line
+[00:02.00]second line
+[09:00.00]still going"
+                        .to_string(),
+                ),
+                plain: None,
+                provider: ProviderName::Megalobiz,
+            }]),
+        })];
+
+        let reasons = rejected_reasons(&target, &providers);
+        assert_eq!(reasons, vec!["bad timing audit".to_string()]);
     }
 }

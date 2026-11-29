@@ -16,6 +16,8 @@ export component ArtistsView inherits Rectangle {
     in-out property <[ArtistData]> artists: [];
     in-out property <int> selected-artist-index: -1;
     in-out property <[TrackData]> artist-tracks: [];
+    in property <string> playing-path: "";
+    in property <bool> is-playing: false;
 
     callback select-artist(int);
     callback download-artist(int);
@@ -65,7 +67,7 @@ export component ArtistsView inherits Rectangle {
                         ? Theme.accent-violet-soft
                         : (ta.has-hover ? Theme.bg-hover : transparent);
                     border-width: idx == root.selected-artist-index ? 1px : 0px;
-                    border-color: #7C3AED;
+                    border-color: Theme.accent-violet-strong;
 
                     animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
 
@@ -166,11 +168,11 @@ export component ArtistsView inherits Rectangle {
                                     y: (parent.height - self.height) / 2;
                                     width: 14px;
                                     height: 14px;
-                                    colorize: #FFFFFF;
+                                    colorize: Theme.text-on-accent;
                                 }
                                 Text {
                                     text: "Download Artist Lyrics";
-                                    color: #FFFFFF;
+                                    color: Theme.text-on-accent;
                                     font-size: 12px;
                                     font-weight: 700;
                                     vertical-alignment: center;
@@ -185,10 +187,21 @@ export component ArtistsView inherits Rectangle {
                     for track[idx] in root.artist-tracks: Rectangle {
                         height: 64px;
                         border-radius: Theme.radius-sm;
-                        background: row_ta.pressed
-                            ? Theme.bg-active
-                            : (row_ta.has-hover ? Theme.bg-hover : (Math.mod(idx, 2) == 0 ? Theme.bg-card : transparent));
+                        background: track.path == root.playing-path
+                            ? (row_ta.pressed ? Theme.bg-active : (root.is-playing ? Theme.row-playing-tint : Theme.bg-hover))
+                            : (row_ta.pressed
+                                ? Theme.bg-active
+                                : (row_ta.has-hover ? Theme.bg-hover : (Math.mod(idx, 2) == 0 ? Theme.bg-card : transparent)));
                         animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                        if track.path == root.playing-path: Rectangle {
+                            x: 4px;
+                            y: (parent.height - self.height) / 2;
+                            width: 3px;
+                            height: 28px;
+                            border-radius: 2px;
+                            background: root.is-playing ? Theme.accent-violet : Theme.accent-violet-soft;
+                        }
 
                         row_ta := TouchArea {
                             mouse-cursor: pointer;
@@ -223,7 +236,7 @@ export component ArtistsView inherits Rectangle {
                                 vertical-stretch: 1;
                                 alignment: center;
                                 spacing: 3px;
-                                Text { text: track.title; color: row_ta.has-hover ? #FFFFFF : Theme.text-primary; font-size: 14px; font-weight: 600; overflow: elide; animate color { duration: Theme.motion-fast; easing: ease-out; } }
+                                Text { text: track.title; color: track.path == root.playing-path ? Theme.accent-violet : (row_ta.has-hover ? Theme.text-emphasis : Theme.text-primary); font-size: 14px; font-weight: 600; overflow: elide; animate color { duration: Theme.motion-fast; easing: ease-out; } }
                                 Text { text: track.album; color: Theme.text-muted; font-size: 12px; overflow: elide; }
                             }
 
@@ -247,7 +260,7 @@ export component ArtistsView inherits Rectangle {
                                 button-size: 30px;
                                 icon-size: 13px;
                                 icon-color: Theme.text-muted;
-                                hover-border: #4A5478;
+                                hover-border: Theme.stroke-strong;
                                 clicked => { root.play-track(idx); }
                             }
                         }

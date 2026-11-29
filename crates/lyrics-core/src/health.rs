@@ -265,6 +265,7 @@ mod tests {
             last_checked: None,
             suspicious_reason: None,
             lyrics_offset_ms: 0,
+            audit_approved: false,
         };
         let issue = categorize_track_issue(&missing).unwrap();
         assert_eq!(issue.category, HealthCategory::Missing);

@@ -1,0 +1,98 @@
+import { Theme } from "theme.slint";
+
+// One consistent status selector, shared by the five overview cards.
+export component HealthMetric inherits Rectangle {
+    in property <string> label;
+    in property <string> description;
+    in property <int> count;
+    /// Share of the whole library, 0..1. Rendered as a quiet progress bar.
+    in property <float> share: 0.0;
+    in property <color> tone: Theme.accent-violet;
+    in property <color> tint: Theme.accent-violet-soft;
+    in property <bool> selected: false;
+    callback clicked();
+
+    min-width: 0px;
+    background: root.selected ? root.tint : (hit.has-hover ? Theme.bg-card-hover : Theme.bg-surface);
+    border-radius: Theme.radius-md;
+    border-width: 1px;
+    border-color: root.selected ? root.tone : (hit.has-hover ? Theme.stroke-strong : Theme.stroke-soft);
+    animate background, border-color { duration: Theme.motion-base; easing: ease-out; }
+    accessible-role: button;
+    accessible-label: root.label + ": " + root.count + " songs";
+    accessible-action-default => { root.clicked(); }
+
+    Rectangle {
+        x: 1px;
+        y: 12px;
+        width: 3px;
+        height: parent.height - 24px;
+        border-radius: 1.5px;
+        background: root.tone;
+        opacity: root.selected ? 1 : 0;
+        animate opacity { duration: Theme.motion-base; }
+    }
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 3px;
+
+        HorizontalLayout {
+            height: 14px;
+            spacing: 7px;
+
+            Rectangle {
+                width: 6px;
+                height: 6px;
+                border-radius: 3px;
+                y: (parent.height - self.height) / 2;
+                background: root.tone;
+                opacity: root.selected ? 1 : 0.65;
+                animate opacity { duration: Theme.motion-base; }
+            }
+            Text {
+                text: root.label;
+                color: root.selected ? root.tone : Theme.text-muted;
+                font-size: 11px;
+                font-weight: 700;
+                letter-spacing: 0.2px;
+                vertical-alignment: center;
+                overflow: elide;
+                min-width: 0px;
+            }
+        }
+
+        Text {
+            text: root.count;
+            color: Theme.text-primary;
+            font-size: 28px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: root.description;
+            color: Theme.text-dim;
+            font-size: 10px;
+            overflow: elide;
+            min-width: 0px;
+        }
+
+        Rectangle {
+            height: 3px;
+            border-radius: 1.5px;
+            background: Theme.stroke-soft;
+
+            Rectangle {
+                width: parent.width * max(0.0, min(1.0, root.share));
+                height: parent.height;
+                border-radius: 1.5px;
+                background: root.tone;
+                opacity: root.selected ? 1 : 0.7;
+                animate width { duration: Theme.motion-slow; easing: ease-out; }
+            }
+        }
+    }
+
+    hit := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}

@@ -41,6 +41,10 @@ pub struct AppSettings {
     pub window_height: u32,
     pub scan_on_startup: bool,
     pub backup_lyrics_before_overwrite: bool,
+    pub is_dark: bool,
+    pub embed_lyrics_in_tags: bool,
+    pub repeat_mode: u8,
+    pub shuffle_enabled: bool,
 }
 
 impl Default for AppSettings {
@@ -62,6 +66,10 @@ impl Default for AppSettings {
             window_height: 820,
             scan_on_startup: false,
             backup_lyrics_before_overwrite: true,
+            is_dark: true,
+            embed_lyrics_in_tags: false,
+            repeat_mode: 0,
+            shuffle_enabled: false,
         }
     }
 }
@@ -304,6 +312,44 @@ mod tests {
         assert!(settings.megalobiz_enabled);
         assert!(settings.genius_enabled);
         assert!(settings.backup_lyrics_before_overwrite);
+    }
+
+    #[test]
+    fn defaults_new_appearance_and_playback_fields() {
+        let settings = AppSettings::default();
+        assert!(settings.is_dark);
+        assert!(!settings.embed_lyrics_in_tags);
+        assert_eq!(settings.repeat_mode, 0);
+        assert!(!settings.shuffle_enabled);
+    }
+
+    #[test]
+    fn legacy_json_falls_back_to_defaults_for_new_fields() {
+        let settings: AppSettings =
+            serde_json::from_str(r#"{"lrclib_enabled":false,"volume":0.42}"#).unwrap();
+        assert!(!settings.lrclib_enabled);
+        assert!((settings.volume - 0.42).abs() < 1e-4);
+        assert!(settings.is_dark);
+        assert!(!settings.embed_lyrics_in_tags);
+        assert_eq!(settings.repeat_mode, 0);
+        assert!(!settings.shuffle_enabled);
+    }
+
+    #[test]
+    fn deserializes_explicit_new_fields() {
+        let json = r#"{
+            "is_dark": false,
+            "embed_lyrics_in_tags": true,
+            "repeat_mode": 2,
+            "shuffle_enabled": true
+        }"#;
+        let settings: AppSettings = serde_json::from_str(json).unwrap();
+        assert!(!settings.is_dark);
+        assert!(settings.embed_lyrics_in_tags);
+        assert_eq!(settings.repeat_mode, 2);
+        assert!(settings.shuffle_enabled);
+        // Untouched fields keep their defaults.
+        assert!(settings.lrclib_enabled);
     }
 
     #[test]

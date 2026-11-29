@@ -4,6 +4,7 @@ use crate::model::Track;
 use reqwest::blocking::Client;
 use scraper::{Html, Selector};
 use serde::Deserialize;
+use std::process::Command;
 use std::sync::OnceLock;
 use std::time::Duration;
 
@@ -26,9 +27,87 @@ const API_URL: &str = "https://api.genius.com/search";
 const PUBLIC_SEARCH_URL: &str = "https://genius.com/api/search/multi";
 const BROWSER_USER_AGENT: &str =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
-const GENIUS_COOKIE: &str = "obuid=e3ee67e0-7df9-4181-8324-d977c6dc9250";
 
 const TOP_N: usize = 3;
+
+/// Cloudflare on some residential networks rejects reqwest's rustls TLS
+/// fingerprint with a 403 while a real browser stack (which curl uses: Schannel
+/// on Windows, OpenSSL on Linux) is served the same page with a 200. The public
+/// endpoints below therefore retry through the platform curl binary before
+/// reporting a block.
+fn fetch_url_via_curl(url: &str) -> Result<(u16, String), ProviderError> {
+    #[cfg(target_os = "windows")]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        let mut command = Command::new("curl.exe");
+        // CREATE_NO_WINDOW: the fallback must never flash a console window.
+        command.creation_flags(0x0800_0000);
+        command
+    };
+    #[cfg(not(target_os = "windows"))]
+    let mut command = Command::new("curl");
+
+    let output = command
+        .arg("-sS")
+        .arg("-L")
+        .arg("--max-time")
+        .arg("15")
+        .arg("-w")
+        .arg("\n%{http_code}")
+        .arg("-H")
+        .arg(format!("User-Agent: {BROWSER_USER_AGENT}"))
+        .arg("-H")
+        .arg("Accept: application/json, text/plain, */*")
+        .arg("-H")
+        .arg("Accept-Language: en-US,en;q=0.9")
+        .arg("-H")
+        .arg("Referer: https://genius.com/")
+        .arg(url)
+        .output()
+        .map_err(|error| ProviderError::Request(format!("curl request failed: {error}")))?;
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(ProviderError::Request(format!(
+            "curl exited with {}: {}",
+            output.status,
+            stderr.trim()
+        )));
+    }
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    split_curl_status_body(&stdout)
+        .map(|(status, body)| (status, body.to_string()))
+        .ok_or_else(|| ProviderError::Request("curl returned no HTTP status".to_string()))
+}
+
+/// Splits the trailing `\n<status_code>` line that `curl -w` appends to stdout
+/// from the response body.
+fn split_curl_status_body(raw: &str) -> Option<(u16, &str)> {
+    let trimmed = raw.trim_end();
+    let (body, status) = trimmed.rsplit_once('\n')?;
+    let status = status.trim().parse::<u16>().ok()?;
+    Some((status, body))
+}
+
+/// Fetches the public search endpoint through curl and maps its status onto the
+/// same outcomes as the reqwest path.
+fn search_body_from_curl(url: &str) -> Result<String, ProviderError> {
+    let (status, body) = fetch_url_via_curl(url)?;
+    match status {
+        200..=299 => Ok(body),
+        429 => Err(ProviderError::RateLimited {
+            retry_after_seconds: Some(60),
+        }),
+        401 | 403 => Err(ProviderError::Request(
+            "Genius blocked by Cloudflare (HTTP 403) — add a Genius token in Settings or disable Genius"
+                .to_string(),
+        )),
+        other => Err(ProviderError::Request(format!(
+            "Genius public API returned HTTP {other}"
+        ))),
+    }
+}
 
 pub struct GeniusProvider {
     client: Client,
@@ -57,29 +136,47 @@ impl GeniusProvider {
 
     fn search_public(&self, track: &Track) -> Result<Vec<Candidate>, ProviderError> {
         let query = format!("{} {}", track.search_title(), track.search_artist());
-        let response = self
+        let url = reqwest::Url::parse_with_params(
+            PUBLIC_SEARCH_URL,
+            &[("q", query.as_str()), ("per_page", "5")],
+        )
+        .map_err(|error| ProviderError::Request(error.to_string()))?;
+
+        let primary = self
             .client
-            .get(PUBLIC_SEARCH_URL)
+            .get(url.clone())
             .header(reqwest::header::USER_AGENT, BROWSER_USER_AGENT)
-            .header(reqwest::header::COOKIE, GENIUS_COOKIE)
-            .query(&[("q", query.as_str()), ("per_page", "5")])
-            .send()
-            .map_err(|error| ProviderError::Request(error.to_string()))?;
+            .header(reqwest::header::ACCEPT, "application/json, text/plain, */*")
+            .header(reqwest::header::ACCEPT_LANGUAGE, "en-US,en;q=0.9")
+            .header(reqwest::header::REFERER, "https://genius.com/")
+            .send();
 
-        if response.status().as_u16() == 429 {
-            return Err(ProviderError::RateLimited {
-                retry_after_seconds: Some(60),
-            });
-        }
-        if !response.status().is_success() {
-            return Err(ProviderError::Request(format!(
-                "Genius public API returned HTTP {}",
-                response.status()
-            )));
-        }
+        let body = match primary {
+            Ok(response) => {
+                let status = response.status().as_u16();
+                if status == 429 {
+                    return Err(ProviderError::RateLimited {
+                        retry_after_seconds: Some(60),
+                    });
+                }
+                if matches!(status, 401 | 403) {
+                    search_body_from_curl(url.as_str())?
+                } else if !response.status().is_success() {
+                    return Err(ProviderError::Request(format!(
+                        "Genius public API returned HTTP {status}"
+                    )));
+                } else {
+                    response
+                        .text()
+                        .map_err(|error| ProviderError::Request(error.to_string()))?
+                }
+            }
+            // A transport failure is exactly what the rustls fingerprint
+            // problem looks like from reqwest's side, so retry through curl.
+            Err(_) => search_body_from_curl(url.as_str())?,
+        };
 
-        let multi = response
-            .json::<MultiSearchResponse>()
+        let multi = serde_json::from_str::<MultiSearchResponse>(&body)
             .map_err(|error| ProviderError::Parse(error.to_string()))?;
 
         let hits = multi
@@ -112,6 +209,10 @@ impl GeniusProvider {
                     plain: Some(lyrics),
                     provider: ProviderName::Genius,
                 });
+                // One non-empty lyrics result is enough for a batch download; each
+                // further hit costs another page fetch (and a possible curl
+                // fallback), so stop before paying for secondary hits.
+                break;
             }
         }
 
@@ -151,6 +252,7 @@ impl GeniusProvider {
             .unwrap_or_default();
 
         let mut candidates = Vec::new();
+        let mut last_page_error = None;
         for hit in hits.into_iter().take(TOP_N) {
             let cand_title = hit.result.title.unwrap_or_else(|| track.title.clone());
             let cand_artist = hit
@@ -159,8 +261,8 @@ impl GeniusProvider {
                 .or_else(|| hit.result.primary_artist.and_then(|a| a.name))
                 .unwrap_or_else(|| track.artist.clone());
 
-            if let Ok(Some(lyrics)) = self.fetch_lyrics_from_page(&hit.result.url) {
-                candidates.push(Candidate {
+            match self.fetch_lyrics_from_page(&hit.result.url) {
+                Ok(Some(lyrics)) => candidates.push(Candidate {
                     title: cand_title,
                     artist: cand_artist,
                     album: None,
@@ -168,24 +270,54 @@ impl GeniusProvider {
                     synced: None,
                     plain: Some(lyrics),
                     provider: ProviderName::Genius,
-                });
+                }),
+                Ok(None) => {}
+                Err(error) => last_page_error = Some(error),
             }
         }
 
-        Ok(candidates)
+        // The API found songs but every lyrics page failed (e.g. Cloudflare
+        // blocked the network). Surfacing that error keeps the caller from
+        // retrying the tokenless public endpoint, which would wrongly report
+        // "add a token" to a user who already has one.
+        match (candidates.is_empty(), last_page_error) {
+            (true, Some(error)) => Err(error),
+            _ => Ok(candidates),
+        }
     }
 
     fn fetch_lyrics_from_page(&self, url: &str) -> Result<Option<String>, ProviderError> {
-        let page = self
+        let primary_page = self
             .client
             .get(url)
             .header(reqwest::header::USER_AGENT, BROWSER_USER_AGENT)
             .send()
-            .map_err(|error| ProviderError::Request(error.to_string()))?
-            .text()
-            .map_err(|error| ProviderError::Request(error.to_string()))?;
-        let lyrics = extract_lyrics(&page);
-        Ok((!lyrics.is_empty()).then_some(lyrics))
+            .ok()
+            .filter(|response| response.status().is_success())
+            .and_then(|response| response.text().ok());
+
+        // A Cloudflare interstitial can arrive as a 200 page with no lyrics
+        // markup, so an empty extraction is retried through curl as well.
+        if let Some(page) = primary_page {
+            let lyrics = extract_lyrics(&page);
+            if !lyrics.is_empty() {
+                return Ok(Some(lyrics));
+            }
+        }
+
+        let (status, body) = fetch_url_via_curl(url)?;
+        match status {
+            200..=299 => {
+                let lyrics = extract_lyrics(&body);
+                Ok((!lyrics.is_empty()).then_some(lyrics))
+            }
+            401 | 403 => Err(ProviderError::Request(
+                "Genius lyrics page blocked by Cloudflare (HTTP 403)".to_string(),
+            )),
+            other => Err(ProviderError::Request(format!(
+                "Genius lyrics page returned HTTP {other}"
+            ))),
+        }
     }
 }
 
@@ -196,9 +328,17 @@ impl LyricsProvider for GeniusProvider {
 
     fn search(&self, track: &Track) -> Result<Vec<Candidate>, ProviderError> {
         if self.token.trim().is_empty() {
-            self.search_public(track)
-        } else {
-            self.search_with_token(track)
+            return self.search_public(track);
+        }
+
+        // The settings field is a client access token. A client id/secret pair,
+        // an expired token, or a token copied with stray whitespace all make the
+        // official endpoint fail while the public web API still answers. Prefer
+        // real lyrics over surfacing an authentication error in that case.
+        match self.search_with_token(track) {
+            Ok(candidates) if !candidates.is_empty() => Ok(candidates),
+            Ok(_) => self.search_public(track),
+            Err(token_error) => self.search_public(track).or(Err(token_error)),
         }
     }
 }
@@ -290,6 +430,31 @@ fn extract_lyrics(page: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splits_curl_status_from_body() {
+        let raw = "{\"response\":null}\n200";
+        assert_eq!(
+            split_curl_status_body(raw),
+            Some((200, "{\"response\":null}"))
+        );
+    }
+
+    #[test]
+    fn split_curl_status_handles_multiline_and_trailing_newline() {
+        let raw = "<html>\n<body>blocked</body>\n</html>\n403\n";
+        assert_eq!(
+            split_curl_status_body(raw),
+            Some((403, "<html>\n<body>blocked</body>\n</html>"))
+        );
+    }
+
+    #[test]
+    fn split_curl_status_rejects_missing_or_bad_status() {
+        assert_eq!(split_curl_status_body(""), None);
+        assert_eq!(split_curl_status_body("no status line"), None);
+        assert_eq!(split_curl_status_body("body\nnot-a-number"), None);
+    }
 
     #[test]
     fn parses_real_fixtures() {
@@ -402,6 +567,7 @@ mod tests {
             last_checked: None,
             suspicious_reason: None,
             lyrics_offset_ms: 0,
+            audit_approved: false,
         };
         let result = provider.search(&track).unwrap();
         assert!(!result.is_empty());

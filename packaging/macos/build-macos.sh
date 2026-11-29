@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Synced Lyrics GUI - macOS Bundle and DMG Builder
-VERSION="${1:-1.1.0}"
+VERSION="${1:-1.3.0}"
 TARGET_DIR="${2:-target/release}"
 OUTPUT_DIR="${3:-dist}"
 
@@ -44,7 +44,10 @@ if [[ -f "assets/icon.png" ]]; then
 fi
 
 # 3. Configure Info.plist with version
-sed -e "s/1.0.0/${VERSION}/g" packaging/macos/Info.plist > "${CONTENTS_DIR}/Info.plist"
+# Replace any existing x.y.z version string (e.g. 1.1.0) with the requested
+# version so the bundle never advertises a stale CFBundle version.
+sed -E -e "s/<string>[0-9]+\.[0-9]+\.[0-9]+<\/string>/<string>${VERSION}<\/string>/g" \
+    packaging/macos/Info.plist > "${CONTENTS_DIR}/Info.plist"
 
 # 4. Create Portable tar.gz
 echo "Creating portable archive..."

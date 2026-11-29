@@ -1,4 +1,5 @@
 import { Theme } from "theme.slint";
+import { WaveformSeek } from "waveform_seek.slint";
 import { CoverTile, IconButton, StatusPill, VolumeSlider } from "components.slint";
 import { LyricLine, LyricWord } from "side_lyrics_panel.slint";
 
@@ -15,6 +16,7 @@ export component NowPlayingView inherits Rectangle {
     in-out property <bool> is-playing: false;
     in-out property <bool> has-track: false;
     in-out property <bool> has-lyrics: false;
+    in-out property <bool> is-identifying: false;
     in-out property <float> seek-position: 0.0;
     in-out property <string> position-text: "00:00";
     in-out property <string> duration-text: "00:00";
@@ -31,9 +33,13 @@ export component NowPlayingView inherits Rectangle {
     in-out property <[LyricWord]> active-words-row2: [];
     in-out property <int> lyrics-offset-ms: 0;
     in-out property <string> offset-save-status: "";
+    in-out property <string> action-status: "";
+    in-out property <bool> action-is-error: false;
+    in-out property <bool> action-is-busy: false;
 
     callback close();
     callback play-pause();
+    callback stop-playback();
     callback seek(float);
     callback rewind();
     callback forward();
@@ -47,17 +53,19 @@ export component NowPlayingView inherits Rectangle {
     callback adjust-offset(int);
     callback set-offset(int);
     callback write-offset-to-file();
+    callback identify-track();
+    callback copy-lyrics();
+    callback compare-providers();
+    callback replace-lyrics();
 
     // Lyrics scroll geometry
-    private property <length> line-height: 56px;
-    private property <length> active-line-height: 74px;
-    private property <length> active-growth: root.active-line-height - root.line-height;
-    private property <length> content-height: root.lines.length * root.line-height + root.active-growth;
+    private property <length> line-height: 64px;
+    private property <length> content-height: root.lines.length * root.line-height;
     private property <length> max-scroll: max(0px, root.content-height - lyrics_viewport.height);
     private property <length> auto-scroll-offset: min(
         root.max-scroll,
         max(0px, root.active-line-index * root.line-height
-            + root.active-line-height / 2
+            + root.line-height / 2
             - lyrics_viewport.height / 2)
     );
     private property <length> manual-scroll-offset: 0px;
@@ -98,9 +106,10 @@ export component NowPlayingView inherits Rectangle {
 
                 IconButton {
                     icon: @image-url("../assets/close.svg");
+                    tooltip: "Close Now Playing";
                     button-size: 34px;
                     icon-size: 16px;
-                    icon-hover-color: #FFFFFF;
+                    icon-hover-color: Theme.text-emphasis;
                     clicked => { root.close(); }
                 }
 
@@ -124,6 +133,7 @@ export component NowPlayingView inherits Rectangle {
 
                 IconButton {
                     icon: @image-url("../assets/lyrics_icon.svg");
+                    tooltip: "Open queue";
                     button-size: 34px;
                     icon-size: 16px;
                     icon-color: Theme.accent-violet;
@@ -172,31 +182,145 @@ export component NowPlayingView inherits Rectangle {
                 }
 
                 // Metadata Details
-                VerticalLayout {
-                    spacing: 4px;
-                    alignment: center;
+                meta_hover := TouchArea {
                     width: 100%;
-                    max-width: 380px;
 
-                    Text {
-                        text: root.has-track ? root.track-title : "No Track Selected";
-                        color: Theme.text-primary;
-                        font-size: 20px;
-                        font-weight: 700;
-                        horizontal-alignment: center;
-                        overflow: elide;
+                    VerticalLayout {
+                        spacing: 4px;
+                        alignment: center;
                         width: 100%;
-                    }
 
-                    Text {
-                        text: root.has-track
-                            ? (root.track-album != "" ? (root.track-artist + " • " + root.track-album) : root.track-artist)
-                            : "Choose a song from your music library";
-                        color: Theme.text-muted;
-                        font-size: 13px;
-                        horizontal-alignment: center;
-                        overflow: elide;
-                        width: 100%;
+                        Text {
+                            text: root.has-track ? root.track-title : "No Track Playing";
+                            color: Theme.text-primary;
+                            font-size: 22px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                            width: 100%;
+                        }
+
+                        Text {
+                            text: root.has-track
+                                ? (root.track-album != "" ? (root.track-artist + " · " + root.track-album) : root.track-artist)
+                                : "Choose a song from your music library";
+                            color: Theme.text-muted;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                            width: 100%;
+                        }
+
+                        // Hover action box (identify, copy, rescan, search all platforms)
+                        if root.has-track && meta_hover.has-hover: Rectangle {
+                            z: 10;
+                            background: Theme.bg-floating-veil;
+                            border-radius: 10px;
+                            border-width: 1px;
+                            border-color: Theme.stroke-strong;
+                            min-height: 38px;
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                padding-top: 6px;
+                                padding-bottom: 6px;
+                                spacing: 6px;
+                                alignment: center;
+
+                                IconButton {
+                                    icon: @image-url("../assets/search.svg");
+                                    tooltip: root.is-identifying ? "Identifying track..." : "Identify track";
+                                    button-size: 28px;
+                                    icon-size: 14px;
+                                    enabled: !root.is-identifying;
+                                    clicked => { root.identify-track(); }
+                                }
+
+                                IconButton {
+                                    icon: @image-url("../assets/copy.svg");
+                                    tooltip: "Copy lyrics";
+                                    button-size: 28px;
+                                    icon-size: 14px;
+                                    clicked => { root.copy-lyrics(); }
+                                }
+
+                                Rectangle {
+                                    width: 1px;
+                                    height: 18px;
+                                    y: (parent.height - self.height) / 2;
+                                    background: Theme.stroke-strong;
+                                }
+
+                                Rectangle {
+                                    height: 26px;
+                                    border-radius: 13px;
+                                    background: np_meta_rescan_ta.has-hover ? Theme.accent-violet-hover : Theme.accent-violet-strong;
+                                    animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        spacing: 5px;
+                                        cross-axis-alignment: center;
+
+                                        Image {
+                                            source: @image-url("../assets/refresh.svg");
+                                            width: 12px;
+                                            height: 12px;
+                                            colorize: white;
+                                        }
+                                        Text {
+                                            text: "Rescan";
+                                            color: white;
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    np_meta_rescan_ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.replace-lyrics(); }
+                                    }
+                                }
+
+                                Rectangle {
+                                    height: 26px;
+                                    border-radius: 13px;
+                                    background: np_meta_compare_ta.has-hover ? Theme.btn-blue-hover : Theme.btn-blue;
+                                    border-width: 1px;
+                                    border-color: Theme.accent-blue-strong;
+                                    animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        spacing: 5px;
+                                        cross-axis-alignment: center;
+
+                                        Image {
+                                            source: @image-url("../assets/search.svg");
+                                            width: 12px;
+                                            height: 12px;
+                                            colorize: Theme.icon-on-blue;
+                                        }
+                                        Text {
+                                            text: "Search lyrics (all providers)";
+                                            color: Theme.text-on-blue;
+                                            font-size: 11px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+
+                                    np_meta_compare_ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.compare-providers(); }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -207,18 +331,20 @@ export component NowPlayingView inherits Rectangle {
 
                     IconButton {
                         icon: @image-url("../assets/skip_prev.svg");
+                        tooltip: "Previous track (B)";
                         button-size: 38px;
                         icon-size: 18px;
-                        icon-hover-color: #FFFFFF;
+                        icon-hover-color: Theme.text-emphasis;
                         enabled: root.has-track;
                         clicked => { root.prev-track(); }
                     }
 
                     IconButton {
                         icon: @image-url("../assets/rewind10.svg");
+                        tooltip: "Back 10 seconds";
                         button-size: 38px;
                         icon-size: 20px;
-                        icon-hover-color: #FFFFFF;
+                        icon-hover-color: Theme.text-emphasis;
                         enabled: root.has-track;
                         clicked => { root.rewind(); }
                     }
@@ -229,10 +355,10 @@ export component NowPlayingView inherits Rectangle {
                         height: 52px;
                         border-radius: 26px;
                         background: root.is-playing
-                            ? (np_pp_ta.pressed ? #6D28D9 : (np_pp_ta.has-hover ? #9D72FF : Theme.accent-violet))
-                            : (np_pp_ta.pressed ? #232838 : (np_pp_ta.has-hover ? #282E42 : #1D2130));
+                            ? (np_pp_ta.pressed ? Theme.accent-violet-active : (np_pp_ta.has-hover ? Theme.accent-violet-hover : Theme.accent-violet))
+                            : (np_pp_ta.pressed ? Theme.bg-active : (np_pp_ta.has-hover ? Theme.bg-hover : Theme.bg-card));
                         border-width: 1px;
-                        border-color: root.is-playing ? #D6C2FF : #363E56;
+                        border-color: root.is-playing ? Theme.accent-violet-bright : Theme.stroke-strong;
 
                         animate background, border-color {
                             duration: Theme.motion-base;
@@ -247,7 +373,9 @@ export component NowPlayingView inherits Rectangle {
                             height: 22px;
                             horizontal-alignment: center;
                             vertical-alignment: center;
-                            colorize: #FFFFFF;
+                            // Idle disc is a light card in light mode, so the glyph
+                            // follows the surface instead of always being white.
+                            colorize: root.is-playing ? Theme.text-on-accent : Theme.text-primary;
                         }
 
                         np_pp_ta := TouchArea {
@@ -258,19 +386,31 @@ export component NowPlayingView inherits Rectangle {
                     }
 
                     IconButton {
+                        icon: @image-url("../assets/stop.svg");
+                        tooltip: "Stop (S)";
+                        button-size: 38px;
+                        icon-size: 16px;
+                        icon-hover-color: Theme.text-emphasis;
+                        enabled: root.has-track;
+                        clicked => { root.stop-playback(); }
+                    }
+
+                    IconButton {
                         icon: @image-url("../assets/forward10.svg");
+                        tooltip: "Forward 10 seconds";
                         button-size: 38px;
                         icon-size: 20px;
-                        icon-hover-color: #FFFFFF;
+                        icon-hover-color: Theme.text-emphasis;
                         enabled: root.has-track;
                         clicked => { root.forward(); }
                     }
 
                     IconButton {
                         icon: @image-url("../assets/skip_next.svg");
+                        tooltip: "Next track (N)";
                         button-size: 38px;
                         icon-size: 18px;
-                        icon-hover-color: #FFFFFF;
+                        icon-hover-color: Theme.text-emphasis;
                         enabled: root.has-track;
                         clicked => { root.next-track(); }
                     }
@@ -280,54 +420,12 @@ export component NowPlayingView inherits Rectangle {
                 VerticalLayout {
                     spacing: 6px;
 
-                    Rectangle {
-                        height: 36px;
-                        background: Theme.bg-card;
-                        border-radius: 8px;
-                        border-width: 1px;
-                        border-color: Theme.stroke-soft;
-                        clip: true;
-
-                        HorizontalLayout {
-                            padding-left: 4px;
-                            padding-right: 4px;
-                            padding-top: 3px;
-                            padding-bottom: 3px;
-                            spacing: 1px;
-
-                            for bar[idx] in root.waveform-data: Rectangle {
-                                horizontal-stretch: 1;
-                                height: Math.max(2px, parent.height * Math.max(0.06, bar));
-                                y: (parent.height - self.height) / 2;
-                                border-radius: 1.5px;
-                                background: ((idx + 0.5) / Math.max(1, root.waveform-data.length)) <= root.seek-position
-                                    ? Theme.waveform-played
-                                    : Theme.waveform-idle;
-                                animate height { duration: 50ms; easing: ease-out; }
-                            }
-                        }
-
-                        // Playhead line
-                        Rectangle {
-                            x: Math.max(0px, Math.min(parent.width - 2px, parent.width * root.seek-position));
-                            y: 0;
-                            width: 2px;
-                            height: parent.height;
-                            background: Theme.waveform-playhead;
-                        }
-
-                        TouchArea {
-                            enabled: root.has-track;
-                            mouse-cursor: pointer;
-                            clicked => {
-                                root.seek(Math.min(1.0, Math.max(0.0, self.mouse-x / max(1px, self.width))));
-                            }
-                            moved => {
-                                if (self.pressed) {
-                                    root.seek(Math.min(1.0, Math.max(0.0, self.mouse-x / max(1px, self.width))));
-                                }
-                            }
-                        }
+                    WaveformSeek {
+                        height: 44px;
+                        bars: root.waveform-data;
+                        progress: root.seek-position;
+                        has-track: root.has-track;
+                        seek(position) => { root.seek(position); }
                     }
 
                     HorizontalLayout {
@@ -364,7 +462,7 @@ export component NowPlayingView inherits Rectangle {
                             height: 17px;
                             horizontal-alignment: center;
                             vertical-alignment: center;
-                            colorize: (root.is-muted || root.volume <= 0.001) ? #EF4444 : Theme.text-muted;
+                            colorize: (root.is-muted || root.volume <= 0.001) ? Theme.accent-red-bright : Theme.text-muted;
                         }
 
                         TouchArea {
@@ -402,22 +500,34 @@ export component NowPlayingView inherits Rectangle {
                         }
                     }
 
+                    Rectangle {
+                        width: parent.width;
+                        height: root.lines.length * root.line-height;
+                        y: -root.scroll-offset;
+                        animate y { duration: root.is-user-scrolled ? 0ms : 420ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
                     for line[idx] in root.lines: Rectangle {
                         x: 0;
                         width: parent.width;
-                        y: idx * root.line-height
-                            - root.scroll-offset
-                            + (root.active-line-index >= 0 && idx > root.active-line-index
-                                ? root.active-growth : 0px);
-                        height: idx == root.active-line-index ? root.active-line-height : root.line-height;
+                        y: idx * root.line-height;
+                        height: root.line-height;
                         background: transparent;
                         clip: true;
 
-                        animate y { duration: root.is-user-scrolled ? 0ms : 300ms; easing: cubic-bezier(0.25, 1, 0.5, 1); }
+                        // Subtle left indicator accent on the active line
+                        Rectangle {
+                            x: 6px;
+                            y: (parent.height - self.height) / 2;
+                            width: 3.5px;
+                            height: 28px;
+                            border-radius: 1.75px;
+                            background: Theme.accent-violet;
+                            opacity: idx == root.active-line-index ? 1.0 : 0.0;
+                            animate opacity { duration: 250ms; easing: ease-out; }
+                        }
 
                         // Word-by-word karaoke line
                         if idx == root.active-line-index && root.active-has-words: VerticalLayout {
-                            padding-left: 20px;
+                            padding-left: 24px;
                             padding-right: 20px;
                             alignment: center;
                             spacing: 4px;
@@ -428,10 +538,11 @@ export component NowPlayingView inherits Rectangle {
                                 for word in root.active-words-row1: Text {
                                     text: word.text;
                                     color: word.is-current ? Theme.lyrics-current-word : (word.is-sung ? Theme.lyrics-sung : Theme.lyrics-inactive);
-                                    font-size: 24px;
-                                    font-weight: word.is-sung ? 700 : 500;
+                                    font-size: 22px;
+                                    font-weight: 600;
                                     vertical-alignment: center;
-                                    animate color { duration: 100ms; easing: ease-out; }
+                                    opacity: word.is-current || word.is-sung ? 1.0 : 0.62;
+                                    animate color, opacity { duration: 250ms; easing: ease-out; }
                                 }
                             }
 
@@ -441,17 +552,18 @@ export component NowPlayingView inherits Rectangle {
                                 for word in root.active-words-row2: Text {
                                     text: word.text;
                                     color: word.is-current ? Theme.lyrics-current-word : (word.is-sung ? Theme.lyrics-sung : Theme.lyrics-inactive);
-                                    font-size: 24px;
-                                    font-weight: word.is-sung ? 700 : 500;
+                                    font-size: 22px;
+                                    font-weight: 600;
                                     vertical-alignment: center;
-                                    animate color { duration: 100ms; easing: ease-out; }
+                                    opacity: word.is-current || word.is-sung ? 1.0 : 0.62;
+                                    animate color, opacity { duration: 250ms; easing: ease-out; }
                                 }
                             }
                         }
 
                         // Standard text line
                         if !(idx == root.active-line-index && root.active-has-words): HorizontalLayout {
-                            padding-left: 20px;
+                            padding-left: 24px;
                             padding-right: 20px;
                             alignment: start;
 
@@ -460,12 +572,13 @@ export component NowPlayingView inherits Rectangle {
                                 color: idx == root.active-line-index
                                     ? Theme.lyrics-active
                                     : (np_line_ta.has-hover ? Theme.text-primary : Theme.lyrics-inactive);
-                                font-size: idx == root.active-line-index ? 24px : 17px;
-                                font-weight: idx == root.active-line-index ? 700 : 500;
+                                font-size: 22px;
+                                font-weight: 600;
+                                opacity: idx == root.active-line-index ? 1.0 : 0.62;
                                 wrap: word-wrap;
                                 horizontal-stretch: 1;
                                 vertical-alignment: center;
-                                animate color, font-size { duration: Theme.motion-base; easing: ease-out; }
+                                animate color, opacity { duration: 250ms; easing: ease-out; }
                             }
                         }
 
@@ -480,6 +593,7 @@ export component NowPlayingView inherits Rectangle {
                                 EventResult.accept
                             }
                         }
+                    }
                     }
                 }
 
@@ -505,11 +619,11 @@ export component NowPlayingView inherits Rectangle {
                     height: 34px;
                     width: 156px;
                     border-radius: 17px;
-                    background: np_sync_ta.has-hover ? #7C3AED : #6D28D9;
+                    background: np_sync_ta.has-hover ? Theme.accent-violet-hover : Theme.accent-violet-strong;
                     border-width: 1px;
-                    border-color: #8B5CF6;
+                    border-color: Theme.accent-violet;
                     drop-shadow-blur: 10px;
-                    drop-shadow-color: #000000cc;
+                    drop-shadow-color: Theme.shadow-strong;
 
                     HorizontalLayout {
                         alignment: center;
@@ -518,12 +632,12 @@ export component NowPlayingView inherits Rectangle {
                             source: @image-url("../assets/play.svg");
                             width: 12px;
                             height: 12px;
-                            colorize: #FFFFFF;
+                            colorize: Theme.text-on-accent;
                             y: (parent.height - self.height) / 2;
                         }
                         Text {
                             text: "Jump to current";
-                            color: #FFFFFF;
+                            color: Theme.text-on-accent;
                             font-size: 11px;
                             font-weight: 700;
                             vertical-alignment: center;
@@ -539,15 +653,15 @@ export component NowPlayingView inherits Rectangle {
                 // Per-track Offset Control Toolbar (pinned overlay at the bottom)
                 if root.lines.length > 0: Rectangle {
                     x: (parent.width - self.width) / 2;
-                    y: parent.height - self.height - 8px;
+                    y: parent.height - self.height - 24px;
                     width: 380px;
                     height: 32px;
-                    background: #0B0F19EE;
+                    background: Theme.bg-floating-toolbar;
                     border-radius: 6px;
                     border-width: 1px;
-                    border-color: root.lyrics-offset-ms != 0 ? #38BDF855 : #1E293B;
+                    border-color: root.lyrics-offset-ms != 0 ? Theme.status-plain : Theme.stroke-soft;
                     drop-shadow-blur: 8px;
-                    drop-shadow-color: #00000099;
+                    drop-shadow-color: Theme.shadow-medium;
                     animate border-color { duration: Theme.motion-fast; easing: ease-out; }
 
                     HorizontalLayout {
@@ -569,14 +683,14 @@ export component NowPlayingView inherits Rectangle {
                             }
                             Text {
                                 text: (root.lyrics-offset-ms > 0 ? "+" : "") + root.lyrics-offset-ms + "ms";
-                                color: root.lyrics-offset-ms != 0 ? #38BDF8 : Theme.text-muted;
+                                color: root.lyrics-offset-ms != 0 ? Theme.status-plain : Theme.text-muted;
                                 font-size: 11px;
                                 font-weight: 700;
                                 vertical-alignment: center;
                             }
                             if root.offset-save-status != "": Text {
                                 text: " (" + root.offset-save-status + ")";
-                                color: #10B981;
+                                color: Theme.status-synced;
                                 font-size: 10px;
                                 font-weight: 600;
                                 vertical-alignment: center;
@@ -593,9 +707,9 @@ export component NowPlayingView inherits Rectangle {
                                 width: 38px;
                                 height: 22px;
                                 border-radius: 4px;
-                                background: np_btn_m500.pressed ? #1E293B : (np_btn_m500.has-hover ? #252F3F : #111827);
+                                background: np_btn_m500.pressed ? Theme.bg-active : (np_btn_m500.has-hover ? Theme.control-bg-hover : Theme.control-bg);
                                 border-width: 1px;
-                                border-color: #374151;
+                                border-color: Theme.stroke-strong;
                                 Text { text: "-500"; color: Theme.text-muted; font-size: 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
                                 np_btn_m500 := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-offset(-500); } }
                             }
@@ -605,9 +719,9 @@ export component NowPlayingView inherits Rectangle {
                                 width: 38px;
                                 height: 22px;
                                 border-radius: 4px;
-                                background: np_btn_m100.pressed ? #1E293B : (np_btn_m100.has-hover ? #252F3F : #111827);
+                                background: np_btn_m100.pressed ? Theme.bg-active : (np_btn_m100.has-hover ? Theme.control-bg-hover : Theme.control-bg);
                                 border-width: 1px;
-                                border-color: #374151;
+                                border-color: Theme.stroke-strong;
                                 Text { text: "-100"; color: Theme.text-muted; font-size: 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
                                 np_btn_m100 := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-offset(-100); } }
                             }
@@ -617,9 +731,9 @@ export component NowPlayingView inherits Rectangle {
                                 width: 38px;
                                 height: 22px;
                                 border-radius: 4px;
-                                background: np_btn_p100.pressed ? #1E293B : (np_btn_p100.has-hover ? #252F3F : #111827);
+                                background: np_btn_p100.pressed ? Theme.bg-active : (np_btn_p100.has-hover ? Theme.control-bg-hover : Theme.control-bg);
                                 border-width: 1px;
-                                border-color: #374151;
+                                border-color: Theme.stroke-strong;
                                 Text { text: "+100"; color: Theme.text-muted; font-size: 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
                                 np_btn_p100 := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-offset(100); } }
                             }
@@ -629,9 +743,9 @@ export component NowPlayingView inherits Rectangle {
                                 width: 38px;
                                 height: 22px;
                                 border-radius: 4px;
-                                background: np_btn_p500.pressed ? #1E293B : (np_btn_p500.has-hover ? #252F3F : #111827);
+                                background: np_btn_p500.pressed ? Theme.bg-active : (np_btn_p500.has-hover ? Theme.control-bg-hover : Theme.control-bg);
                                 border-width: 1px;
-                                border-color: #374151;
+                                border-color: Theme.stroke-strong;
                                 Text { text: "+500"; color: Theme.text-muted; font-size: 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
                                 np_btn_p500 := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-offset(500); } }
                             }
@@ -641,9 +755,9 @@ export component NowPlayingView inherits Rectangle {
                                 width: 34px;
                                 height: 22px;
                                 border-radius: 4px;
-                                background: np_btn_rst.pressed ? #2A3342 : (np_btn_rst.has-hover ? #374151 : #1F2937);
+                                background: np_btn_rst.pressed ? Theme.bg-active : (np_btn_rst.has-hover ? Theme.control-bg-hover : Theme.control-bg);
                                 border-width: 1px;
-                                border-color: #4B5563;
+                                border-color: Theme.stroke-strong;
                                 Text { text: "Reset"; color: Theme.text-muted; font-size: 9px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
                                 np_btn_rst := TouchArea { mouse-cursor: pointer; clicked => { root.set-offset(0); } }
                             }
@@ -653,14 +767,15 @@ export component NowPlayingView inherits Rectangle {
                                 width: 58px;
                                 height: 22px;
                                 border-radius: 4px;
-                                background: np_btn_save.pressed ? #047857 : (np_btn_save.has-hover ? #059669 : #065F46);
+                                background: np_btn_save.pressed ? Theme.status-synced : (np_btn_save.has-hover ? Theme.status-synced : Theme.status-synced-bg);
                                 border-width: 1px;
-                                border-color: #10B981;
-                                Text { text: "Write .lrc"; color: #FFFFFF; font-size: 9px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                                border-color: Theme.badge-green-border;
+                                Text { text: "Write .lrc"; color: Theme.text-primary; font-size: 9px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
                                 np_btn_save := TouchArea { mouse-cursor: pointer; clicked => { root.write-offset-to-file(); } }
                             }
                         }
                     }
+
                 }
 
                 // Mode 2: Plain Lyrics
@@ -717,7 +832,7 @@ export component NowPlayingView inherits Rectangle {
                             width: 130px;
                             height: 34px;
                             border-radius: 17px;
-                            background: np_fetch_ta.has-hover ? #9D72FF : Theme.accent-violet;
+                            background: np_fetch_ta.has-hover ? Theme.accent-violet-hover : Theme.accent-violet;
                             animate background { duration: Theme.motion-fast; easing: ease-out; }
 
                             HorizontalLayout {
@@ -728,11 +843,11 @@ export component NowPlayingView inherits Rectangle {
                                     y: (parent.height - self.height) / 2;
                                     width: 14px;
                                     height: 14px;
-                                    colorize: #FFFFFF;
+                                    colorize: Theme.text-on-accent;
                                 }
                                 Text {
                                     text: "Fetch Lyrics";
-                                    color: #FFFFFF;
+                                    color: Theme.text-on-accent;
                                     font-size: 12px;
                                     font-weight: 600;
                                     vertical-alignment: center;
@@ -744,6 +859,17 @@ export component NowPlayingView inherits Rectangle {
                                 clicked => { root.fetch-lyrics(); }
                             }
                         }
+                    }
+
+                    if root.action-status != "": Text {
+                        text: root.action-status;
+                        color: root.action-is-error
+                            ? Theme.status-missing
+                            : (root.action-is-busy ? Theme.accent-violet-bright : Theme.status-synced);
+                        font-size: 12px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
                     }
                 }
             }

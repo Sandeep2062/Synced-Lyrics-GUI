@@ -130,6 +130,10 @@ pub(crate) fn apply_settings_to_ui(window: &MainWindow, settings: &AppSettings) 
     window.set_settings_cache_period_idx(cache_idx);
     window.set_settings_scan_on_startup(settings.scan_on_startup);
     window.set_settings_backup_before_overwrite(settings.backup_lyrics_before_overwrite);
+    window.set_is_dark(settings.is_dark);
+    window.set_settings_embed_lyrics_in_tags(settings.embed_lyrics_in_tags);
+    window.set_repeat_mode(i32::from(settings.repeat_mode.min(2)));
+    window.set_shuffle_enabled(settings.shuffle_enabled);
 }
 
 // ---------------------------------------------------------------------------
@@ -163,6 +167,10 @@ pub(crate) fn wire_settings_and_updates(window: &MainWindow) {
                 window_height: 820,
                 scan_on_startup: w.get_settings_scan_on_startup(),
                 backup_lyrics_before_overwrite: w.get_settings_backup_before_overwrite(),
+                is_dark: w.get_is_dark(),
+                embed_lyrics_in_tags: w.get_settings_embed_lyrics_in_tags(),
+                repeat_mode: w.get_repeat_mode().clamp(0, 2) as u8,
+                shuffle_enabled: w.get_shuffle_enabled(),
             };
             let status = match save_settings(&settings) {
                 Ok(()) => "Saved".to_string(),
@@ -218,5 +226,14 @@ mod tests {
         // A tag we cannot parse must never report a phantom update.
         assert!(!version_is_newer("1.1.0-beta.1", "1.0.0"));
         assert!(!version_is_newer("", "1.0.0"));
+    }
+
+    #[test]
+    fn appearance_and_tag_defaults_match_the_settings_model() {
+        // The window defaults and `AppSettings::default()` must agree, or the
+        // first launch would silently drop the user's persisted appearance.
+        let defaults = AppSettings::default();
+        assert!(defaults.is_dark);
+        assert!(!defaults.embed_lyrics_in_tags);
     }
 }

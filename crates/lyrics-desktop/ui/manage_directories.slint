@@ -10,15 +10,20 @@ import { IconButton } from "components.slint";
 // one folder exists.
 export component ManageDirectoriesDialog inherits Rectangle {
     in-out property <[string]> directories: [];
+    /// Set while a folder is being scanned so the footer can disable "Rescan".
+    in property <bool> directories-scanning: false;
+    /// Short status line shown under the header ("Scanning …", "Scanned N track(s).").
+    in property <string> directories-scan-status: "";
     /// When there is no folder yet there is nothing to go back to, so the
     /// dialog offers no way out — only "Add Music Folder".
     private property <bool> has-directories: root.directories.length > 0;
 
+    callback rescan();
     callback add-directory();
     callback remove-directory(int);
     callback close();
 
-    background: Theme.is-dark ? #000000B0 : #0F172A60;
+    background: Theme.scrim-strong;
 
     // Swallows every click that misses the card, so the window behind this
     // overlay cannot be operated while it is open.
@@ -36,6 +41,7 @@ export component ManageDirectoriesDialog inherits Rectangle {
         border-radius: Theme.radius-lg;
         border-width: 1px;
         border-color: Theme.stroke-strong;
+        clip: true;
 
         VerticalLayout {
             padding: 20px;
@@ -76,8 +82,8 @@ export component ManageDirectoriesDialog inherits Rectangle {
                     icon: @image-url("../assets/close.svg");
                     icon-size: 14px;
                     icon-color: Theme.text-muted;
-                    icon-hover-color: #FF4D6D;
-                    hover-border: #E11D48;
+                    icon-hover-color: Theme.accent-red;
+                    hover-border: Theme.accent-red-strong;
                     clicked => { root.close(); }
                 }
             }
@@ -85,6 +91,43 @@ export component ManageDirectoriesDialog inherits Rectangle {
             Rectangle {
                 height: 1px;
                 background: Theme.divider;
+            }
+
+            // Scan status. Stays hidden until a scan has been started so the
+            // empty state keeps its room.
+            if root.directories-scanning || root.directories-scan-status != "": Rectangle {
+                height: 26px;
+                border-radius: Theme.radius-sm;
+                background: Theme.bg-hover;
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 8px;
+
+                    Image {
+                        source: @image-url("../assets/refresh.svg");
+                        width: 12px;
+                        height: 12px;
+                        y: (parent.height - self.height) / 2;
+                        colorize: Theme.accent-violet;
+                    }
+
+                    Rectangle {
+                        width: 460px;
+                        height: 100%;
+                        clip: true;
+
+                        Text {
+                            width: 100%;
+                            text: root.directories-scan-status;
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
+                }
             }
 
             // Folder list
@@ -111,23 +154,29 @@ export component ManageDirectoriesDialog inherits Rectangle {
                             y: (parent.height - self.height) / 2;
                         }
 
-                        Text {
-                            horizontal-stretch: 1;
-                            min-width: 0px;
-                            text: dir;
-                            color: Theme.text-muted;
-                            font-size: 12px;
-                            vertical-alignment: center;
-                            overflow: elide;
+                        Rectangle {
+                            width: 360px;
+                            clip: true;
+
+                            Text {
+                                width: 100%;
+                                text: dir;
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                                overflow: elide;
+                            }
                         }
+
+                        Rectangle { horizontal-stretch: 1; }
 
                         IconButton {
                             icon: @image-url("../assets/close.svg");
                             button-size: 28px;
                             icon-size: 12px;
                             icon-color: Theme.text-dim;
-                            icon-hover-color: #FF4D6D;
-                            hover-border: #E11D48;
+                            icon-hover-color: Theme.accent-red;
+                            hover-border: Theme.accent-red-strong;
                             clicked => { root.remove-directory(i); }
                         }
                     }
@@ -170,9 +219,54 @@ export component ManageDirectoriesDialog inherits Rectangle {
             // Footer
             HorizontalLayout {
                 height: 34px;
-                spacing: 12px;
+                spacing: 10px;
 
                 Rectangle { horizontal-stretch: 1; }
+
+                if root.has-directories: Rectangle {
+                    width: 108px;
+                    height: 34px;
+                    border-radius: 17px;
+                    opacity: root.directories-scanning ? 0.55 : 1;
+                    background: rescan_ta.pressed
+                        ? Theme.accent-violet-soft
+                        : (rescan_ta.has-hover && !root.directories-scanning
+                            ? Theme.bg-hover
+                            : transparent);
+                    border-width: 1px;
+                    border-color: rescan_ta.has-hover && !root.directories-scanning
+                        ? Theme.stroke-hover
+                        : Theme.stroke-strong;
+                    animate background, border-color, opacity {
+                        duration: Theme.motion-fast;
+                        easing: ease-out;
+                    }
+
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        Image {
+                            source: @image-url("../assets/refresh.svg");
+                            y: (parent.height - self.height) / 2;
+                            width: 13px;
+                            height: 13px;
+                            colorize: Theme.text-muted;
+                        }
+                        Text {
+                            text: root.directories-scanning ? "Scanning…" : "Rescan";
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    rescan_ta := TouchArea {
+                        enabled: !root.directories-scanning;
+                        mouse-cursor: root.directories-scanning ? default : pointer;
+                        clicked => { if !root.directories-scanning { root.rescan(); } }
+                    }
+                }
 
                 Rectangle {
                     width: 168px;
@@ -180,7 +274,7 @@ export component ManageDirectoriesDialog inherits Rectangle {
                     border-radius: 17px;
                     background: add_ta.pressed
                         ? Theme.accent-violet-strong
-                        : (add_ta.has-hover ? #9D72FF : Theme.accent-violet);
+                        : (add_ta.has-hover ? Theme.accent-violet-hover : Theme.accent-violet);
                     animate background { duration: Theme.motion-fast; easing: ease-out; }
 
                     HorizontalLayout {
@@ -191,11 +285,11 @@ export component ManageDirectoriesDialog inherits Rectangle {
                             y: (parent.height - self.height) / 2;
                             width: 15px;
                             height: 15px;
-                            colorize: #FFFFFF;
+                            colorize: Theme.text-on-accent;
                         }
                         Text {
                             text: "Add Music Folder";
-                            color: #FFFFFF;
+                            color: Theme.text-on-accent;
                             font-size: 12px;
                             font-weight: 700;
                             vertical-alignment: center;
@@ -205,6 +299,37 @@ export component ManageDirectoriesDialog inherits Rectangle {
                     add_ta := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { root.add-directory(); }
+                    }
+                }
+
+                if root.has-directories: Rectangle {
+                    width: 84px;
+                    height: 34px;
+                    border-radius: 17px;
+                    background: done_ta.pressed
+                        ? Theme.bg-card-active
+                        : (done_ta.has-hover ? Theme.bg-hover : transparent);
+                    border-width: 1px;
+                    border-color: done_ta.has-hover ? Theme.stroke-hover : Theme.stroke-strong;
+                    animate background, border-color {
+                        duration: Theme.motion-fast;
+                        easing: ease-out;
+                    }
+
+                    HorizontalLayout {
+                        alignment: center;
+                        Text {
+                            text: "Done";
+                            color: Theme.text-primary;
+                            font-size: 12px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    done_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.close(); }
                     }
                 }
             }

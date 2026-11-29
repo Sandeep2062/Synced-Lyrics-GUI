@@ -26,7 +26,8 @@ pub use config::{app_data_dir, load_settings, save_settings, AppSettings, Config
 pub use db::{BatchJobItemDraft, BatchJobItemRecord, BatchJobRecord, LibraryDb, RepositoryError};
 pub use diff::{compute_line_diff, generate_unified_diff, DiffLine, DiffLineType};
 pub use download::{
-    download_track, download_track_dry_run, download_track_with_options, DownloadError,
+    collect_all_candidates, collect_all_candidates_with_events, download_track,
+    download_track_dry_run, download_track_with_options, provider_cooldown_summary, DownloadError,
     DownloadEvent, DownloadOptions, DownloadOutcome, ScoredCandidate,
 };
 pub use fs::{backup_lyrics_file, write_atomic, write_atomic_with_backup, FileStoreError};
@@ -39,9 +40,10 @@ pub use health::{
     HealthCategory, HealthIssue, HealthStats,
 };
 pub use identify::{
-    apply_tag_suggestion, identify_track, identify_via_lrclib_search, match_filename_against_tags,
-    parse_filename, rank_lrclib_candidates, track_needs_identification, FilenamePattern,
-    IdentificationSuggestion, ParsedFilename, TagWriteError,
+    apply_tag_suggestion, embed_lyrics_in_audio_tags, identify_track, identify_via_lrclib_search,
+    match_filename_against_tags, parse_filename, rank_lrclib_candidates,
+    track_needs_identification, FilenamePattern, IdentificationSuggestion, ParsedFilename,
+    TagWriteError,
 };
 pub use lrc::{
     apply_offset_tag, audit_lrc, find_active_line_index, find_active_word_index, is_synced,
