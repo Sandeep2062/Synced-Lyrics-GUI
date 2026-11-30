@@ -459,6 +459,8 @@ export component MainWindow inherits Window {
     in-out property <string> tracks-summary: "";
     in-out property <int> tracks-sort-mode: 0;
     in-out property <bool> tracks-sort-ascending: true;
+    // Provider the row Fetch/Search actions target ("all" or a single key).
+    in-out property <string> track-search-platform: "all";
     
     callback select-track(int);
     callback play-track(int);
@@ -511,6 +513,22 @@ export component MainWindow inherits Window {
     in-out property <bool> settings-scan-on-startup: false;
     in-out property <bool> settings-backup-before-overwrite: true;
     in-out property <bool> settings-embed-lyrics-in-tags: false;
+    // Live per-provider quota text, refreshed from the core rate limiters.
+    in-out property <string> quota-lrclib-limit: "Limit: 120/min · Unlimited/day";
+    in-out property <string> quota-lrclib-remaining: "Remaining: 120/min";
+    in-out property <bool> quota-lrclib-exhausted: false;
+    in-out property <string> quota-musixmatch-limit: "Limit: 40/min · Unlimited/day";
+    in-out property <string> quota-musixmatch-remaining: "Remaining: 40/min";
+    in-out property <bool> quota-musixmatch-exhausted: false;
+    in-out property <string> quota-netease-limit: "Limit: 90/min · Unlimited/day";
+    in-out property <string> quota-netease-remaining: "Remaining: 90/min";
+    in-out property <bool> quota-netease-exhausted: false;
+    in-out property <string> quota-megalobiz-limit: "Limit: 30/min · 1,000/day";
+    in-out property <string> quota-megalobiz-remaining: "Remaining: 30/min · 1,000/day";
+    in-out property <bool> quota-megalobiz-exhausted: false;
+    in-out property <string> quota-genius-limit: "Limit: 60/min · Unlimited/day";
+    in-out property <string> quota-genius-remaining: "Remaining: 60/min";
+    in-out property <bool> quota-genius-exhausted: false;
     in-out property <string> settings-status: "";
     in-out property <string> updates-status: "";
     in-out property <bool> updates-checking: false;
@@ -687,6 +705,11 @@ export component MainWindow inherits Window {
     in-out property <bool> batch-is-paused: false;
     in-out property <bool> batch-is-finished: false;
     in-out property <bool> batch-pill-dismissed: false;
+    // Which provider the batch searches ("all" or a lowercase provider key).
+    in-out property <string> batch-selected-provider: "all";
+    // Live limit/remaining line for the selected provider during a run.
+    in-out property <string> batch-live-quota: "";
+    in-out property <bool> batch-live-quota-exhausted: false;
 
     // The finished pill is informational, so it fades away on its own. Reset on
     // every change so a later run always gets its full read window.
@@ -766,6 +789,7 @@ export component MainWindow inherits Window {
                     summary: root.tracks-summary;
                     sort-mode <=> root.tracks-sort-mode;
                     sort-ascending <=> root.tracks-sort-ascending;
+                    selected-platform <=> root.track-search-platform;
                     select-track(idx) => { root.select-track(idx); }
                     play-track(idx) => { root.play-track(idx); }
                     fetch-track(idx) => { root.fetch-track(idx); }
@@ -860,6 +884,21 @@ export component MainWindow inherits Window {
                     // SettingsView alias `Theme.is-dark`, so one toggle repaints
                     // the whole window and reads back through `get_is_dark()`.
                     embed-lyrics-in-tags <=> root.settings-embed-lyrics-in-tags;
+                    quota-lrclib-limit: root.quota-lrclib-limit;
+                    quota-lrclib-remaining: root.quota-lrclib-remaining;
+                    quota-lrclib-exhausted: root.quota-lrclib-exhausted;
+                    quota-musixmatch-limit: root.quota-musixmatch-limit;
+                    quota-musixmatch-remaining: root.quota-musixmatch-remaining;
+                    quota-musixmatch-exhausted: root.quota-musixmatch-exhausted;
+                    quota-netease-limit: root.quota-netease-limit;
+                    quota-netease-remaining: root.quota-netease-remaining;
+                    quota-netease-exhausted: root.quota-netease-exhausted;
+                    quota-megalobiz-limit: root.quota-megalobiz-limit;
+                    quota-megalobiz-remaining: root.quota-megalobiz-remaining;
+                    quota-megalobiz-exhausted: root.quota-megalobiz-exhausted;
+                    quota-genius-limit: root.quota-genius-limit;
+                    quota-genius-remaining: root.quota-genius-remaining;
+                    quota-genius-exhausted: root.quota-genius-exhausted;
                     settings-status: root.settings-status;
                     updates-status: root.updates-status;
                     updates-checking: root.updates-checking;
@@ -975,6 +1014,10 @@ export component MainWindow inherits Window {
                 y: 0;
                 width: 100%;
                 height: 100%;
+                // The queue drawer is declared above this stage in the same
+                // container, so without an explicit z the stage would paint
+                // underneath an open drawer and let its rows take the clicks.
+                z: 20;
                 is-open: root.now-playing-visible;
                 track-title: root.track-title;
                 track-artist: root.track-subtitle;
@@ -1026,8 +1069,10 @@ export component MainWindow inherits Window {
             }
         }
         
-        // Row 2: PlayerBar
-        PlayerBar {
+        // Row 2: PlayerBar. Hidden while the Now Playing stage is open: the stage
+        // already shows the cover, title, transport, waveform, timings and
+        // volume, so the bar underneath was pure duplication taking screen space.
+        if !root.now-playing-visible: PlayerBar {
             track-title: root.track-title;
             track-subtitle: root.track-subtitle;
             position-text: root.position-text;
@@ -1235,6 +1280,26 @@ export component MainWindow inherits Window {
         is-paused: root.batch-is-paused;
         is-finished: root.batch-is-finished;
 
+        selected-provider <=> root.batch-selected-provider;
+        musixmatch-has-key: root.settings-musixmatch-key != "";
+        quota-lrclib-limit: root.quota-lrclib-limit;
+        quota-lrclib-remaining: root.quota-lrclib-remaining;
+        quota-lrclib-exhausted: root.quota-lrclib-exhausted;
+        quota-musixmatch-limit: root.quota-musixmatch-limit;
+        quota-musixmatch-remaining: root.quota-musixmatch-remaining;
+        quota-musixmatch-exhausted: root.quota-musixmatch-exhausted;
+        quota-netease-limit: root.quota-netease-limit;
+        quota-netease-remaining: root.quota-netease-remaining;
+        quota-netease-exhausted: root.quota-netease-exhausted;
+        quota-megalobiz-limit: root.quota-megalobiz-limit;
+        quota-megalobiz-remaining: root.quota-megalobiz-remaining;
+        quota-megalobiz-exhausted: root.quota-megalobiz-exhausted;
+        quota-genius-limit: root.quota-genius-limit;
+        quota-genius-remaining: root.quota-genius-remaining;
+        quota-genius-exhausted: root.quota-genius-exhausted;
+        live-quota-text: root.batch-live-quota;
+        live-quota-exhausted: root.batch-live-quota-exhausted;
+
         close => { root.batch-close(); }
         start-mode(m) => { root.batch-start-mode(m); }
         pause-resume => { root.batch-pause-resume(); }
@@ -1260,6 +1325,22 @@ export component MainWindow inherits Window {
         search-artist <=> root.chooser-search-artist;
         search-album <=> root.chooser-search-album;
         selected-platform <=> root.chooser-selected-platform;
+        musixmatch-has-key: root.settings-musixmatch-key != "";
+        quota-lrclib-limit: root.quota-lrclib-limit;
+        quota-lrclib-remaining: root.quota-lrclib-remaining;
+        quota-lrclib-exhausted: root.quota-lrclib-exhausted;
+        quota-musixmatch-limit: root.quota-musixmatch-limit;
+        quota-musixmatch-remaining: root.quota-musixmatch-remaining;
+        quota-musixmatch-exhausted: root.quota-musixmatch-exhausted;
+        quota-netease-limit: root.quota-netease-limit;
+        quota-netease-remaining: root.quota-netease-remaining;
+        quota-netease-exhausted: root.quota-netease-exhausted;
+        quota-megalobiz-limit: root.quota-megalobiz-limit;
+        quota-megalobiz-remaining: root.quota-megalobiz-remaining;
+        quota-megalobiz-exhausted: root.quota-megalobiz-exhausted;
+        quota-genius-limit: root.quota-genius-limit;
+        quota-genius-remaining: root.quota-genius-remaining;
+        quota-genius-exhausted: root.quota-genius-exhausted;
         is-searching: root.chooser-is-searching;
         is-applying: root.chooser-is-applying;
         search-status: root.chooser-search-status;

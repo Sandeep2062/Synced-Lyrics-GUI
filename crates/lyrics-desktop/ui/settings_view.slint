@@ -8,13 +8,28 @@ component ProviderCard inherits Rectangle {
     in property <string> type-tag: "";
     in property <string> auth-tag: "";
     in property <string> description: "";
+    in property <string> limit-text: "";
+    in property <string> remaining-text: "";
+    in property <bool> quota-exhausted: false;
+    in property <bool> can-use-only: true;
     callback toggled(bool);
+    callback use-only();
 
     background: row_ta.has-hover ? Theme.bg-sunken-hover : Theme.bg-sunken;
     border-radius: 8px;
     border-width: 1px;
     border-color: root.checked ? Theme.badge-green-border : (row_ta.has-hover ? Theme.stroke-strong : Theme.stroke-soft);
     animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+    // Declared before the content so the card-wide hit area sits *behind* the
+    // toggle and the "Only" pill and cannot swallow their clicks.
+    row_ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
 
     HorizontalLayout {
         padding-left: 14px;
@@ -92,11 +107,73 @@ component ProviderCard inherits Rectangle {
                 font-size: 11px;
                 overflow: elide;
             }
+
+            // Live quota line: the configured limit (dim) followed by how much
+            // is left right now. When the provider is exhausted the remainder
+            // switches to the warning tone so a spent quota is obvious.
+            if root.limit-text != "" || root.remaining-text != "": HorizontalLayout {
+                width: 100%;
+                spacing: 10px;
+                alignment: start;
+
+                if root.limit-text != "": Text {
+                    text: root.limit-text;
+                    color: Theme.text-dim;
+                    font-size: 10px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    min-width: 0px;
+                }
+
+                if root.remaining-text != "": Text {
+                    text: root.remaining-text;
+                    color: root.quota-exhausted ? Theme.status-missing : Theme.text-muted;
+                    font-size: 10px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                }
+            }
         }
 
         HorizontalLayout {
             spacing: 8px;
             alignment: center;
+
+            // "Only" quick-solo: keep just this provider enabled.
+            Rectangle {
+                height: 22px;
+                border-radius: 11px;
+                background: only_ta.pressed
+                    ? Theme.bg-active
+                    : (only_ta.has-hover ? Theme.bg-hover : Theme.control-bg);
+                border-width: 1px;
+                border-color: only_ta.has-hover ? Theme.stroke-strong : Theme.control-border;
+                opacity: root.can-use-only ? 1.0 : 0.45;
+                animate background, border-color, opacity { duration: Theme.motion-fast; easing: ease-out; }
+
+                HorizontalLayout {
+                    padding-left: 9px;
+                    padding-right: 9px;
+                    alignment: center;
+                    Text {
+                        text: "Only";
+                        color: root.can-use-only ? Theme.text-primary : Theme.text-dim;
+                        font-size: 10px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                }
+
+                only_ta := TouchArea {
+                    enabled: root.can-use-only;
+                    mouse-cursor: root.can-use-only ? pointer : default;
+                    clicked => { root.use-only(); }
+                }
+            }
 
             Text {
                 text: root.checked ? "ON" : "OFF";
@@ -112,14 +189,6 @@ component ProviderCard inherits Rectangle {
                 checked <=> root.checked;
                 toggled(v) => { root.toggled(v); }
             }
-        }
-    }
-
-    row_ta := TouchArea {
-        mouse-cursor: pointer;
-        clicked => {
-            root.checked = !root.checked;
-            root.toggled(root.checked);
         }
     }
 }
@@ -143,6 +212,25 @@ export component SettingsView inherits Rectangle {
     // immediately; the Rust side persists it on every toggle.
     in-out property <bool> is-dark <=> Theme.is-dark;
     in-out property <bool> embed-lyrics-in-tags: false;
+
+    // Live per-provider quota, refreshed by the Rust side once a second. Each
+    // provider has its own three properties (rather than one array) so an empty
+    // or unpopulated model can never index out of bounds in tests or snapshots.
+    in-out property <string> quota-lrclib-limit: "Limit: 120/min · Unlimited/day";
+    in-out property <string> quota-lrclib-remaining: "Remaining: 120/min";
+    in-out property <bool> quota-lrclib-exhausted: false;
+    in-out property <string> quota-musixmatch-limit: "Limit: 40/min · Unlimited/day";
+    in-out property <string> quota-musixmatch-remaining: "Remaining: 40/min";
+    in-out property <bool> quota-musixmatch-exhausted: false;
+    in-out property <string> quota-netease-limit: "Limit: 90/min · Unlimited/day";
+    in-out property <string> quota-netease-remaining: "Remaining: 90/min";
+    in-out property <bool> quota-netease-exhausted: false;
+    in-out property <string> quota-megalobiz-limit: "Limit: 30/min · 1,000/day";
+    in-out property <string> quota-megalobiz-remaining: "Remaining: 30/min · 1,000/day";
+    in-out property <bool> quota-megalobiz-exhausted: false;
+    in-out property <string> quota-genius-limit: "Limit: 60/min · Unlimited/day";
+    in-out property <string> quota-genius-remaining: "Remaining: 60/min";
+    in-out property <bool> quota-genius-exhausted: false;
 
     // Shown next to the save button ("Saved", "Saving…") and next to the update
     // button ("Up to date", "v1.2.0 available").
@@ -274,8 +362,19 @@ export component SettingsView inherits Rectangle {
                         type-tag: "Synced + Plain";
                         auth-tag: "Free Public API";
                         description: "Fast, open-source database with community-contributed timestamped LRC lyrics.";
+                        limit-text: root.quota-lrclib-limit;
+                        remaining-text: root.quota-lrclib-remaining;
+                        quota-exhausted: root.quota-lrclib-exhausted;
                         checked <=> root.enable-lrclib;
                         toggled(v) => { root.save-settings(); }
+                        use-only => {
+                            root.enable-lrclib = true;
+                            root.enable-musixmatch = false;
+                            root.enable-netease = false;
+                            root.enable-megalobiz = false;
+                            root.enable-genius = false;
+                            root.save-settings();
+                        }
                     }
 
                     ProviderCard {
@@ -285,10 +384,24 @@ export component SettingsView inherits Rectangle {
                         description: root.musixmatch-key != ""
                             ? "Active with custom API key. Queries official Musixmatch API."
                             : "Disabled: Upstream anonymous desktop token retired by Musixmatch. Enter an API key below to enable.";
+                        limit-text: root.quota-musixmatch-limit;
+                        remaining-text: root.quota-musixmatch-remaining;
+                        quota-exhausted: root.quota-musixmatch-exhausted;
+                        can-use-only: root.musixmatch-key != "";
                         checked: root.musixmatch-key != "" && root.enable-musixmatch;
                         toggled(v) => {
                             if (root.musixmatch-key != "") {
                                 root.enable-musixmatch = v;
+                                root.save-settings();
+                            }
+                        }
+                        use-only => {
+                            if (root.musixmatch-key != "") {
+                                root.enable-lrclib = false;
+                                root.enable-musixmatch = true;
+                                root.enable-netease = false;
+                                root.enable-megalobiz = false;
+                                root.enable-genius = false;
                                 root.save-settings();
                             }
                         }
@@ -299,8 +412,19 @@ export component SettingsView inherits Rectangle {
                         type-tag: "Synced + Plain";
                         auth-tag: "Free Public API";
                         description: "Extensive international and Asian catalog with timestamped synchronized lyrics.";
+                        limit-text: root.quota-netease-limit;
+                        remaining-text: root.quota-netease-remaining;
+                        quota-exhausted: root.quota-netease-exhausted;
                         checked <=> root.enable-netease;
                         toggled(v) => { root.save-settings(); }
+                        use-only => {
+                            root.enable-lrclib = false;
+                            root.enable-musixmatch = false;
+                            root.enable-netease = true;
+                            root.enable-megalobiz = false;
+                            root.enable-genius = false;
+                            root.save-settings();
+                        }
                     }
 
                     ProviderCard {
@@ -308,8 +432,19 @@ export component SettingsView inherits Rectangle {
                         type-tag: "Synced LRC";
                         auth-tag: "Free Public API (v1)";
                         description: "Official REST API delivering community-contributed timestamped synchronized LRC files.";
+                        limit-text: root.quota-megalobiz-limit;
+                        remaining-text: root.quota-megalobiz-remaining;
+                        quota-exhausted: root.quota-megalobiz-exhausted;
                         checked <=> root.enable-megalobiz;
                         toggled(v) => { root.save-settings(); }
+                        use-only => {
+                            root.enable-lrclib = false;
+                            root.enable-musixmatch = false;
+                            root.enable-netease = false;
+                            root.enable-megalobiz = true;
+                            root.enable-genius = false;
+                            root.save-settings();
+                        }
                     }
 
                     ProviderCard {
@@ -317,8 +452,19 @@ export component SettingsView inherits Rectangle {
                         type-tag: "Plain Text";
                         auth-tag: root.genius-token != "" ? "Token Configured" : "Public Web Search";
                         description: "Massive library for plain lyrics. Uses public web search when no token is set (optional token helps if Cloudflare blocks your network).";
+                        limit-text: root.quota-genius-limit;
+                        remaining-text: root.quota-genius-remaining;
+                        quota-exhausted: root.quota-genius-exhausted;
                         checked <=> root.enable-genius;
                         toggled(v) => { root.save-settings(); }
+                        use-only => {
+                            root.enable-lrclib = false;
+                            root.enable-musixmatch = false;
+                            root.enable-netease = false;
+                            root.enable-megalobiz = false;
+                            root.enable-genius = true;
+                            root.save-settings();
+                        }
                     }
                 }
             }

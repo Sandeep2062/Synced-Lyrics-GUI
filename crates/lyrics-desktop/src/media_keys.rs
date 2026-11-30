@@ -86,6 +86,18 @@ pub(crate) fn spawn_media_key_listener(window: slint::Weak<MainWindow>) {
     macos::spawn(window);
 }
 
+/// Publish the player bar's state to the platform media service.
+///
+/// Called from the playback timer, which is the only place that sees the
+/// position, duration and play state update together. Windows and macOS handle
+/// their own state through the OS APIs, so this is Linux-only for now.
+pub(crate) fn sync_playback_state(window: &MainWindow) {
+    #[cfg(target_os = "linux")]
+    mpris::sync_from_ui(window);
+    #[cfg(not(target_os = "linux"))]
+    let _ = window;
+}
+
 #[cfg(windows)]
 mod windows {
     use super::{send_to_ui, MediaAction};
@@ -139,13 +151,259 @@ mod mpris {
     use super::{send_to_ui, MediaAction};
     use crate::MainWindow;
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+    use std::sync::{Mutex, OnceLock};
     use zbus::blocking::connection;
     use zbus::interface;
-    use zbus::zvariant::OwnedValue;
+    use zbus::zvariant::{OwnedValue, Value};
 
     /// The well-known name desktop environments discover the player under.
     const BUS_NAME: &str = "org.mpris.MediaPlayer2.lyrics_desktop";
     const OBJECT_PATH: &str = "/org/mpris/MediaPlayer2";
+    const PLAYER_INTERFACE: &str = "org.mpris.MediaPlayer2.Player";
+
+    /// Playback state shared with the exported properties.
+    ///
+    /// Desktop media widgets and MPRIS multiplexers decide whether to show a
+    /// player at all from `PlaybackStatus`/`Metadata`, and emit
+    /// `PropertiesChanged` to react to them. Before this existed the interface
+    /// answered `Stopped` with empty metadata forever, so nothing ever listed
+    /// the app and media keys had no player to route to.
+    #[derive(Default)]
+    struct PlayerSnapshot {
+        /// 0 = Stopped, 1 = Playing, 2 = Paused.
+        status: AtomicU8,
+        position_ms: AtomicU64,
+        duration_ms: AtomicU64,
+        last_emitted_position_ms: AtomicU64,
+        title: Mutex<String>,
+        artist: Mutex<String>,
+        album: Mutex<String>,
+        /// `<audio path>\x1f<title>` of the currently published track.
+        track_key: Mutex<String>,
+        /// Bumped whenever a new track is loaded so MPRIS exposes a fresh
+        /// `mpris:trackid` rather than seeking the widget to the old song.
+        track_serial: AtomicU64,
+    }
+
+    static SNAPSHOT: OnceLock<PlayerSnapshot> = OnceLock::new();
+
+    fn snapshot() -> &'static PlayerSnapshot {
+        SNAPSHOT.get_or_init(PlayerSnapshot::default)
+    }
+
+    fn status_str(raw: u8) -> &'static str {
+        match raw {
+            1 => "Playing",
+            2 => "Paused",
+            _ => "Stopped",
+        }
+    }
+
+    fn counter_secs(raw: u64) -> i64 {
+        // Snapshots are stored as milliseconds; MPRIS reports whole seconds.
+        (raw / 1000) as i64
+    }
+
+    /// Build the `Metadata` dictionary desktop widgets read song info from.
+    /// Every entry is required for the player to be listed as a real track.
+    fn metadata_dict() -> HashMap<String, OwnedValue> {
+        let snap = snapshot();
+        let title = snap.title.lock().map(|v| v.clone()).unwrap_or_default();
+        let artist = snap.artist.lock().map(|v| v.clone()).unwrap_or_default();
+        let album = snap.album.lock().map(|v| v.clone()).unwrap_or_default();
+        let duration_us = snap.duration_ms.load(Ordering::Relaxed) as i64 * 1000;
+        let serial = snap.track_serial.load(Ordering::Relaxed);
+
+        let mut metadata: HashMap<String, OwnedValue> = HashMap::new();
+        if let Ok(object_path) =
+            zbus::zvariant::ObjectPath::try_from(format!("{OBJECT_PATH}/track/{serial}"))
+        {
+            metadata.insert("mpris:trackid".into(), OwnedValue::from(object_path));
+        }
+        metadata.insert("mpris:length".into(), OwnedValue::from(duration_us));
+        metadata.insert(
+            "xesam:title".into(),
+            OwnedValue::from(zbus::zvariant::Str::from(title.as_str())),
+        );
+        if let Ok(artists) = OwnedValue::try_from(Value::from(vec![artist.as_str()])) {
+            metadata.insert("xesam:artist".into(), artists);
+        }
+        metadata.insert(
+            "xesam:album".into(),
+            OwnedValue::from(zbus::zvariant::Str::from(album.as_str())),
+        );
+        metadata
+    }
+
+    /// Publish the current state to every MPRIS client.
+    ///
+    /// `PropertiesChanged` is what actually makes the desktop media widget and
+    /// key router notice the player; the property getters alone are only read
+    /// once at discovery.
+    fn emit_changed(connection: &connection::Connection) {
+        let snap = snapshot();
+        let status = status_str(snap.status.load(Ordering::Relaxed));
+        let mut changed: HashMap<&str, Value<'_>> = HashMap::new();
+        changed.insert("PlaybackStatus", Value::from(status));
+        changed.insert("Metadata", Value::from(metadata_dict()));
+        changed.insert(
+            "Position",
+            Value::from(counter_secs(snap.position_ms.load(Ordering::Relaxed))),
+        );
+        if let Err(error) = connection.emit_signal(
+            None::<&str>,
+            OBJECT_PATH,
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+            &(PLAYER_INTERFACE, changed, Vec::<&str>::new()),
+        ) {
+            eprintln!("media keys: could not announce playback state: {error}");
+        }
+    }
+
+    /// Mirror the player bar into the MPRIS snapshot and notify clients.
+    ///
+    /// Runs on the playback timer, so it is cheap and only emits when the
+    /// status or track identity actually changes. Position is refreshed on
+    /// every status change; widgets poll or interpolate it themselves.
+    pub(super) fn sync_from_ui(window: &MainWindow) {
+        let Some(connection) = CONNECTION.get() else {
+            return;
+        };
+        let snap = snapshot();
+
+        let has_track = window.get_has_track();
+        // Stop clears the playing path while leaving the track metadata on
+        // screen, so a stopped player must report Stopped even though a title is
+        // still displayed. Anything loaded but not playing stays "Paused" so
+        // desktop widgets keep showing (and routing to) the current song instead
+        // of dropping the app the moment it is paused.
+        let playing_path = window.get_playing_path();
+        let status: u8 = if !has_track || playing_path.is_empty() {
+            0
+        } else if window.get_is_playing() {
+            1
+        } else {
+            2
+        };
+
+        let title = window.get_track_title();
+        let (artist, album) = split_subtitle(
+            window.get_track_subtitle().as_str(),
+            &window.get_track_album(),
+        );
+        let duration_ms = (secs_from_text(window.get_duration_text().as_str()) * 1000.0) as u64;
+        let position_ms = (window.get_seek_position() as f64
+            * secs_from_text(window.get_duration_text().as_str())
+            * 1000.0) as u64;
+
+        // Metadata identity: the file path is what actually changes when the
+        // user picks a different song, so it decides `mpris:trackid`.
+        let key = format!("{}\u{1f}{}", playing_path, title);
+        let track_changed = {
+            let mut previous = snap.track_key.lock().expect("track key lock");
+            if *previous == key {
+                false
+            } else {
+                *previous = key;
+                true
+            }
+        };
+
+        if let Ok(mut slot) = snap.title.lock() {
+            *slot = title.to_string();
+        }
+        if let Ok(mut slot) = snap.artist.lock() {
+            *slot = artist;
+        }
+        if let Ok(mut slot) = snap.album.lock() {
+            *slot = album;
+        }
+        snap.duration_ms.store(duration_ms, Ordering::Relaxed);
+        snap.position_ms.store(position_ms, Ordering::Relaxed);
+
+        let previous_status = snap.status.swap(status, Ordering::Relaxed);
+        if track_changed {
+            snap.track_serial.fetch_add(1, Ordering::Relaxed);
+        }
+
+        if track_changed || previous_status != status {
+            emit_changed(connection);
+            snap.last_emitted_position_ms
+                .store(position_ms, Ordering::Relaxed);
+            return;
+        }
+
+        // Same track and state: push position once a second so a seek or a
+        // track that is playing shows progress in the widget. Idle players
+        // emit nothing, which keeps the 33 ms UI timer off the session bus.
+        if status != 0 {
+            let last = snap.last_emitted_position_ms.load(Ordering::Relaxed);
+            if position_ms.abs_diff(last) >= 1000 {
+                snap.last_emitted_position_ms
+                    .store(position_ms, Ordering::Relaxed);
+                emit_changed(connection);
+            }
+        }
+    }
+
+    /// "0:00"-style text back into seconds for MPRIS length/position.
+    fn secs_from_text(text: &str) -> f64 {
+        let mut parts = text.split(':');
+        let (Some(minutes), Some(seconds)) = (parts.next(), parts.next()) else {
+            return 0.0;
+        };
+        let minutes: f64 = minutes.trim().parse().unwrap_or(0.0);
+        let seconds: f64 = seconds.trim().parse().unwrap_or(0.0);
+        minutes * 60.0 + seconds
+    }
+
+    /// The player subtitle is rendered as "Artist • Album"; MPRIS wants them
+    /// separate, so split on the first middot and fall back to the album field.
+    fn split_subtitle(subtitle: &str, album: &str) -> (String, String) {
+        match subtitle.split_once('•') {
+            Some((artist, rest)) => (artist.trim().to_string(), rest.trim().to_string()),
+            None => (subtitle.trim().to_string(), album.to_string()),
+        }
+    }
+
+    static CONNECTION: OnceLock<connection::Connection> = OnceLock::new();
+
+    #[cfg(test)]
+    mod tests {
+        use super::{secs_from_text, split_subtitle, status_str};
+
+        #[test]
+        fn parses_player_timestamps() {
+            assert_eq!(secs_from_text("0:00"), 0.0);
+            assert_eq!(secs_from_text("1:05"), 65.0);
+            assert_eq!(secs_from_text("61:01"), 3661.0);
+            // The player bar shows "00:00" before a duration is known.
+            assert_eq!(secs_from_text("00:00"), 0.0);
+            assert_eq!(secs_from_text(""), 0.0);
+        }
+
+        #[test]
+        fn splits_artist_and_album_for_metadata() {
+            assert_eq!(
+                split_subtitle("Aimer • Zankyo Sanka", "ignored"),
+                ("Aimer".to_string(), "Zankyo Sanka".to_string())
+            );
+            // Subtitle without a separator falls back to the album field.
+            assert_eq!(
+                split_subtitle("Aimer", "Zankyo Sanka"),
+                ("Aimer".to_string(), "Zankyo Sanka".to_string())
+            );
+        }
+
+        #[test]
+        fn reports_the_mpris_playback_status_names() {
+            assert_eq!(status_str(0), "Stopped");
+            assert_eq!(status_str(1), "Playing");
+            assert_eq!(status_str(2), "Paused");
+        }
+    }
 
     struct MediaPlayer2;
 
@@ -261,9 +519,9 @@ mod mpris {
             false
         }
 
-        #[zbus(property(emits_changed_signal = "const"))]
+        #[zbus(property)]
         fn playback_status(&self) -> String {
-            "Stopped".into()
+            status_str(snapshot().status.load(Ordering::Relaxed)).into()
         }
 
         #[zbus(property(emits_changed_signal = "const"))]
@@ -286,14 +544,14 @@ mod mpris {
             1.0
         }
 
-        #[zbus(property(emits_changed_signal = "const"))]
+        #[zbus(property)]
         fn position(&self) -> i64 {
-            0
+            counter_secs(snapshot().position_ms.load(Ordering::Relaxed))
         }
 
-        #[zbus(property(emits_changed_signal = "const"))]
+        #[zbus(property)]
         fn metadata(&self) -> HashMap<String, OwnedValue> {
-            HashMap::new()
+            metadata_dict()
         }
     }
 
@@ -322,7 +580,11 @@ mod mpris {
                 },
             )?
             .build()?;
-        connection.closed();
+        // The playback timer needs this handle to publish property changes, and
+        // the connection must stay owned for the process lifetime or the
+        // exported name disappears.
+        let _ = CONNECTION.set(connection);
+        CONNECTION.get().expect("MPRIS connection set").closed();
         Ok(())
     }
 }

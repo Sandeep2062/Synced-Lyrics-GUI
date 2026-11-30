@@ -1,6 +1,9 @@
+use crate::downloads::format_duration_hms;
 use crate::MainWindow;
-use lyrics_core::{save_settings, AppSettings};
-use slint::{ComponentHandle, Timer};
+use lyrics_core::{
+    provider_quota_snapshots, save_settings, AppSettings, ProviderName, ProviderQuotaSnapshot,
+};
+use slint::{ComponentHandle, Timer, TimerMode};
 use std::thread;
 use std::time::Duration;
 
@@ -134,13 +137,138 @@ pub(crate) fn apply_settings_to_ui(window: &MainWindow, settings: &AppSettings) 
     window.set_settings_embed_lyrics_in_tags(settings.embed_lyrics_in_tags);
     window.set_repeat_mode(i32::from(settings.repeat_mode.min(2)));
     window.set_shuffle_enabled(settings.shuffle_enabled);
+    refresh_provider_quotas(window);
+}
+
+// ---------------------------------------------------------------------------
+// Provider quota
+// ---------------------------------------------------------------------------
+
+/// Groups thousands with commas so a daily cap reads as `1,000` not `1000`.
+pub(crate) fn format_thousands(value: u32) -> String {
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// The two display strings for one provider's quota, plus whether it is
+/// currently unable to serve requests (cooldown or exhausted daily budget).
+///
+/// Kept pure so the wording can be unit-tested without a UI or a live limiter.
+pub(crate) fn format_provider_quota_texts(
+    snapshot: &ProviderQuotaSnapshot,
+) -> (String, String, bool) {
+    let limit_text = if snapshot.requests_per_day() == 0 {
+        format!(
+            "Limit: {}/min · Unlimited/day",
+            snapshot.requests_per_minute()
+        )
+    } else {
+        format!(
+            "Limit: {}/min · {}/day",
+            snapshot.requests_per_minute(),
+            format_thousands(snapshot.requests_per_day())
+        )
+    };
+
+    if snapshot.daily_limit_exhausted() {
+        // Prefer the armed cooldown (the provider's own Retry-After) but fall
+        // back to the daily window so the countdown is never blank.
+        let seconds = snapshot
+            .cooldown_seconds()
+            .unwrap_or_else(|| snapshot.daily_reset_seconds());
+        let remaining = format!(
+            "Daily limit reached — resets in {}",
+            format_duration_hms(seconds)
+        );
+        return (limit_text, remaining, true);
+    }
+
+    if let Some(seconds) = snapshot.cooldown_seconds().filter(|&s| s > 0) {
+        let remaining = format!("Rate limited — resumes in {seconds}s");
+        return (limit_text, remaining, true);
+    }
+
+    let remaining = match snapshot.daily_remaining() {
+        Some(daily) => format!(
+            "Remaining: {}/min · {}/day",
+            snapshot.minute_remaining(),
+            format_thousands(daily)
+        ),
+        None => format!("Remaining: {}/min", snapshot.minute_remaining()),
+    };
+    (limit_text, remaining, false)
+}
+
+/// Pushes every provider's live rate limit and remaining quota into the window.
+pub(crate) fn refresh_provider_quotas(window: &MainWindow) {
+    for snapshot in provider_quota_snapshots() {
+        let (limit_text, remaining_text, exhausted) = format_provider_quota_texts(&snapshot);
+        match snapshot.provider {
+            ProviderName::Lrclib => {
+                window.set_quota_lrclib_limit(limit_text.into());
+                window.set_quota_lrclib_remaining(remaining_text.into());
+                window.set_quota_lrclib_exhausted(exhausted);
+            }
+            ProviderName::Musixmatch => {
+                window.set_quota_musixmatch_limit(limit_text.into());
+                window.set_quota_musixmatch_remaining(remaining_text.into());
+                window.set_quota_musixmatch_exhausted(exhausted);
+            }
+            ProviderName::Netease => {
+                window.set_quota_netease_limit(limit_text.into());
+                window.set_quota_netease_remaining(remaining_text.into());
+                window.set_quota_netease_exhausted(exhausted);
+            }
+            ProviderName::Megalobiz => {
+                window.set_quota_megalobiz_limit(limit_text.into());
+                window.set_quota_megalobiz_remaining(remaining_text.into());
+                window.set_quota_megalobiz_exhausted(exhausted);
+            }
+            ProviderName::Genius => {
+                window.set_quota_genius_limit(limit_text.into());
+                window.set_quota_genius_remaining(remaining_text.into());
+                window.set_quota_genius_exhausted(exhausted);
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Wiring
 // ---------------------------------------------------------------------------
 
+// The quota ticker lives for the process lifetime. Holding it in a thread-local
+// keeps it alive without leaking and without changing `wire_settings_and_updates`
+// into a timer-returning function (which would churn every call site).
+thread_local! {
+    static QUOTA_TIMER: std::cell::RefCell<Option<Timer>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Starts the once-a-second quota refresh, but only while a view that shows the
+/// quota (Settings, or either download/chooser overlay) is on screen.
+fn start_quota_timer(window: &MainWindow) {
+    let weak = window.as_weak();
+    let timer = Timer::default();
+    timer.start(TimerMode::Repeated, Duration::from_secs(1), move || {
+        let Some(w) = weak.upgrade() else { return };
+        if w.get_active_tab() == 4 || w.get_batch_download_open() || w.get_chooser_open() {
+            refresh_provider_quotas(&w);
+        }
+    });
+    QUOTA_TIMER.with(|slot| {
+        *slot.borrow_mut() = Some(timer);
+    });
+}
+
 pub(crate) fn wire_settings_and_updates(window: &MainWindow) {
+    start_quota_timer(window);
     {
         let weak = window.as_weak();
         window.on_save_settings(move || {
@@ -177,6 +305,7 @@ pub(crate) fn wire_settings_and_updates(window: &MainWindow) {
                 Err(e) => format!("Could not save: {e}"),
             };
             w.set_settings_status(status.into());
+            refresh_provider_quotas(&w);
             let weak = w.as_weak();
             Timer::single_shot(Duration::from_secs(2), move || {
                 if let Some(w) = weak.upgrade() {
@@ -215,6 +344,112 @@ pub(crate) fn wire_settings_and_updates(window: &MainWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lyrics_core::QuotaStatus;
+
+    #[allow(clippy::too_many_arguments)]
+    fn snapshot(
+        provider: ProviderName,
+        requests_per_minute: u32,
+        requests_per_day: u32,
+        minute_remaining: u32,
+        daily_remaining: Option<u32>,
+        cooldown_seconds: Option<u64>,
+        daily_limit_exhausted: bool,
+        daily_reset_seconds: u64,
+    ) -> ProviderQuotaSnapshot {
+        ProviderQuotaSnapshot {
+            provider,
+            status: QuotaStatus {
+                requests_per_minute,
+                minute_used: requests_per_minute.saturating_sub(minute_remaining),
+                minute_remaining,
+                requests_per_day,
+                daily_used: requests_per_day.saturating_sub(daily_remaining.unwrap_or(0)),
+                daily_remaining,
+                cooldown_seconds,
+                daily_limit_exhausted,
+                daily_reset_seconds,
+            },
+        }
+    }
+
+    #[test]
+    fn quota_texts_show_unlimited_when_there_is_no_daily_cap() {
+        let snap = snapshot(ProviderName::Lrclib, 120, 0, 118, None, None, false, 0);
+        let (limit, remaining, exhausted) = format_provider_quota_texts(&snap);
+        assert_eq!(limit, "Limit: 120/min · Unlimited/day");
+        assert_eq!(remaining, "Remaining: 118/min");
+        assert!(!exhausted);
+    }
+
+    #[test]
+    fn quota_texts_show_a_grouped_daily_cap_and_remainder() {
+        let snap = snapshot(
+            ProviderName::Megalobiz,
+            30,
+            1000,
+            28,
+            Some(994),
+            None,
+            false,
+            0,
+        );
+        let (limit, remaining, exhausted) = format_provider_quota_texts(&snap);
+        assert_eq!(limit, "Limit: 30/min · 1,000/day");
+        assert_eq!(remaining, "Remaining: 28/min · 994/day");
+        assert!(!exhausted);
+    }
+
+    #[test]
+    fn quota_texts_count_down_to_the_daily_reset_when_exhausted() {
+        // Exhausted with no armed cooldown falls back to the daily window.
+        let snap = snapshot(
+            ProviderName::Megalobiz,
+            30,
+            1000,
+            30,
+            Some(0),
+            None,
+            true,
+            3_725,
+        );
+        let (limit, remaining, exhausted) = format_provider_quota_texts(&snap);
+        assert_eq!(limit, "Limit: 30/min · 1,000/day");
+        assert_eq!(remaining, "Daily limit reached — resets in 1:02:05");
+        assert!(exhausted);
+
+        // An armed cooldown (the provider's own Retry-After) wins over the
+        // daily window when both are present.
+        let with_cooldown = snapshot(
+            ProviderName::Megalobiz,
+            30,
+            1000,
+            30,
+            Some(0),
+            Some(90),
+            true,
+            3_725,
+        );
+        let (_, remaining, _) = format_provider_quota_texts(&with_cooldown);
+        assert_eq!(remaining, "Daily limit reached — resets in 01:30");
+    }
+
+    #[test]
+    fn quota_texts_prefer_the_cooldown_when_rate_limited() {
+        let snap = snapshot(ProviderName::Genius, 60, 0, 55, None, Some(42), false, 0);
+        let (_, remaining, exhausted) = format_provider_quota_texts(&snap);
+        assert_eq!(remaining, "Rate limited — resumes in 42s");
+        assert!(exhausted);
+    }
+
+    #[test]
+    fn thousands_grouping_handles_every_magnitude() {
+        assert_eq!(format_thousands(0), "0");
+        assert_eq!(format_thousands(999), "999");
+        assert_eq!(format_thousands(1_000), "1,000");
+        assert_eq!(format_thousands(12_345), "12,345");
+        assert_eq!(format_thousands(1_234_567), "1,234,567");
+    }
 
     #[test]
     fn version_compare_handles_the_shapes_a_release_tag_takes() {

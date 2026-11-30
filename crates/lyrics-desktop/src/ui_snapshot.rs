@@ -1198,6 +1198,24 @@ pub(crate) fn run_snapshot_gate() {
             );
             ui.set_now_playing_visible(false);
 
+            // View 8b: Now Playing with a per-track offset. The offset controls
+            // now live in their own row under the split instead of floating over
+            // the lyric lines, so this catches them being clipped or overlapping.
+            ui.set_now_playing_visible(true);
+            ui.set_lyrics_offset_ms(-350);
+            let name_np_offset = format!("view-08b-now-playing-offset-{width}");
+            let f_np_offset = capture_sized(&name_np_offset, width, height, &mut report);
+            audit_frame(&f_np_offset, &name_np_offset, &mut report);
+            f_np_offset.check_regions_no_overlap(
+                left_np,
+                lyrics_np,
+                10,
+                &format!("[{name_np_offset}] now-playing left vs lyrics"),
+                &mut report,
+            );
+            ui.set_lyrics_offset_ms(0);
+            ui.set_now_playing_visible(false);
+
             // ---------------------------------------------------------------
             // View 9: Queue Drawer
             // ---------------------------------------------------------------

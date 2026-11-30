@@ -23,6 +23,9 @@ export component TracksView inherits Rectangle {
     in-out property <string> summary: "";
     in-out property <int> sort-mode: 0;
     in-out property <bool> sort-ascending: true;
+    // Which provider the per-row Fetch/Search actions target. "all" fans out to
+    // every enabled provider; any other value pins the action to that one.
+    in-out property <string> selected-platform: "all";
     in property <string> playing-path: "";
     in property <bool> is-playing: false;
 
@@ -52,6 +55,7 @@ export component TracksView inherits Rectangle {
     }
 
     private property <bool> sort-menu-open: false;
+    private property <bool> platform-menu-open: false;
     function sort-label() -> string {
         let field = root.sort-mode == 1 ? "Title"
             : root.sort-mode == 2 ? "Artist"
@@ -63,6 +67,30 @@ export component TracksView inherits Rectangle {
             return "Sort: " + field;
         }
         return "Sort: " + field + "  " + (root.sort-ascending ? "Asc" : "Desc");
+    }
+
+    // Human label for the selected single platform, used by the Source button
+    // and the per-row tooltips. Falls back to "All Enabled" for "all"/unknown.
+    function platform-name() -> string {
+        return root.selected-platform == "lrclib" ? "LRCLib"
+            : root.selected-platform == "musixmatch" ? "Musixmatch"
+            : root.selected-platform == "netease" ? "NetEase"
+            : root.selected-platform == "megalobiz" ? "Megalobiz"
+            : root.selected-platform == "genius" ? "Genius"
+            : "All Enabled";
+    }
+    function platform-source-label() -> string {
+        return "Source: " + root.platform-name();
+    }
+    function fetch-tooltip() -> string {
+        return root.selected-platform == "all"
+            ? "Fetch lyrics"
+            : "Fetch from " + root.platform-name();
+    }
+    function search-tooltip() -> string {
+        return root.selected-platform == "all"
+            ? "Search all platforms"
+            : "Search " + root.platform-name();
     }
 
     // Column geometry — the header and the rows share these so nothing drifts.
@@ -125,46 +153,97 @@ export component TracksView inherits Rectangle {
             spacing: 8px;
             alignment: space-between;
 
-            Rectangle {
-                height: 28px;
-                y: (parent.height - self.height) / 2;
-                background: sort_btn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
-                border-radius: Theme.radius-sm;
-                border-width: 1px;
-                border-color: sort_btn_ta.has-hover ? Theme.stroke-strong : Theme.stroke-soft;
-                animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+            HorizontalLayout {
+                spacing: 8px;
 
-                sort_btn_ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.sort-menu-open = !root.sort-menu-open; }
-                }
-                HorizontalLayout {
-                    padding-left: 11px;
-                    padding-right: 11px;
-                    spacing: 7px;
-                    alignment: center;
-                    cross-axis-alignment: center;
-                    Text {
-                        text: "⇅";
-                        color: root.sort-mode == 0 ? Theme.text-dim : Theme.accent-violet;
-                        font-size: 12px;
-                        font-weight: 700;
-                        vertical-alignment: center;
+                Rectangle {
+                    height: 28px;
+                    y: (parent.height - self.height) / 2;
+                    background: sort_btn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                    border-radius: Theme.radius-sm;
+                    border-width: 1px;
+                    border-color: sort_btn_ta.has-hover ? Theme.stroke-strong : Theme.stroke-soft;
+                    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+                    sort_btn_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.sort-menu-open = !root.sort-menu-open;
+                            root.platform-menu-open = false;
+                        }
                     }
-                    Text {
-                        text: root.sort-label();
-                        color: Theme.text-primary;
-                        font-size: 11px;
-                        font-weight: 600;
-                        vertical-alignment: center;
+                    HorizontalLayout {
+                        padding-left: 11px;
+                        padding-right: 11px;
+                        spacing: 7px;
+                        alignment: center;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: "⇅";
+                            color: root.sort-mode == 0 ? Theme.text-dim : Theme.accent-violet;
+                            font-size: 12px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.sort-label();
+                            color: Theme.text-primary;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                // Source selector: pins the row Fetch/Search actions to one
+                // provider. Sits beside Sort so the filter row stays uncluttered.
+                Rectangle {
+                    height: 28px;
+                    y: (parent.height - self.height) / 2;
+                    background: platform_btn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                    border-radius: Theme.radius-sm;
+                    border-width: 1px;
+                    border-color: platform_btn_ta.has-hover ? Theme.stroke-strong : Theme.stroke-soft;
+                    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+                    platform_btn_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.platform-menu-open = !root.platform-menu-open;
+                            root.sort-menu-open = false;
+                        }
+                    }
+                    HorizontalLayout {
+                        padding-left: 11px;
+                        padding-right: 11px;
+                        spacing: 7px;
+                        alignment: center;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: "⛁";
+                            color: root.selected-platform == "all" ? Theme.text-dim : Theme.accent-violet;
+                            font-size: 11px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.platform-source-label();
+                            color: Theme.text-primary;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
                     }
                 }
             }
 
-            // Summary pill
+            // Summary pill. Capped so a long summary elides instead of pushing
+            // into the Sort/Source group at the 960px minimum width.
             if root.summary != "": Rectangle {
                 height: 26px;
                 y: (parent.height - self.height) / 2;
+                max-width: parent.width - 320px;
+                min-width: 0px;
                 background: Theme.bg-card;
                 border-radius: 13px;
                 border-width: 1px;
@@ -181,6 +260,7 @@ export component TracksView inherits Rectangle {
                         font-weight: 500;
                         vertical-alignment: center;
                         overflow: elide;
+                        min-width: 0px;
                     }
                 }
             }
@@ -431,7 +511,7 @@ export component TracksView inherits Rectangle {
                             icon-color: Theme.accent-blue;
                             icon-hover-color: Theme.accent-blue-hover;
                             hover-border: Theme.accent-blue-strong;
-                            tooltip: "Search all platforms";
+                            tooltip: root.search-tooltip();
                             clicked => { root.choose-lyrics(idx); }
                         }
 
@@ -442,7 +522,7 @@ export component TracksView inherits Rectangle {
                             icon-color: Theme.accent-violet;
                             icon-hover-color: Theme.accent-violet-bright;
                             hover-border: Theme.accent-violet;
-                            tooltip: "Fetch lyrics";
+                            tooltip: root.fetch-tooltip();
                             clicked => { root.fetch-track(idx); }
                         }
 
@@ -614,6 +694,86 @@ export component TracksView inherits Rectangle {
                             root.sort-menu-open = false;
                             root.sort-changed(root.sort-mode, false);
                         }
+                    }
+                }
+            }
+        }
+    }
+
+    // Platform menu. Sits below the Source button, above the list.
+    if root.platform-menu-open: TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.platform-menu-open = false; }
+    }
+
+    if root.platform-menu-open: Rectangle {
+        x: 168px;
+        y: 96px;
+        width: 220px;
+        height: 236px;
+        z: 100;
+        background: Theme.bg-dialog;
+        border-radius: Theme.radius-md;
+        border-width: 1px;
+        border-color: Theme.stroke-strong;
+        drop-shadow-blur: 18px;
+        drop-shadow-color: Theme.shadow-strong;
+
+        VerticalLayout {
+            padding: 8px;
+            spacing: 2px;
+
+            Text {
+                text: "SEARCH SOURCE";
+                color: Theme.text-dim;
+                font-size: 9px;
+                font-weight: 700;
+                letter-spacing: 0.6px;
+                horizontal-alignment: left;
+            }
+
+            for option in [
+                { key: "all", label: "All Enabled" },
+                { key: "lrclib", label: "LRCLib Only" },
+                { key: "musixmatch", label: "Musixmatch Only" },
+                { key: "netease", label: "NetEase Only" },
+                { key: "megalobiz", label: "Megalobiz Only" },
+                { key: "genius", label: "Genius Only" }
+            ]: Rectangle {
+                height: 32px;
+                border-radius: 6px;
+                background: root.selected-platform == option.key
+                    ? Theme.accent-violet-soft
+                    : (plat_ta.has-hover ? Theme.bg-hover : transparent);
+
+                plat_ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.selected-platform = option.key;
+                        root.platform-menu-open = false;
+                    }
+                }
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    alignment: space-between;
+                    cross-axis-alignment: center;
+
+                    Text {
+                        text: option.label;
+                        color: root.selected-platform == option.key ? Theme.accent-violet : Theme.text-primary;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    if root.selected-platform == option.key: Text {
+                        text: "✓";
+                        color: Theme.accent-violet;
+                        font-size: 12px;
+                        font-weight: 800;
+                        vertical-alignment: center;
                     }
                 }
             }

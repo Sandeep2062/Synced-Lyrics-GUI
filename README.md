@@ -73,7 +73,7 @@
   - Slide-Out Play Queue Drawer (`Q`): view upcoming tracks with track numbers, durations, Shuffle/Repeat toggles, and click-to-play.
   - **Shuffle & Repeat (`Off` / `All` / `One`)**: accessible from both the player bar and queue drawer, persisted across sessions.
   - Interactive 144-bar audio waveform scrubber cached in SQLite across sessions.
-  - Pinned Per-Track Offset Toolbar: adjust timing on-the-fly (`[`/`]` or `-`/`+` for `±100ms`, `{`/`}` for `±500ms`, `0` to reset) and write directly to `.lrc` with one click (`Shift+S`).
+  - Per-Track Offset Toolbar: appears under the lyrics only once a track has a non-zero offset, so it never covers a lyric line. Adjust timing on-the-fly (`[`/`]` or `-`/`+` for `±100ms`, `{`/`}` for `±500ms`, `0` to reset) and write directly to `.lrc` with one click (`Shift+S`).
   - Persistent volume and mute state saved to disk across app sessions, plus system-wide **Global Media Keys** (Windows `RegisterHotKey`, Linux MPRIS via `zbus`, macOS `MPRemoteCommandCenter`).
   - Comprehensive keyboard navigation (`Space` play/pause, `S` stop, `Left`/`Right` 10s skip, `N`/`B` or `,`/`.` or `Ctrl+Left`/`Right` prev/next track, `Up`/`Down` volume, `M` mute, `L` lyrics drawer, `Q` queue, `P` mini player, `F` fullscreen, `Ctrl+F` focus search, `1`–`5` switch tabs, `Esc` dismiss).
 - 🏷️ **Track Identification & Optional Audio Tag Embedding**:
@@ -82,8 +82,8 @@
 - 🔍 **Instant Filtering (`All`, `Missing`, `Plain`, `Synced`, `Audit`)**:
   - Filter tracks directly by lyrics status — including flagged `Audit` tracks — or jump straight to search with `Ctrl+F`.
 - 🔄 **5 Intelligent Download Modes**:
+  - **Smart Update (combined)**: One merged pass over tracks with missing, plain, or suspicious lyrics — fills gaps, upgrades plain to synced, and repairs bad timing in a single run.
   - **Missing Only**: Searches lyrics exclusively for tracks lacking an `.lrc` file.
-  - **Smart Update**: Downloads missing lyrics, upgrades plain text to time-synced lyrics, and audits suspicious tracks.
   - **Upgrade Plain → Synced**: Detects plain `.lrc` files without timestamps and searches for synchronized versions. When no synced version exists, the original plain lyrics stay intact on disk and the track is logged as `KEPT PLAIN`.
   - **Fix Suspicious**: Audits your library for mismatched lyrics (timestamps exceeding audio duration, ending too early, or mismatched titles) and cross-checks all providers for the best version.
   - **Replace All**: Force re-downloads and updates lyrics for all tracks.

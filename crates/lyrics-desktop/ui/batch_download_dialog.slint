@@ -1,6 +1,37 @@
 import { Theme } from "theme.slint";
-import { ListView } from "std-widgets.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
 import { IconButton } from "components.slint";
+
+// One compact, selectable provider chip for the "Search Provider" strip.
+component ProviderPill inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> active: false;
+    callback pick();
+
+    horizontal-stretch: 1;
+    min-width: 0px;
+    height: 26px;
+    border-radius: 13px;
+    background: active ? Theme.accent-violet-soft : (pill_ta.has-hover ? Theme.bg-hover : Theme.bg-surface);
+    border-width: 1px;
+    border-color: active ? Theme.row-editing-border : Theme.stroke-soft;
+    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+    pill_ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.pick(); }
+    }
+
+    Text {
+        text: root.label;
+        color: root.active ? Theme.accent-violet : Theme.text-muted;
+        font-size: 11px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+}
 
 export struct BatchLogEntry {
     timestamp: string,
@@ -33,6 +64,67 @@ export component BatchDownloadDialog inherits Rectangle {
     in property <int> plain-count: 0;
     in property <int> suspicious-count: 0;
 
+    // Search-provider selection ("all" or a lowercase provider key).
+    in-out property <string> selected-provider: "all";
+    // Musixmatch is only usable with a personal API key, so it cannot be picked
+    // when the key is blank.
+    in property <bool> musixmatch-has-key: false;
+
+    // Live per-provider quota text, mirrored from the settings view.
+    in property <string> quota-lrclib-limit: "";
+    in property <string> quota-lrclib-remaining: "";
+    in property <bool> quota-lrclib-exhausted: false;
+    in property <string> quota-musixmatch-limit: "";
+    in property <string> quota-musixmatch-remaining: "";
+    in property <bool> quota-musixmatch-exhausted: false;
+    in property <string> quota-netease-limit: "";
+    in property <string> quota-netease-remaining: "";
+    in property <bool> quota-netease-exhausted: false;
+    in property <string> quota-megalobiz-limit: "";
+    in property <string> quota-megalobiz-remaining: "";
+    in property <bool> quota-megalobiz-exhausted: false;
+    in property <string> quota-genius-limit: "";
+    in property <string> quota-genius-remaining: "";
+    in property <bool> quota-genius-exhausted: false;
+    // Live quota line pushed from the worker during a run: the selected
+    // provider's limit/remaining, or a daily-limit error once it is exhausted.
+    in property <string> live-quota-text: "";
+    in property <bool> live-quota-exhausted: false;
+
+    // Selected provider's label and live quota, derived from the shared quota
+    // strings so the strip and Settings can never disagree.
+    private property <string> sel-label:
+        selected-provider == "lrclib" ? "LRCLib" :
+        (selected-provider == "musixmatch" ? "Musixmatch" :
+        (selected-provider == "netease" ? "NetEase" :
+        (selected-provider == "megalobiz" ? "Megalobiz" :
+        (selected-provider == "genius" ? "Genius" : ""))));
+    private property <string> sel-limit:
+        selected-provider == "lrclib" ? quota-lrclib-limit :
+        (selected-provider == "musixmatch" ? quota-musixmatch-limit :
+        (selected-provider == "netease" ? quota-netease-limit :
+        (selected-provider == "megalobiz" ? quota-megalobiz-limit :
+        (selected-provider == "genius" ? quota-genius-limit : ""))));
+    private property <string> sel-remaining:
+        selected-provider == "lrclib" ? quota-lrclib-remaining :
+        (selected-provider == "musixmatch" ? quota-musixmatch-remaining :
+        (selected-provider == "netease" ? quota-netease-remaining :
+        (selected-provider == "megalobiz" ? quota-megalobiz-remaining :
+        (selected-provider == "genius" ? quota-genius-remaining : ""))));
+    private property <bool> sel-exhausted:
+        selected-provider == "lrclib" ? quota-lrclib-exhausted :
+        (selected-provider == "musixmatch" ? quota-musixmatch-exhausted :
+        (selected-provider == "netease" ? quota-netease-exhausted :
+        (selected-provider == "megalobiz" ? quota-megalobiz-exhausted :
+        (selected-provider == "genius" ? quota-genius-exhausted : false))));
+    private property <bool> sel-needs-key: selected-provider == "musixmatch" && !musixmatch-has-key;
+
+    // One-line summary under the provider pills.
+    private property <string> sel-summary:
+        selected-provider == "all" ? "Using all providers enabled in Settings"
+        : (sel-needs-key ? "Musixmatch requires an API key in Settings"
+        : (sel-label + ": " + sel-limit + "  •  " + sel-remaining));
+
     // Progress stage properties
     in property <string> mode-title: "";
     in property <string> phase-text: "Preparing...";
@@ -51,7 +143,7 @@ export component BatchDownloadDialog inherits Rectangle {
 
     in-out property <string> scope-label: "";
     callback close();
-    callback start-mode(int); // 0 = Replace All, 1 = Missing Only, 2 = Upgrade Plain, 3 = Fix Suspicious
+    callback start-mode(int); // 0 = Replace All, 1 = Missing Only, 2 = Upgrade Plain, 3 = Fix Suspicious, 4 = Smart Update (all three)
     callback pause-resume();
     callback stop();
     callback open-chooser-for-track(string);
@@ -66,7 +158,7 @@ export component BatchDownloadDialog inherits Rectangle {
 
     card := Rectangle {
         width: min(720px, parent.width - 32px);
-        height: min(560px, parent.height - 32px);
+        height: min(640px, parent.height - 32px);
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         background: Theme.bg-dialog;
@@ -142,14 +234,155 @@ export component BatchDownloadDialog inherits Rectangle {
                 background: Theme.divider;
             }
 
-            // Options List
+            // Search-provider selection: a compact pill strip plus a live
+            // limit/remaining summary so a single-provider run is a deliberate
+            // choice, not a surprise after the batch starts.
             VerticalLayout {
+                spacing: 6px;
+
+                Text {
+                    text: "Search Provider:";
+                    color: Theme.text-dim;
+                    font-size: 10px;
+                    font-weight: 700;
+                    letter-spacing: 0.5px;
+                }
+
+                HorizontalLayout {
+                    height: 26px;
+                    spacing: 6px;
+
+                    ProviderPill {
+                        label: "All Enabled";
+                        active: root.selected-provider == "all";
+                        pick => { root.selected-provider = "all"; }
+                    }
+                    ProviderPill {
+                        label: "LRCLib";
+                        active: root.selected-provider == "lrclib";
+                        pick => { root.selected-provider = "lrclib"; }
+                    }
+                    ProviderPill {
+                        label: "Musixmatch";
+                        active: root.selected-provider == "musixmatch";
+                        pick => { root.selected-provider = "musixmatch"; }
+                    }
+                    ProviderPill {
+                        label: "NetEase";
+                        active: root.selected-provider == "netease";
+                        pick => { root.selected-provider = "netease"; }
+                    }
+                    ProviderPill {
+                        label: "Megalobiz";
+                        active: root.selected-provider == "megalobiz";
+                        pick => { root.selected-provider = "megalobiz"; }
+                    }
+                    ProviderPill {
+                        label: "Genius";
+                        active: root.selected-provider == "genius";
+                        pick => { root.selected-provider = "genius"; }
+                    }
+                }
+
+                Text {
+                    text: root.sel-summary;
+                    color: root.sel-exhausted || root.sel-needs-key ? Theme.status-missing : Theme.text-muted;
+                    font-size: 11px;
+                    overflow: elide;
+                }
+            }
+
+            // Options List. Five modes no longer fit the fixed card height at
+            // small window sizes, so the list scrolls instead of clipping the
+            // last option.
+            ScrollView {
                 vertical-stretch: 1;
-                spacing: 10px;
+
+                VerticalLayout {
+                    spacing: 10px;
+
+                // Option 4: Smart Update (the merged Missing + Plain + Suspicious pass)
+                Rectangle {
+                    height: 66px;
+                    border-radius: Theme.radius-md;
+                    border-width: 1px;
+                    border-color: opt4_ta.has-hover ? Theme.accent-violet : Theme.stroke-soft;
+                    background: opt4_ta.pressed ? Theme.tint-violet-active : (opt4_ta.has-hover ? Theme.tint-violet-hover : Theme.tint-violet);
+                    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+                    opt4_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.start-mode(4); }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 14px;
+
+                        Rectangle {
+                            width: 40px;
+                            height: 40px;
+                            border-radius: 20px;
+                            background: Theme.tint-violet-icon-bg;
+                            border-width: 1px;
+                            border-color: Theme.tint-violet-icon-border;
+                            y: (parent.height - self.height) / 2;
+
+                            Image {
+                                source: @image-url("../assets/download.svg");
+                                width: 18px;
+                                height: 18px;
+                                colorize: Theme.accent-violet;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 3px;
+
+                            Text {
+                                text: "Smart Update (Missing + Plain + Suspicious)";
+                                color: Theme.text-primary;
+                                font-size: 14px;
+                                font-weight: 700;
+                            }
+                            Text {
+                                text: "One combined pass: fill missing lyrics, upgrade plain lyrics to synced, and fix suspicious timing in the same run.";
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        Rectangle {
+                            height: 26px;
+                            border-radius: 13px;
+                            background: Theme.badge-violet-bg;
+                            border-width: 1px;
+                            border-color: Theme.badge-violet-border;
+                            y: (parent.height - self.height) / 2;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                Text {
+                                    text: (root.missing-count + root.plain-count + root.suspicious-count) + " affected";
+                                    color: Theme.accent-violet;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
 
                 // Option 0: Whole Directory (Redownload & Replace)
                 Rectangle {
-                    height: 74px;
+                    height: 66px;
                     border-radius: Theme.radius-md;
                     border-width: 1px;
                     border-color: opt0_ta.has-hover ? Theme.accent-violet : Theme.stroke-soft;
@@ -228,7 +461,7 @@ export component BatchDownloadDialog inherits Rectangle {
 
                 // Option 1: Missing Only
                 Rectangle {
-                    height: 74px;
+                    height: 66px;
                     border-radius: Theme.radius-md;
                     border-width: 1px;
                     border-color: opt1_ta.has-hover ? Theme.status-missing : Theme.stroke-soft;
@@ -307,7 +540,7 @@ export component BatchDownloadDialog inherits Rectangle {
 
                 // Option 2: Plain Only (Upgrade to Synced)
                 Rectangle {
-                    height: 74px;
+                    height: 66px;
                     border-radius: Theme.radius-md;
                     border-width: 1px;
                     border-color: opt2_ta.has-hover ? Theme.status-plain : Theme.stroke-soft;
@@ -386,7 +619,7 @@ export component BatchDownloadDialog inherits Rectangle {
 
                 // Option 3: Fix Suspicious Lyrics
                 Rectangle {
-                    height: 74px;
+                    height: 66px;
                     border-radius: Theme.radius-md;
                     border-width: 1px;
                     border-color: opt3_ta.has-hover ? Theme.status-suspicious : Theme.stroke-soft;
@@ -461,6 +694,7 @@ export component BatchDownloadDialog inherits Rectangle {
                             }
                         }
                     }
+                }
                 }
             }
         }
@@ -622,6 +856,17 @@ export component BatchDownloadDialog inherits Rectangle {
                         }
                     }
                 }
+            }
+
+            // Live quota line: the selected provider's limit/remaining while the
+            // batch searches, turning red the moment its daily limit runs out.
+            if root.live-quota-text != "": Text {
+                text: root.live-quota-text;
+                color: root.live-quota-exhausted ? Theme.status-missing : Theme.text-muted;
+                font-size: 11px;
+                font-weight: 600;
+                overflow: elide;
+                min-width: 0px;
             }
 
             // High-contrast smooth progress bar (Height: 6px)

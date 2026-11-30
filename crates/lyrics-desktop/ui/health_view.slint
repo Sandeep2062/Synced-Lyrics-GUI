@@ -87,7 +87,6 @@ export component HealthView inherits Rectangle {
         : root.issue-filter == 6 ? "Plain lyrics" : root.issue-filter == 1 ? "Missing lyrics"
         : root.issue-filter == 7 ? "Suspicious lyrics" : root.issue-filter == 2 ? "Wrong song"
         : root.issue-filter == 3 ? "Timing offsets" : root.issue-filter == 4 ? "Length issues" : "All songs";
-    private property <length> details-column: min(240px, root.width * 0.22);
     // Room for Fix + Good + the five row icons. Capped at 248px for the normal
     // window sizes, but never smaller than the icons need when the side lyrics
     // panel squeezes this view.
@@ -703,7 +702,6 @@ export component HealthView inherits Rectangle {
                     spacing: 12px;
 
                     Text { text: "TRACK"; horizontal-stretch: 1; color: Theme.text-dim; font-size: 9px; font-weight: 700; letter-spacing: 0.7px; vertical-alignment: center; }
-                    Text { text: "LYRICS DETAILS"; width: root.details-column; color: Theme.text-dim; font-size: 9px; font-weight: 700; letter-spacing: 0.7px; vertical-alignment: center; }
                     Text { text: "STATUS"; width: 110px; color: Theme.text-dim; font-size: 9px; font-weight: 700; letter-spacing: 0.7px; vertical-alignment: center; horizontal-alignment: center; }
                     Text { text: "ACTIONS"; width: root.actions-column; color: Theme.text-dim; font-size: 9px; font-weight: 700; letter-spacing: 0.7px; vertical-alignment: center; horizontal-alignment: right; }
                 }
@@ -791,32 +789,6 @@ export component HealthView inherits Rectangle {
                             font-family: Theme.font-mono;
                             horizontal-alignment: right;
                             vertical-alignment: center;
-                        }
-
-                        // Issue details: category + the engine's reason.
-                        VerticalLayout {
-                            width: root.details-column;
-                            alignment: start;
-                            cross-axis-alignment: start;
-                            spacing: 3px;
-                            Text {
-                                text: issue.category-label;
-                                color: root.status-tone(issue.status);
-                                font-size: 9px;
-                                font-weight: 700;
-                                letter-spacing: 0.3px;
-                                overflow: elide;
-                                min-width: 0px;
-                                horizontal-alignment: left;
-                            }
-                            Text {
-                                text: issue.reason;
-                                color: Theme.text-muted;
-                                font-size: 11px;
-                                overflow: elide;
-                                min-width: 0px;
-                                horizontal-alignment: left;
-                            }
                         }
 
                         // Status

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Synced Lyrics GUI - Linux Package Builder (.deb, .rpm, .AppImage, and portable .tar.gz)
-VERSION="${1:-1.3.0}"
+VERSION="${1:-1.4.0}"
 TARGET_DIR="${2:-target/release}"
 OUTPUT_DIR="${3:-dist}"
 

@@ -88,6 +88,16 @@ export component NowPlayingView inherits Rectangle {
         root.is-user-scrolled = false;
     }
 
+    // The stage is an overlay: without this, clicks on empty areas (the space
+    // around the cover/controls and the margins between lyrics) fall through to
+    // the tracks list behind it, selecting/playing another song or changing
+    // volume. A full-size TouchArea consumes everything that is not handled by a
+    // control above it.
+    TouchArea {
+        width: 100%;
+        height: 100%;
+    }
+
     VerticalLayout {
         padding-left: 28px;
         padding-right: 28px;
@@ -650,134 +660,6 @@ export component NowPlayingView inherits Rectangle {
                     }
                 }
 
-                // Per-track Offset Control Toolbar (pinned overlay at the bottom)
-                if root.lines.length > 0: Rectangle {
-                    x: (parent.width - self.width) / 2;
-                    y: parent.height - self.height - 24px;
-                    width: 380px;
-                    height: 32px;
-                    background: Theme.bg-floating-toolbar;
-                    border-radius: 6px;
-                    border-width: 1px;
-                    border-color: root.lyrics-offset-ms != 0 ? Theme.status-plain : Theme.stroke-soft;
-                    drop-shadow-blur: 8px;
-                    drop-shadow-color: Theme.shadow-medium;
-                    animate border-color { duration: Theme.motion-fast; easing: ease-out; }
-
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        alignment: space-between;
-                        spacing: 4px;
-
-                        // Left: Offset readout
-                        HorizontalLayout {
-                            spacing: 4px;
-                            alignment: start;
-                            Text {
-                                text: "Offset:";
-                                color: Theme.text-dim;
-                                font-size: 11px;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                            }
-                            Text {
-                                text: (root.lyrics-offset-ms > 0 ? "+" : "") + root.lyrics-offset-ms + "ms";
-                                color: root.lyrics-offset-ms != 0 ? Theme.status-plain : Theme.text-muted;
-                                font-size: 11px;
-                                font-weight: 700;
-                                vertical-alignment: center;
-                            }
-                            if root.offset-save-status != "": Text {
-                                text: " (" + root.offset-save-status + ")";
-                                color: Theme.status-synced;
-                                font-size: 10px;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                            }
-                        }
-
-                        // Right: Stepper buttons
-                        HorizontalLayout {
-                            spacing: 3px;
-                            alignment: end;
-
-                            // -500ms
-                            Rectangle {
-                                width: 38px;
-                                height: 22px;
-                                border-radius: 4px;
-                                background: np_btn_m500.pressed ? Theme.bg-active : (np_btn_m500.has-hover ? Theme.control-bg-hover : Theme.control-bg);
-                                border-width: 1px;
-                                border-color: Theme.stroke-strong;
-                                Text { text: "-500"; color: Theme.text-muted; font-size: 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                                np_btn_m500 := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-offset(-500); } }
-                            }
-
-                            // -100ms
-                            Rectangle {
-                                width: 38px;
-                                height: 22px;
-                                border-radius: 4px;
-                                background: np_btn_m100.pressed ? Theme.bg-active : (np_btn_m100.has-hover ? Theme.control-bg-hover : Theme.control-bg);
-                                border-width: 1px;
-                                border-color: Theme.stroke-strong;
-                                Text { text: "-100"; color: Theme.text-muted; font-size: 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                                np_btn_m100 := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-offset(-100); } }
-                            }
-
-                            // +100ms
-                            Rectangle {
-                                width: 38px;
-                                height: 22px;
-                                border-radius: 4px;
-                                background: np_btn_p100.pressed ? Theme.bg-active : (np_btn_p100.has-hover ? Theme.control-bg-hover : Theme.control-bg);
-                                border-width: 1px;
-                                border-color: Theme.stroke-strong;
-                                Text { text: "+100"; color: Theme.text-muted; font-size: 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                                np_btn_p100 := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-offset(100); } }
-                            }
-
-                            // +500ms
-                            Rectangle {
-                                width: 38px;
-                                height: 22px;
-                                border-radius: 4px;
-                                background: np_btn_p500.pressed ? Theme.bg-active : (np_btn_p500.has-hover ? Theme.control-bg-hover : Theme.control-bg);
-                                border-width: 1px;
-                                border-color: Theme.stroke-strong;
-                                Text { text: "+500"; color: Theme.text-muted; font-size: 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                                np_btn_p500 := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-offset(500); } }
-                            }
-
-                            // Reset to 0 (shown when offset != 0)
-                            if root.lyrics-offset-ms != 0: Rectangle {
-                                width: 34px;
-                                height: 22px;
-                                border-radius: 4px;
-                                background: np_btn_rst.pressed ? Theme.bg-active : (np_btn_rst.has-hover ? Theme.control-bg-hover : Theme.control-bg);
-                                border-width: 1px;
-                                border-color: Theme.stroke-strong;
-                                Text { text: "Reset"; color: Theme.text-muted; font-size: 9px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
-                                np_btn_rst := TouchArea { mouse-cursor: pointer; clicked => { root.set-offset(0); } }
-                            }
-
-                            // Write to .lrc (shown when offset != 0)
-                            if root.lyrics-offset-ms != 0: Rectangle {
-                                width: 58px;
-                                height: 22px;
-                                border-radius: 4px;
-                                background: np_btn_save.pressed ? Theme.status-synced : (np_btn_save.has-hover ? Theme.status-synced : Theme.status-synced-bg);
-                                border-width: 1px;
-                                border-color: Theme.badge-green-border;
-                                Text { text: "Write .lrc"; color: Theme.text-primary; font-size: 9px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
-                                np_btn_save := TouchArea { mouse-cursor: pointer; clicked => { root.write-offset-to-file(); } }
-                            }
-                        }
-                    }
-
-                }
-
                 // Mode 2: Plain Lyrics
                 if root.lines.length == 0 && root.plain-text != "": Rectangle {
                     width: 100%;
@@ -870,6 +752,130 @@ export component NowPlayingView inherits Rectangle {
                         font-weight: 600;
                         horizontal-alignment: center;
                         wrap: word-wrap;
+                    }
+                }
+            }
+        }
+
+        // Per-track offset controls. They live in their own row under the split
+        // rather than floating over the lyrics, so no lyric line is ever hidden,
+        // and they only appear once the track actually has an offset to adjust.
+        if root.lines.length > 0 && root.lyrics-offset-ms != 0: Rectangle {
+            height: 34px;
+
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                width: 380px;
+                height: 100%;
+                background: Theme.bg-floating-toolbar;
+                border-radius: 6px;
+                border-width: 1px;
+                border-color: Theme.status-plain;
+                animate border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    alignment: space-between;
+                    spacing: 4px;
+
+                    // Left: current offset readout
+                    HorizontalLayout {
+                        spacing: 4px;
+                        alignment: start;
+                        Text {
+                            text: "Offset:";
+                            color: Theme.text-dim;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: (root.lyrics-offset-ms > 0 ? "+" : "") + root.lyrics-offset-ms + "ms";
+                            color: Theme.status-plain;
+                            font-size: 11px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        if root.offset-save-status != "": Text {
+                            text: " (" + root.offset-save-status + ")";
+                            color: Theme.status-synced;
+                            font-size: 10px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    // Right: stepper buttons
+                    HorizontalLayout {
+                        spacing: 3px;
+                        alignment: end;
+
+                        Rectangle {
+                            width: 38px;
+                            height: 22px;
+                            border-radius: 4px;
+                            background: np_btn_m500.pressed ? Theme.bg-active : (np_btn_m500.has-hover ? Theme.control-bg-hover : Theme.control-bg);
+                            border-width: 1px;
+                            border-color: Theme.stroke-strong;
+                            Text { text: "-500"; color: Theme.text-muted; font-size: 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                            np_btn_m500 := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-offset(-500); } }
+                        }
+
+                        Rectangle {
+                            width: 38px;
+                            height: 22px;
+                            border-radius: 4px;
+                            background: np_btn_m100.pressed ? Theme.bg-active : (np_btn_m100.has-hover ? Theme.control-bg-hover : Theme.control-bg);
+                            border-width: 1px;
+                            border-color: Theme.stroke-strong;
+                            Text { text: "-100"; color: Theme.text-muted; font-size: 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                            np_btn_m100 := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-offset(-100); } }
+                        }
+
+                        Rectangle {
+                            width: 38px;
+                            height: 22px;
+                            border-radius: 4px;
+                            background: np_btn_p100.pressed ? Theme.bg-active : (np_btn_p100.has-hover ? Theme.control-bg-hover : Theme.control-bg);
+                            border-width: 1px;
+                            border-color: Theme.stroke-strong;
+                            Text { text: "+100"; color: Theme.text-muted; font-size: 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                            np_btn_p100 := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-offset(100); } }
+                        }
+
+                        Rectangle {
+                            width: 38px;
+                            height: 22px;
+                            border-radius: 4px;
+                            background: np_btn_p500.pressed ? Theme.bg-active : (np_btn_p500.has-hover ? Theme.control-bg-hover : Theme.control-bg);
+                            border-width: 1px;
+                            border-color: Theme.stroke-strong;
+                            Text { text: "+500"; color: Theme.text-muted; font-size: 10px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                            np_btn_p500 := TouchArea { mouse-cursor: pointer; clicked => { root.adjust-offset(500); } }
+                        }
+
+                        Rectangle {
+                            width: 34px;
+                            height: 22px;
+                            border-radius: 4px;
+                            background: np_btn_rst.pressed ? Theme.bg-active : (np_btn_rst.has-hover ? Theme.control-bg-hover : Theme.control-bg);
+                            border-width: 1px;
+                            border-color: Theme.stroke-strong;
+                            Text { text: "Reset"; color: Theme.text-muted; font-size: 9px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                            np_btn_rst := TouchArea { mouse-cursor: pointer; clicked => { root.set-offset(0); } }
+                        }
+
+                        Rectangle {
+                            width: 58px;
+                            height: 22px;
+                            border-radius: 4px;
+                            background: np_btn_save.pressed ? Theme.status-synced : (np_btn_save.has-hover ? Theme.status-synced : Theme.status-synced-bg);
+                            border-width: 1px;
+                            border-color: Theme.badge-green-border;
+                            Text { text: "Write .lrc"; color: Theme.text-primary; font-size: 9px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                            np_btn_save := TouchArea { mouse-cursor: pointer; clicked => { root.write-offset-to-file(); } }
+                        }
                     }
                 }
             }
