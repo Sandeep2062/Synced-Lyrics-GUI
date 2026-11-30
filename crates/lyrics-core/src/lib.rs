@@ -27,8 +27,9 @@ pub use db::{BatchJobItemDraft, BatchJobItemRecord, BatchJobRecord, LibraryDb, R
 pub use diff::{compute_line_diff, generate_unified_diff, DiffLine, DiffLineType};
 pub use download::{
     collect_all_candidates, collect_all_candidates_with_events, download_track,
-    download_track_dry_run, download_track_with_options, provider_cooldown_summary, DownloadError,
-    DownloadEvent, DownloadOptions, DownloadOutcome, ScoredCandidate,
+    download_track_dry_run, download_track_with_options, provider_cooldown_summary,
+    provider_quota_snapshots, DownloadError, DownloadEvent, DownloadOptions, DownloadOutcome,
+    ProviderQuotaSnapshot, ScoredCandidate,
 };
 pub use fs::{backup_lyrics_file, write_atomic, write_atomic_with_backup, FileStoreError};
 pub use golden::{
@@ -62,7 +63,9 @@ pub use providers::megalobiz::MegalobizProvider;
 pub use providers::musixmatch::MusixmatchProvider;
 pub use providers::netease::NeteaseProvider;
 pub use providers::{LyricsProvider, ProviderError, ProviderLyrics, ProviderName};
-pub use rate_limiter::{AdaptiveRateLimiter, RateLimitConfig};
+pub use rate_limiter::{
+    AdaptiveRateLimiter, PersistedQuotaState, QuotaStatus, RateLimitConfig, WaitOutcome,
+};
 pub use scanner::{
     collect_audio_paths, scan_audio_paths_incremental, scan_directory, scan_directory_incremental,
     scan_directory_incremental_with_progress, IncrementalScanResult, ScanError, ScanSummary,

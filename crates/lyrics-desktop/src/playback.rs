@@ -1029,7 +1029,13 @@ pub(crate) fn start_playback_timer(
         let raw_live_level = engine.live_level.get();
         drop(engine);
 
-        let Some(position) = position_opt else { return };
+        // Publish the player bar to the desktop media widget even when no track
+        // is loaded yet: `PlaybackStatus = Stopped` is what removes the app from
+        // the media list after the last track is unloaded.
+        let Some(position) = position_opt else {
+            crate::media_keys::sync_playback_state(&window);
+            return;
+        };
 
         let progress = if duration > 0.0 {
             (position / duration).clamp(0.0, 1.0) as f32
@@ -1052,6 +1058,10 @@ pub(crate) fn start_playback_timer(
         if (window.get_seek_position() - progress).abs() > 0.0005 {
             window.set_seek_position(progress);
         }
+
+        // Keep the desktop media widget and media-key router in step with the
+        // player bar. It only talks to the session bus when something changed.
+        crate::media_keys::sync_playback_state(&window);
 
         let envelope = current_path.as_ref().and_then(|path| {
             let cache = timer_wf_cache.lock().ok()?;

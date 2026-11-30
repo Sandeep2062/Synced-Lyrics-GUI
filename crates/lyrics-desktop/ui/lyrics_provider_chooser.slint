@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
-import { IconButton, TextField, CoverTile } from "components.slint";
+import { IconButton, TextField, CoverTile, FilterChip } from "components.slint";
 import { LyricLine } from "side_lyrics_panel.slint";
 
 /// One provider's offered lyrics for the selected track.
@@ -51,6 +51,25 @@ export component LyricsProviderChooser inherits Rectangle {
     in-out property <string> search-artist: "";
     in-out property <string> search-album: "";
     in-out property <string> selected-platform: "all";
+    // Musixmatch is only usable with a personal API key.
+    in property <bool> musixmatch-has-key: false;
+    // Live per-provider quota text, mirrored from the settings view so the
+    // platform strip and Settings can never disagree.
+    in property <string> quota-lrclib-limit: "";
+    in property <string> quota-lrclib-remaining: "";
+    in property <bool> quota-lrclib-exhausted: false;
+    in property <string> quota-musixmatch-limit: "";
+    in property <string> quota-musixmatch-remaining: "";
+    in property <bool> quota-musixmatch-exhausted: false;
+    in property <string> quota-netease-limit: "";
+    in property <string> quota-netease-remaining: "";
+    in property <bool> quota-netease-exhausted: false;
+    in property <string> quota-megalobiz-limit: "";
+    in property <string> quota-megalobiz-remaining: "";
+    in property <bool> quota-megalobiz-exhausted: false;
+    in property <string> quota-genius-limit: "";
+    in property <string> quota-genius-remaining: "";
+    in property <bool> quota-genius-exhausted: false;
     in-out property <bool> is-searching: false;
     in-out property <bool> is-applying: false;
     in-out property <string> search-status: "";
@@ -88,6 +107,42 @@ export component LyricsProviderChooser inherits Rectangle {
             ? min(1.0, max(0.0, root.preview-position / root.preview-duration))
             : 0.0;
 
+    // Selected platform's live quota, derived from the shared quota strings.
+    private property <string> sel-limit:
+        root.selected-platform == "lrclib" ? root.quota-lrclib-limit :
+        (root.selected-platform == "musixmatch" ? root.quota-musixmatch-limit :
+        (root.selected-platform == "netease" ? root.quota-netease-limit :
+        (root.selected-platform == "megalobiz" ? root.quota-megalobiz-limit :
+        (root.selected-platform == "genius" ? root.quota-genius-limit : ""))));
+    private property <string> sel-remaining:
+        root.selected-platform == "lrclib" ? root.quota-lrclib-remaining :
+        (root.selected-platform == "musixmatch" ? root.quota-musixmatch-remaining :
+        (root.selected-platform == "netease" ? root.quota-netease-remaining :
+        (root.selected-platform == "megalobiz" ? root.quota-megalobiz-remaining :
+        (root.selected-platform == "genius" ? root.quota-genius-remaining : ""))));
+    private property <bool> sel-exhausted:
+        root.selected-platform == "lrclib" ? root.quota-lrclib-exhausted :
+        (root.selected-platform == "musixmatch" ? root.quota-musixmatch-exhausted :
+        (root.selected-platform == "netease" ? root.quota-netease-exhausted :
+        (root.selected-platform == "megalobiz" ? root.quota-megalobiz-exhausted :
+        (root.selected-platform == "genius" ? root.quota-genius-exhausted : false))));
+    private property <bool> sel-needs-key:
+        root.selected-platform == "musixmatch" && !root.musixmatch-has-key;
+    private property <string> sel-label:
+        root.selected-platform == "lrclib" ? "LRCLib" :
+        (root.selected-platform == "musixmatch" ? "Musixmatch" :
+        (root.selected-platform == "netease" ? "NetEase" :
+        (root.selected-platform == "megalobiz" ? "Megalobiz" :
+        (root.selected-platform == "genius" ? "Genius" : ""))));
+    private property <string> quota-line:
+        root.selected-platform == "all"
+            ? "All enabled providers will be searched."
+            : (root.sel-needs-key
+                ? "Musixmatch requires an API key in Settings"
+                : root.sel-label + " · " + root.sel-limit + "  •  " + root.sel-remaining);
+    // The quota line only stays quiet for the all-providers default.
+    private property <bool> show-quota-line: root.selected-platform != "all";
+
     function format-time(sec: float) -> string {
         let total = Math.floor(Math.max(0.0, sec));
         let mins = Math.floor(total / 60);
@@ -97,6 +152,13 @@ export component LyricsProviderChooser inherits Rectangle {
 
     function run-search() {
         root.custom-search(root.search-title, root.search-artist, root.search-album, root.selected-platform);
+    }
+
+    // Picking a platform immediately re-runs the search against just that one,
+    // so the strip is a real filter, not a setting the user has to re-submit.
+    function pick-platform(platform: string) {
+        root.selected-platform = platform;
+        root.run-search();
     }
 
     function platform-id(name: string) -> string {
@@ -235,7 +297,7 @@ export component LyricsProviderChooser inherits Rectangle {
 
                 // ---- Search bar -----------------------------------------
                 Rectangle {
-                    height: 108px;
+                    height: 162px;
                     background: Theme.bg-surface;
                     border-radius: Theme.radius-md;
                     border-width: 1px;
@@ -243,7 +305,7 @@ export component LyricsProviderChooser inherits Rectangle {
 
                     VerticalLayout {
                         padding: 12px;
-                        spacing: 8px;
+                        spacing: 6px;
 
                         HorizontalLayout {
                             height: 50px;
@@ -281,13 +343,73 @@ export component LyricsProviderChooser inherits Rectangle {
                             }
                         }
 
+                        // Platform strip: pick one provider to search on its own.
+                        // Clicking a pill selects it AND re-runs the search.
+                        HorizontalLayout {
+                            height: 26px;
+                            spacing: 6px;
+                            alignment: start;
+
+                            Text {
+                                text: "Platform:";
+                                color: Theme.text-dim;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+
+                            FilterChip {
+                                label: "All";
+                                selected: root.selected-platform == "all";
+                                clicked => { root.pick-platform("all"); }
+                            }
+                            FilterChip {
+                                label: "LRCLib";
+                                selected: root.selected-platform == "lrclib";
+                                clicked => { root.pick-platform("lrclib"); }
+                            }
+                            FilterChip {
+                                label: "Musixmatch";
+                                selected: root.selected-platform == "musixmatch";
+                                clicked => { root.pick-platform("musixmatch"); }
+                            }
+                            FilterChip {
+                                label: "NetEase";
+                                selected: root.selected-platform == "netease";
+                                clicked => { root.pick-platform("netease"); }
+                            }
+                            FilterChip {
+                                label: "Megalobiz";
+                                selected: root.selected-platform == "megalobiz";
+                                clicked => { root.pick-platform("megalobiz"); }
+                            }
+                            FilterChip {
+                                label: "Genius";
+                                selected: root.selected-platform == "genius";
+                                clicked => { root.pick-platform("genius"); }
+                            }
+                        }
+
+                        // Live limit/remaining for the selected platform; turns red
+                        // the moment its daily budget is spent.
+                        Text {
+                            text: root.quota-line;
+                            color: root.sel-exhausted || root.sel-needs-key ? Theme.status-missing : Theme.text-muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            min-width: 0px;
+                        }
+
                         HorizontalLayout {
                             height: 28px;
                             spacing: 8px;
                             alignment: center;
 
                             Text {
-                                text: "Searches every enabled provider · click a provider result below to retry just that one";
+                                text: root.selected-platform == "all"
+                                    ? "Searches every enabled provider · pick a platform to narrow"
+                                    : "Searches " + root.sel-label + " only · pick All to widen again";
                                 color: Theme.text-dim;
                                 font-size: 10px;
                                 vertical-alignment: center;
@@ -332,10 +454,7 @@ export component LyricsProviderChooser inherits Rectangle {
                                 search_btn_ta := TouchArea {
                                     mouse-cursor: pointer;
                                     enabled: !root.is-searching;
-                                    clicked => {
-                                        root.selected-platform = "all";
-                                        root.run-search();
-                                    }
+                                    clicked => { root.run-search(); }
                                 }
                             }
                         }
@@ -441,14 +560,18 @@ export component LyricsProviderChooser inherits Rectangle {
                             }
                         }
                         Text {
-                            text: "Searching every enabled provider";
+                            text: root.selected-platform == "all"
+                                ? "Searching every enabled provider"
+                                : "Searching " + root.sel-label + " only";
                             color: Theme.text-primary;
                             font-size: 15px;
                             font-weight: 700;
                             horizontal-alignment: center;
                         }
                         Text {
-                            text: "LRCLib, NetEase, Megalobiz and Genius are being asked in parallel.";
+                            text: root.selected-platform == "all"
+                                ? "LRCLib, NetEase, Megalobiz and Genius are being asked in parallel."
+                                : root.sel-label + " is being asked on its own.";
                             color: Theme.text-muted;
                             font-size: 12px;
                             horizontal-alignment: center;

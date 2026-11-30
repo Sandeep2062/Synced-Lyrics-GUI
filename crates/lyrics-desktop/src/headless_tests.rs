@@ -187,6 +187,23 @@ fn press_key(window: &MainWindow, key: impl Into<slint::SharedString>) {
         .dispatch_event(slint::platform::WindowEvent::KeyPressed { text: key.into() });
 }
 
+/// Click a point in the window with a real press/release pair.
+fn click_at(window: &MainWindow, x: f32, y: f32) {
+    let position = slint::LogicalPosition { x, y };
+    for event in [
+        slint::platform::WindowEvent::PointerPressed {
+            position,
+            button: slint::platform::PointerEventButton::Left,
+        },
+        slint::platform::WindowEvent::PointerReleased {
+            position,
+            button: slint::platform::PointerEventButton::Left,
+        },
+    ] {
+        window.window().dispatch_event(event);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -244,6 +261,9 @@ fn test_all_headless_features() {
 
     eprintln!("Running test_keyboard_shortcuts...");
     run_test_keyboard_shortcuts();
+
+    eprintln!("Running test_now_playing_blocks_clicks_behind...");
+    run_test_now_playing_blocks_clicks_behind();
 
     eprintln!("Running test_chooser_keyboard_and_preview...");
     run_test_chooser_keyboard_and_preview();
@@ -1236,6 +1256,111 @@ fn run_test_keyboard_shortcuts() {
     assert!(!h.window.get_is_playing());
     press_key(&h.window, "n");
     press_key(&h.window, "b");
+}
+
+/// The Now Playing stage is a full-window overlay, so a click on empty stage
+/// space must not reach the tracks list behind it. Before the stage had its own
+/// input blocker, clicking the area left of the lyrics hit a track row and
+/// started playing a different song.
+fn run_test_now_playing_blocks_clicks_behind() {
+    let h = TestHarness::new("now-playing-click-through");
+
+    crate::ui_snapshot::window().set_size(slint::PhysicalSize::new(1280, 820));
+    h.window
+        .window()
+        .dispatch_event(slint::platform::WindowEvent::Resized {
+            size: slint::LogicalSize::new(1280.0, 820.0),
+        });
+
+    let tracks = crate::ui_snapshot::worst_case_tracks(6);
+    // The point clicked below lands on the first visible track row. Park the
+    // player on a *different* track so a successful row click is always
+    // observable as a path change.
+    let clicked_row_path = tracks[0].path.to_string();
+    let parked_path = tracks[5].path.to_string();
+    h.window
+        .set_tracks(ModelRc::new(VecModel::from(tracks.clone())));
+    h.window.set_has_track(true);
+    h.window.set_has_lyrics(true);
+    h.window.set_track_title("Parked Track".into());
+    h.window.set_is_playing(false);
+    h.window.set_volume(0.5);
+
+    // `select-track` resolves the clicked row through `AppState`, which starts
+    // empty in the harness, so give it the same rows the list shows.
+    let state_tracks: Vec<Track> = tracks
+        .iter()
+        .map(|t| Track {
+            audio_path: t.path.to_string(),
+            lrc_path: String::new(),
+            artist: t.artist.to_string(),
+            title: t.title.to_string(),
+            album: t.album.to_string(),
+            duration_seconds: None,
+            status: LyricsStatus::Missing,
+            mtime: None,
+            last_checked: None,
+            suspicious_reason: None,
+            lyrics_offset_ms: 0,
+            audit_approved: false,
+        })
+        .collect();
+    {
+        let mut state = h.app_state.lock().unwrap();
+        state.all_tracks = state_tracks;
+        state.filtered_tracks = (0..tracks.len()).collect();
+    }
+
+    // Control: with the stage closed, this exact point is a track row and the
+    // click must select it. This proves pointer dispatch reaches the UI, so the
+    // "no change" assertion below means the stage blocked the click rather than
+    // the test being inert.
+    h.window.set_playing_path(parked_path.clone().into());
+    h.window.set_now_playing_visible(false);
+    crate::ui_snapshot::settle(200);
+    click_at(&h.window, 200.0, 230.0);
+    crate::ui_snapshot::settle(200);
+    assert_eq!(
+        h.window.get_playing_path().to_string(),
+        clicked_row_path,
+        "control click with the stage closed must select the row under the cursor; \
+         pointer events are not reaching the UI"
+    );
+
+    // A/B: same point, stage open. The click must now hit the stage, not the row.
+    h.window.set_playing_path(parked_path.clone().into());
+    h.window.set_is_playing(false);
+    h.window.set_volume(0.5);
+    h.window.set_now_playing_visible(true);
+    h.window.set_lyrics_lines(ModelRc::new(VecModel::from(
+        crate::ui_snapshot::worst_case_lyrics(),
+    )));
+    crate::ui_snapshot::settle(300);
+
+    // A point over the large cover tile (the cover spans ~140..440 vertically),
+    // which is also firmly inside the first track row behind the stage.
+    // TouchArea of its own, so without a stage-wide blocker the press lands on
+    // the track row underneath it.
+    click_at(&h.window, 200.0, 230.0);
+    crate::ui_snapshot::settle(120);
+
+    assert!(
+        h.window.get_now_playing_visible(),
+        "clicking empty stage space must not close Now Playing"
+    );
+    assert!(
+        !h.window.get_is_playing(),
+        "clicking empty stage space must not start playback of a track behind it"
+    );
+    assert_eq!(
+        h.window.get_playing_path().to_string(),
+        parked_path,
+        "clicking stage space must not switch the current track"
+    );
+    assert!(
+        (h.window.get_volume() - 0.5).abs() < 1e-4,
+        "clicking empty stage space must not change the volume"
+    );
 }
 
 fn chooser_candidate(provider: &str, first: &str) -> crate::ProviderCandidate {

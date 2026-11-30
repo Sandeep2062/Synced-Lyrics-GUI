@@ -1,10 +1,14 @@
-use crate::fs::{write_atomic_with_backup, FileStoreError};
+use crate::fs::{write_atomic, write_atomic_with_backup, FileStoreError};
 use crate::lrc::{audit_lrc, is_synced, parse_lines, parse_timestamps, LrcIssue, LrcLine};
 use crate::matching::{artist_matches, score_candidate, similarity, Candidate};
 use crate::model::{DownloadMode, Track};
 use crate::providers::{LyricsProvider, ProviderError, ProviderName};
-use crate::rate_limiter::{sleep_cancellable, AdaptiveRateLimiter, RateLimitConfig};
+use crate::rate_limiter::{
+    sleep_cancellable, AdaptiveRateLimiter, PersistedQuotaState, QuotaStatus, RateLimitConfig,
+    WaitOutcome, DAILY_EXHAUSTION_THRESHOLD,
+};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
@@ -121,48 +125,161 @@ pub enum DownloadError {
     File(#[from] FileStoreError),
 }
 
-fn default_provider_limiter(name: ProviderName) -> &'static AdaptiveRateLimiter {
+fn provider_rate_limit_config(name: ProviderName) -> RateLimitConfig {
+    match name {
+        ProviderName::Lrclib => RateLimitConfig {
+            requests_per_minute: 120,
+            requests_per_day: 0,
+            base_interval: Duration::from_millis(500),
+            max_backoff: Duration::from_secs(15),
+        },
+        ProviderName::Musixmatch => RateLimitConfig {
+            requests_per_minute: 40,
+            requests_per_day: 0,
+            base_interval: Duration::from_millis(1500),
+            max_backoff: Duration::from_secs(30),
+        },
+        ProviderName::Netease => RateLimitConfig {
+            requests_per_minute: 90,
+            requests_per_day: 0,
+            base_interval: Duration::from_millis(667),
+            max_backoff: Duration::from_secs(20),
+        },
+        ProviderName::Megalobiz => RateLimitConfig {
+            requests_per_minute: 30,
+            requests_per_day: 1000,
+            base_interval: Duration::from_millis(2000),
+            max_backoff: Duration::from_secs(30),
+        },
+        ProviderName::Genius => RateLimitConfig {
+            requests_per_minute: 60,
+            requests_per_day: 0,
+            base_interval: Duration::from_millis(1000),
+            max_backoff: Duration::from_secs(20),
+        },
+    }
+}
+
+/// Where daily counts and cooldowns are persisted.
+///
+/// Tests never touch the user's real app data: under `cfg(test)` the file is
+/// only used when `SYNCED_LYRICS_DATA_DIR` is explicitly set, so isolated unit
+/// tests cannot pollute (or be slowed by) a developer's `provider_limits.json`.
+fn provider_limits_path() -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        std::env::var_os("SYNCED_LYRICS_DATA_DIR")
+            .map(|dir| PathBuf::from(dir).join("provider_limits.json"))
+    }
+    #[cfg(not(test))]
+    {
+        crate::config::app_data_dir()
+            .ok()
+            .map(|dir| dir.join("provider_limits.json"))
+    }
+}
+
+fn load_persisted_provider_limits() -> HashMap<ProviderName, PersistedQuotaState> {
+    let Some(path) = provider_limits_path() else {
+        return HashMap::new();
+    };
+    let Ok(contents) = std::fs::read_to_string(path) else {
+        return HashMap::new();
+    };
+    serde_json::from_str(&contents).unwrap_or_default()
+}
+
+fn provider_limiter_map() -> &'static HashMap<ProviderName, AdaptiveRateLimiter> {
     static LIMITERS: OnceLock<HashMap<ProviderName, AdaptiveRateLimiter>> = OnceLock::new();
-    let map = LIMITERS.get_or_init(|| {
-        let mut m = HashMap::new();
+    LIMITERS.get_or_init(|| {
+        let persisted = load_persisted_provider_limits();
+        let mut map = HashMap::new();
         for &name in &ProviderName::ALL {
-            let config = match name {
-                ProviderName::Lrclib => RateLimitConfig {
-                    requests_per_minute: 120,
-                    requests_per_day: 0,
-                    base_interval: Duration::from_millis(150),
-                    max_backoff: Duration::from_secs(15),
-                },
-                ProviderName::Musixmatch => RateLimitConfig {
-                    requests_per_minute: 40,
-                    requests_per_day: 0,
-                    base_interval: Duration::from_millis(800),
-                    max_backoff: Duration::from_secs(30),
-                },
-                ProviderName::Netease => RateLimitConfig {
-                    requests_per_minute: 90,
-                    requests_per_day: 0,
-                    base_interval: Duration::from_millis(250),
-                    max_backoff: Duration::from_secs(20),
-                },
-                ProviderName::Megalobiz => RateLimitConfig {
-                    requests_per_minute: 30,
-                    requests_per_day: 0,
-                    base_interval: Duration::from_millis(400),
-                    max_backoff: Duration::from_secs(30),
-                },
-                ProviderName::Genius => RateLimitConfig {
-                    requests_per_minute: 60,
-                    requests_per_day: 0,
-                    base_interval: Duration::from_millis(300),
-                    max_backoff: Duration::from_secs(20),
-                },
-            };
-            m.insert(name, AdaptiveRateLimiter::new(config));
+            let limiter = AdaptiveRateLimiter::new(provider_rate_limit_config(name));
+            if let Some(saved) = persisted.get(&name) {
+                limiter.restore_persisted_state(saved);
+            }
+            map.insert(name, limiter);
         }
-        m
-    });
-    map.get(&name).expect("all provider names initialized")
+        map
+    })
+}
+
+fn default_provider_limiter(name: ProviderName) -> &'static AdaptiveRateLimiter {
+    provider_limiter_map()
+        .get(&name)
+        .expect("all provider names initialized")
+}
+
+/// Writes every default limiter's quota state to disk atomically, ignoring I/O
+/// failures so a read-only install never breaks a download.
+fn persist_default_provider_limits() {
+    let Some(path) = provider_limits_path() else {
+        return;
+    };
+    let states: HashMap<ProviderName, PersistedQuotaState> = provider_limiter_map()
+        .iter()
+        .map(|(&name, limiter)| (name, limiter.export_persisted_state()))
+        .collect();
+    if let Ok(contents) = serde_json::to_string_pretty(&states) {
+        let _ = write_atomic(&path, &contents);
+    }
+}
+
+/// Per-provider quota usage for the UI, including daily limits and cooldowns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderQuotaSnapshot {
+    pub provider: ProviderName,
+    pub status: QuotaStatus,
+}
+
+impl ProviderQuotaSnapshot {
+    pub fn requests_per_minute(&self) -> u32 {
+        self.status.requests_per_minute
+    }
+
+    pub fn minute_used(&self) -> u32 {
+        self.status.minute_used
+    }
+
+    pub fn minute_remaining(&self) -> u32 {
+        self.status.minute_remaining
+    }
+
+    pub fn requests_per_day(&self) -> u32 {
+        self.status.requests_per_day
+    }
+
+    pub fn daily_used(&self) -> u32 {
+        self.status.daily_used
+    }
+
+    pub fn daily_remaining(&self) -> Option<u32> {
+        self.status.daily_remaining
+    }
+
+    pub fn cooldown_seconds(&self) -> Option<u64> {
+        self.status.cooldown_seconds
+    }
+
+    pub fn daily_limit_exhausted(&self) -> bool {
+        self.status.daily_limit_exhausted
+    }
+
+    pub fn daily_reset_seconds(&self) -> u64 {
+        self.status.daily_reset_seconds
+    }
+}
+
+/// A live quota snapshot for every provider, used by the health/settings UI.
+pub fn provider_quota_snapshots() -> Vec<ProviderQuotaSnapshot> {
+    ProviderName::ALL
+        .iter()
+        .map(|&name| ProviderQuotaSnapshot {
+            provider: name,
+            status: default_provider_limiter(name).quota_status(),
+        })
+        .collect()
 }
 
 /// Providers currently in a meaningful cooldown, with the seconds remaining.
@@ -610,6 +727,14 @@ fn is_permanent_provider_error(message: &str) -> bool {
         || message.contains("cloudflare")
 }
 
+/// Builds the UI-facing error for an exhausted upstream daily quota.
+fn daily_limit_error(provider: ProviderName, resets_in: Duration) -> ProviderError {
+    ProviderError::DailyLimitReached {
+        provider: provider.label().to_string(),
+        resets_in_seconds: resets_in.as_secs().max(1),
+    }
+}
+
 fn search_provider_with_retry_and_limiter(
     provider: &dyn LyricsProvider,
     track: &Track,
@@ -622,10 +747,11 @@ fn search_provider_with_retry_and_limiter(
     // of 1,000+ tracks is what caused the multi-hour hang; we record the
     // cooldown and move on to the next provider/track instead.
     const MAX_COOLDOWN_WAIT: Duration = Duration::from_secs(5);
+
+    let custom_limiter = provider.rate_limiter();
+    let is_default = custom_limiter.is_none();
+    let limiter = custom_limiter.unwrap_or_else(|| default_provider_limiter(provider.name()));
     let mut attempt = 0;
-    let limiter = provider
-        .rate_limiter()
-        .unwrap_or_else(|| default_provider_limiter(provider.name()));
 
     loop {
         if cancelled.load(Ordering::Relaxed) {
@@ -634,19 +760,38 @@ fn search_provider_with_retry_and_limiter(
 
         if let Some(remaining) = limiter.cooldown_remaining() {
             if remaining > MAX_COOLDOWN_WAIT {
+                if is_default {
+                    persist_default_provider_limits();
+                }
+                if limiter.quota_status().daily_limit_exhausted {
+                    return Err(daily_limit_error(provider.name(), remaining));
+                }
                 return Err(ProviderError::RateLimited {
                     retry_after_seconds: Some(remaining.as_secs().max(1)),
                 });
             }
         }
 
-        if !limiter.wait_cancellable(cancelled) {
-            return Ok(Vec::new());
+        match limiter.acquire_slot(cancelled) {
+            WaitOutcome::Ready => {}
+            WaitOutcome::Cancelled => return Ok(Vec::new()),
+            WaitOutcome::DailyLimitReached { resets_in } => {
+                if is_default {
+                    persist_default_provider_limits();
+                }
+                return Err(daily_limit_error(provider.name(), resets_in));
+            }
+        }
+        if is_default {
+            persist_default_provider_limits();
         }
 
         match provider.search(track) {
             Ok(candidates) => {
                 limiter.relax();
+                if is_default {
+                    persist_default_provider_limits();
+                }
                 return Ok(candidates);
             }
             Err(error @ (ProviderError::Request(_) | ProviderError::RateLimited { .. }))
@@ -662,6 +807,17 @@ fn search_provider_with_retry_and_limiter(
                 } = error
                 {
                     limiter.penalize(retry_after_seconds.map(Duration::from_secs));
+                    if is_default {
+                        persist_default_provider_limits();
+                    }
+                    // The upstream daily quota is gone: surface it immediately
+                    // instead of sleeping on a multi-hour `Retry-After`.
+                    if retry_after_seconds.unwrap_or(0) >= DAILY_EXHAUSTION_THRESHOLD.as_secs() {
+                        return Err(daily_limit_error(
+                            provider.name(),
+                            Duration::from_secs(retry_after_seconds.unwrap_or(3600).max(1)),
+                        ));
+                    }
                     // Only sleep-and-retry short throttles; a long cooldown is
                     // recorded above and returned immediately.
                     if retry_after_seconds.unwrap_or(60) > MAX_COOLDOWN_WAIT.as_secs() {
@@ -669,6 +825,9 @@ fn search_provider_with_retry_and_limiter(
                     }
                 } else {
                     limiter.penalize(None);
+                    if is_default {
+                        persist_default_provider_limits();
+                    }
                 }
 
                 let delay_seconds = match error {
@@ -694,6 +853,15 @@ fn search_provider_with_retry_and_limiter(
                 } = error
                 {
                     limiter.penalize(retry_after_seconds.map(Duration::from_secs));
+                    if is_default {
+                        persist_default_provider_limits();
+                    }
+                    if retry_after_seconds.unwrap_or(0) >= DAILY_EXHAUSTION_THRESHOLD.as_secs() {
+                        return Err(daily_limit_error(
+                            provider.name(),
+                            Duration::from_secs(retry_after_seconds.unwrap_or(3600).max(1)),
+                        ));
+                    }
                 }
                 return Err(error);
             }
@@ -2394,5 +2562,140 @@ mod tests {
 
         let reasons = rejected_reasons(&target, &providers);
         assert_eq!(reasons, vec!["bad timing audit".to_string()]);
+    }
+
+    /// A provider that owns its limiter, so tests can exhaust a quota without
+    /// touching the shared defaults or the user's persisted state.
+    struct LimitedProvider {
+        provider: ProviderName,
+        limiter: AdaptiveRateLimiter,
+        calls: std::sync::Arc<AtomicUsize>,
+        result: Result<Vec<Candidate>, ProviderError>,
+    }
+
+    impl LyricsProvider for LimitedProvider {
+        fn name(&self) -> ProviderName {
+            self.provider
+        }
+
+        fn search(&self, _track: &Track) -> Result<Vec<Candidate>, ProviderError> {
+            self.calls.fetch_add(1, Ordering::Relaxed);
+            self.result.clone()
+        }
+
+        fn rate_limiter(&self) -> Option<&AdaptiveRateLimiter> {
+            Some(&self.limiter)
+        }
+    }
+
+    #[test]
+    fn daily_quota_exhaustion_returns_daily_limit_error_promptly() {
+        let limiter = AdaptiveRateLimiter::new(RateLimitConfig {
+            requests_per_minute: 60,
+            requests_per_day: 1,
+            base_interval: Duration::from_millis(1),
+            max_backoff: Duration::from_secs(5),
+        });
+        // Spend the only daily slot before the search asks for one.
+        assert_eq!(
+            limiter.acquire_slot(&AtomicBool::new(false)),
+            WaitOutcome::Ready
+        );
+
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let provider = LimitedProvider {
+            provider: ProviderName::Lrclib,
+            limiter,
+            calls: std::sync::Arc::clone(&calls),
+            result: Ok(Vec::new()),
+        };
+        let (tx, _rx) = std::sync::mpsc::channel();
+
+        let started = std::time::Instant::now();
+        let result = search_provider_with_retry_and_limiter(
+            &provider,
+            &track("daily-quota"),
+            &AtomicBool::new(false),
+            &tx,
+        );
+
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "a spent daily quota must not sleep, took {:?}",
+            started.elapsed()
+        );
+        match result {
+            Err(ProviderError::DailyLimitReached {
+                provider,
+                resets_in_seconds,
+            }) => {
+                assert_eq!(provider, "LRCLib");
+                assert!(resets_in_seconds >= 1);
+            }
+            other => panic!("expected DailyLimitReached, got {other:?}"),
+        }
+        assert_eq!(
+            calls.load(Ordering::Relaxed),
+            0,
+            "the provider must not be queried once the daily quota is gone"
+        );
+    }
+
+    #[test]
+    fn long_retry_after_returns_daily_limit_error_promptly() {
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let provider = CooldownProvider {
+            limiter: AdaptiveRateLimiter::new(RateLimitConfig {
+                requests_per_minute: 30,
+                requests_per_day: 0,
+                base_interval: Duration::from_millis(1),
+                max_backoff: Duration::from_secs(30),
+            }),
+            calls: std::sync::Arc::clone(&calls),
+        };
+        let (tx, _rx) = std::sync::mpsc::channel();
+
+        let started = std::time::Instant::now();
+        let result = search_provider_with_retry_and_limiter(
+            &provider,
+            &track("long-retry-after"),
+            &AtomicBool::new(false),
+            &tx,
+        );
+
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "a 12-hour Retry-After must not sleep, took {:?}",
+            started.elapsed()
+        );
+        match result {
+            Err(ProviderError::DailyLimitReached {
+                provider,
+                resets_in_seconds,
+            }) => {
+                assert_eq!(provider, "Megalobiz");
+                assert_eq!(resets_in_seconds, 44408);
+            }
+            other => panic!("expected DailyLimitReached, got {other:?}"),
+        }
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn provider_quota_snapshots_cover_every_provider() {
+        let snapshots = provider_quota_snapshots();
+        assert_eq!(snapshots.len(), ProviderName::ALL.len());
+        for (snapshot, expected) in snapshots.iter().zip(ProviderName::ALL.iter().copied()) {
+            assert_eq!(snapshot.provider, expected);
+            assert_eq!(
+                snapshot.requests_per_minute(),
+                snapshot.status.requests_per_minute
+            );
+            assert!(snapshot.minute_remaining() <= snapshot.requests_per_minute());
+            assert_eq!(
+                snapshot.daily_limit_exhausted(),
+                snapshot.status.daily_limit_exhausted
+            );
+        }
     }
 }

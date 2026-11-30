@@ -178,6 +178,27 @@ fn bounded_detail(message: &str) -> String {
     }
 }
 
+/// A compact "daily limit reached — resets in …" line for a provider row.
+///
+/// The raw `ProviderError::DailyLimitReached` display is
+/// `"<provider> daily limit reached (resets in Ns)"`; rewrite that to the same
+/// human countdown the quota strip uses, and leave any other wording intact.
+fn daily_limit_detail(message: &str) -> String {
+    if let Some(seconds) = message
+        .split("resets in ")
+        .nth(1)
+        .and_then(|tail| tail.trim_end_matches(')').trim().strip_suffix('s'))
+        .and_then(|digits| digits.trim().parse::<u64>().ok())
+    {
+        format!(
+            "Daily limit reached — resets in {}",
+            crate::downloads::format_duration_hms(seconds)
+        )
+    } else {
+        "Daily limit reached".to_string()
+    }
+}
+
 fn apply_provider_event(states: &mut [ProviderSearchState], event: &DownloadEvent) {
     let (provider, state, detail) = match event {
         DownloadEvent::Searching { provider } => (*provider, "searching", "Searching".to_string()),
@@ -205,6 +226,11 @@ fn apply_provider_event(states: &mut [ProviderSearchState], event: &DownloadEven
         DownloadEvent::ProviderFailed { provider, message } => {
             let detail = if message.contains("Cloudflare") {
                 "Blocked by Cloudflare".to_string()
+            } else if message.contains("daily limit reached") {
+                // Surface a spent daily quota as a countdown, not a bare error.
+                daily_limit_detail(message)
+            } else if message.contains("rate limit") {
+                "Rate limited".to_string()
             } else if message.contains("API key") || message.contains("API token required") {
                 "Requires API token in Settings".to_string()
             } else {
@@ -249,7 +275,11 @@ fn search_all_providers(
     // The chooser is explicitly a "show me everything" view, so it must not be
     // answered from the lyrics cache: a cached row is the lyrics already on disk,
     // which the user is here precisely to replace.
-    let mut providers = match providers_for_settings_without_cache(&db, track, &settings) {
+    //
+    // A concrete platform filter must still work even when that provider is off
+    // in Settings: the user is deliberately asking for it, so build it directly
+    // instead of filtering the enabled set down to nothing.
+    let providers = match build_providers_for_filter(&db, track, &settings, platform_filter) {
         Ok(providers) if !providers.is_empty() => providers,
         Ok(_) => {
             return (
@@ -259,25 +289,6 @@ fn search_all_providers(
         }
         Err(error) => return (Vec::new(), error),
     };
-
-    if let Some(filter) = platform_filter {
-        let f = filter.trim().to_lowercase();
-        if !f.is_empty() && f != "all" {
-            providers.retain(|p| match p.name() {
-                ProviderName::Lrclib => f == "lrclib",
-                ProviderName::Netease => f == "netease",
-                ProviderName::Megalobiz => f == "megalobiz",
-                ProviderName::Genius => f == "genius",
-                ProviderName::Musixmatch => f == "musixmatch",
-            });
-            if providers.is_empty() {
-                return (
-                    Vec::new(),
-                    format!("The selected provider ({filter}) is disabled in Settings."),
-                );
-            }
-        }
-    }
 
     let provider_names: Vec<ProviderName> =
         providers.iter().map(|provider| provider.name()).collect();
@@ -320,6 +331,26 @@ fn providers_for_settings_without_cache(
     settings: &lyrics_core::AppSettings,
 ) -> Result<Vec<Box<dyn lyrics_core::LyricsProvider>>, String> {
     crate::downloads::providers_for_settings_with_cache(db, track, settings, false)
+}
+
+/// Builds the provider chain for a chooser search, honoring a concrete platform
+/// filter.
+///
+/// `"all"` (or no filter) keeps the enabled-provider fan-out with the cache
+/// disabled. A concrete key (`"lrclib"`, `"netease"`, `"megalobiz"`, `"genius"`,
+/// `"musixmatch"`) builds *only* that provider, even if it is disabled in
+/// Settings — the user explicitly asked for it — except Musixmatch, which still
+/// needs an API key and errors cleanly without one.
+fn build_providers_for_filter(
+    db: &LibraryDb,
+    track: &Track,
+    settings: &lyrics_core::AppSettings,
+    platform_filter: Option<&str>,
+) -> Result<Vec<Box<dyn lyrics_core::LyricsProvider>>, String> {
+    let Some(provider) = platform_filter.and_then(crate::downloads::parse_target_provider) else {
+        return providers_for_settings_without_cache(db, track, settings);
+    };
+    crate::downloads::single_provider_for_settings(provider, settings)
 }
 
 /// Loads the lyrics file currently on disk, for side-by-side comparison.
@@ -752,7 +783,11 @@ pub(crate) fn open_chooser_for_track(
     window.set_chooser_search_title(track.title.clone().into());
     window.set_chooser_search_artist(track.artist.clone().into());
     window.set_chooser_search_album(track.album.clone().into());
-    window.set_chooser_selected_platform("all".into());
+    // Respect the per-track Search source chosen in the Tracks view: opening the
+    // chooser from a row must search that platform immediately, not silently fall
+    // back to the all-providers fan-out.
+    let selected_platform = window.get_track_search_platform().to_string();
+    window.set_chooser_selected_platform(selected_platform.clone().into());
     window.set_chooser_current_lyrics(read_current_lyrics(&track).into());
     window.set_chooser_candidates(ModelRc::new(
         VecModel::from(Vec::<ProviderCandidate>::new()),
@@ -766,7 +801,8 @@ pub(crate) fn open_chooser_for_track(
     window.set_chooser_is_searching(true);
     window.set_chooser_open(true);
 
-    start_search(window, track, None);
+    let filter = (selected_platform != "all").then_some(selected_platform);
+    start_search(window, track, filter);
 }
 
 fn open_chooser(
@@ -855,6 +891,9 @@ fn start_search(window: &MainWindow, track: Track, platform_filter: Option<Strin
                 w.set_chooser_selected_index(0);
                 w.set_chooser_search_status(status.into());
                 w.set_chooser_is_searching(false);
+                // A search consumes provider quota; push the fresh limit/remaining
+                // so the platform strip reflects what just happened.
+                crate::settings_wiring::refresh_provider_quotas(&w);
             }
         });
     });
@@ -1148,7 +1187,11 @@ pub(crate) fn wire_lyrics_chooser(
                 ))));
                 w.set_chooser_search_status(SharedString::new());
                 w.set_chooser_is_searching(true);
-                start_search(&w, track, None);
+                // "Search Again" repeats the current platform choice instead of
+                // snapping back to the all-providers fan-out.
+                let platform = w.get_chooser_selected_platform().to_string();
+                let filter = (platform != "all").then_some(platform);
+                start_search(&w, track, filter);
             } else {
                 w.set_chooser_search_status(
                     "Could not search again: the target track is no longer available.".into(),
@@ -1432,5 +1475,66 @@ mod tests {
         );
         assert_eq!(states[0].state.as_str(), "found");
         assert_eq!(states[0].detail.as_str(), "Synced found");
+    }
+
+    #[test]
+    fn a_concrete_platform_filter_builds_only_that_provider() {
+        // Musixmatch is enabled but has no key: an explicit Musixmatch search must
+        // still fail cleanly rather than silently returning an empty provider set.
+        let settings = lyrics_core::AppSettings::default();
+        let err =
+            crate::downloads::single_provider_for_settings(ProviderName::Musixmatch, &settings)
+                .err()
+                .expect("musixmatch without a key must error");
+        assert!(
+            err.contains("Musixmatch requires an API key"),
+            "unexpected error: {err}"
+        );
+
+        // A concrete filter builds exactly the named provider, so the chooser's
+        // strip can never disagree with the platform the user picked.
+        let providers =
+            crate::downloads::single_provider_for_settings(ProviderName::Genius, &settings)
+                .expect("genius provider must build");
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].name(), ProviderName::Genius);
+
+        // The parse used by the chooser maps the UI keys to the same provider.
+        assert_eq!(
+            crate::downloads::parse_target_provider("megalobiz"),
+            Some(ProviderName::Megalobiz)
+        );
+        assert_eq!(crate::downloads::parse_target_provider("all"), None);
+    }
+
+    #[test]
+    fn provider_failed_daily_limit_is_reported_as_a_countdown() {
+        let mut states = vec![ProviderSearchState {
+            provider: "Megalobiz".into(),
+            state: "searching".into(),
+            detail: "Searching".into(),
+        }];
+        apply_provider_event(
+            &mut states,
+            &lyrics_core::DownloadEvent::ProviderFailed {
+                provider: ProviderName::Megalobiz,
+                message: "Megalobiz daily limit reached (resets in 3725s)".to_string(),
+            },
+        );
+        assert_eq!(states[0].state.as_str(), "error");
+        assert_eq!(
+            states[0].detail.as_str(),
+            "Daily limit reached — resets in 1:02:05"
+        );
+
+        // Rate limiting gets a short, distinct message instead of the raw error.
+        apply_provider_event(
+            &mut states,
+            &lyrics_core::DownloadEvent::ProviderFailed {
+                provider: ProviderName::Megalobiz,
+                message: "provider rate limit reached; retry after 30 seconds".to_string(),
+            },
+        );
+        assert_eq!(states[0].detail.as_str(), "Rate limited");
     }
 }

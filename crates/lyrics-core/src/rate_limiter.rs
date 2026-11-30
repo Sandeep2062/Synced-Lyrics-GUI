@@ -1,7 +1,17 @@
+use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::MutexExt;
+
+/// A 429 whose `Retry-After` is at least this long means the upstream *daily*
+/// quota is gone, not that we were briefly throttled. Treating it as a daily
+/// exhaustion keeps later tracks from hammering the provider for hours.
+pub(crate) const DAILY_EXHAUSTION_THRESHOLD: Duration = Duration::from_secs(1800);
+
+/// One day, used to roll the daily quota window forward.
+const DAILY_WINDOW: Duration = Duration::from_secs(86400);
 
 #[derive(Debug, Clone)]
 pub struct RateLimitConfig {
@@ -22,6 +32,43 @@ impl Default for RateLimitConfig {
     }
 }
 
+/// The result of asking the limiter for a slot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitOutcome {
+    /// A slot was granted; the caller may issue the request now.
+    Ready,
+    /// The caller's cancellation flag was raised while waiting.
+    Cancelled,
+    /// The provider's daily quota is gone. `resets_in` is how long until the
+    /// quota becomes usable again (quota window or upstream cooldown).
+    DailyLimitReached { resets_in: Duration },
+}
+
+/// A point-in-time, read-only view of a limiter used by the UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuotaStatus {
+    pub requests_per_minute: u32,
+    pub minute_used: u32,
+    pub minute_remaining: u32,
+    pub requests_per_day: u32,
+    pub daily_used: u32,
+    pub daily_remaining: Option<u32>,
+    pub cooldown_seconds: Option<u64>,
+    pub daily_limit_exhausted: bool,
+    /// Seconds until the daily quota window rolls over, for the "resets in"
+    /// countdown shown when the daily limit is spent.
+    pub daily_reset_seconds: u64,
+}
+
+/// The subset of limiter state worth keeping across process restarts.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct PersistedQuotaState {
+    pub daily_used: u32,
+    pub daily_reset_epoch_secs: u64,
+    pub cooldown_until_epoch_secs: Option<u64>,
+    pub daily_exhausted: bool,
+}
+
 pub struct AdaptiveRateLimiter {
     config: RateLimitConfig,
     state: Mutex<RateLimiterState>,
@@ -34,6 +81,23 @@ struct RateLimiterState {
     current_interval: Duration,
     next_slot: Instant,
     cooldown_until: Option<Instant>,
+    /// Set when the upstream daily quota is gone. Cleared when the day rolls
+    /// over, the armed cooldown elapses, or `relax()` sees a successful call.
+    daily_exhausted: bool,
+}
+
+/// Rolls the daily window forward and clears an exhaustion flag whose armed
+/// cooldown has elapsed. Every read of the daily quota goes through this so the
+/// reset behaviour is identical everywhere.
+fn refresh_daily_state(state: &mut RateLimiterState, now: Instant) {
+    if now >= state.daily_reset {
+        state.daily_count = 0;
+        state.daily_reset = now + DAILY_WINDOW;
+        state.daily_exhausted = false;
+    }
+    if state.cooldown_until.is_some_and(|until| now >= until) {
+        state.daily_exhausted = false;
+    }
 }
 
 impl AdaptiveRateLimiter {
@@ -44,46 +108,61 @@ impl AdaptiveRateLimiter {
             state: Mutex::new(RateLimiterState {
                 minute_timestamps: Vec::new(),
                 daily_count: 0,
-                daily_reset: now + Duration::from_secs(86400),
+                daily_reset: now + DAILY_WINDOW,
                 current_interval: config.base_interval,
                 next_slot: now,
                 cooldown_until: None,
+                daily_exhausted: false,
             }),
         }
     }
 
     pub fn wait(&self) {
-        let dummy = std::sync::atomic::AtomicBool::new(false);
-        let _ = self.wait_cancellable(&dummy);
+        let dummy = AtomicBool::new(false);
+        let _ = self.acquire_slot(&dummy);
     }
 
-    pub fn wait_cancellable(&self, cancelled: &std::sync::atomic::AtomicBool) -> bool {
+    pub fn wait_cancellable(&self, cancelled: &AtomicBool) -> bool {
+        matches!(self.acquire_slot(cancelled), WaitOutcome::Ready)
+    }
+
+    /// Requests a request slot, sleeping (cancellably) only for ordinary pacing
+    /// delays.
+    ///
+    /// A spent daily quota is returned immediately as
+    /// [`WaitOutcome::DailyLimitReached`] instead of sleeping forever, which is
+    /// what let a batch hang for hours once a provider's quota ran out.
+    pub fn acquire_slot(&self, cancelled: &AtomicBool) -> WaitOutcome {
         loop {
-            if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
-                return false;
+            if cancelled.load(Ordering::Relaxed) {
+                return WaitOutcome::Cancelled;
             }
+
             let mut state = self.state.lock_ignore_poison();
             let now = Instant::now();
+            refresh_daily_state(&mut state, now);
+
+            if state.daily_exhausted {
+                let resume_at = state
+                    .cooldown_until
+                    .filter(|&until| until > now)
+                    .map_or(state.daily_reset, |until| until.max(state.daily_reset));
+                let resets_in = resume_at.saturating_duration_since(now);
+                return WaitOutcome::DailyLimitReached { resets_in };
+            }
+
+            // Check daily limit
+            if self.config.requests_per_day > 0 && state.daily_count >= self.config.requests_per_day
+            {
+                let resets_in = state.daily_reset.saturating_duration_since(now);
+                state.daily_exhausted = true;
+                return WaitOutcome::DailyLimitReached { resets_in };
+            }
 
             // prune old timestamps
             state
                 .minute_timestamps
                 .retain(|&ts| now.duration_since(ts) < Duration::from_secs(60));
-
-            // Check daily limit
-            if self.config.requests_per_day > 0 {
-                if now >= state.daily_reset {
-                    state.daily_count = 0;
-                    state.daily_reset = now + Duration::from_secs(86400);
-                }
-                if state.daily_count >= self.config.requests_per_day {
-                    drop(state);
-                    if sleep_cancellable(Duration::from_secs(1), cancelled) {
-                        return false;
-                    }
-                    continue;
-                }
-            }
 
             // Check per-minute capacity
             if state.minute_timestamps.len() >= self.config.requests_per_minute as usize {
@@ -93,7 +172,7 @@ impl AdaptiveRateLimiter {
                         let sleep_dur = expiry.duration_since(now);
                         drop(state);
                         if sleep_cancellable(sleep_dur, cancelled) {
-                            return false;
+                            return WaitOutcome::Cancelled;
                         }
                         continue;
                     }
@@ -105,7 +184,7 @@ impl AdaptiveRateLimiter {
                 let sleep_dur = state.next_slot.duration_since(now);
                 drop(state);
                 if sleep_cancellable(sleep_dur, cancelled) {
-                    return false;
+                    return WaitOutcome::Cancelled;
                 }
                 continue;
             }
@@ -114,7 +193,7 @@ impl AdaptiveRateLimiter {
             state.minute_timestamps.push(now);
             state.daily_count += 1;
             state.next_slot = now + state.current_interval;
-            return true;
+            return WaitOutcome::Ready;
         }
     }
 
@@ -138,6 +217,12 @@ impl AdaptiveRateLimiter {
             state.cooldown_until = Some(now + dur);
             state.current_interval = dur.min(self.config.max_backoff);
             state.next_slot = now + state.current_interval;
+            if dur >= DAILY_EXHAUSTION_THRESHOLD {
+                // The upstream daily quota is gone: mark it so `acquire_slot`
+                // stops immediately and the UI can show "daily limit reached".
+                state.daily_exhausted = true;
+                state.daily_reset = now + dur;
+            }
         } else {
             state.current_interval = (state.current_interval * 2).min(self.config.max_backoff);
             state.next_slot = now + state.current_interval;
@@ -147,6 +232,7 @@ impl AdaptiveRateLimiter {
     pub fn relax(&self) {
         let mut state = self.state.lock_ignore_poison();
         state.cooldown_until = None;
+        state.daily_exhausted = false;
         let current_secs = state.current_interval.as_secs_f64();
         let new_secs = current_secs * 0.9;
         let mut new_interval = Duration::from_secs_f64(new_secs);
@@ -157,36 +243,146 @@ impl AdaptiveRateLimiter {
     }
 
     pub fn is_available(&self) -> bool {
+        let mut state = self.state.lock_ignore_poison();
+        let now = Instant::now();
+        refresh_daily_state(&mut state, now);
+        if state.daily_exhausted {
+            return false;
+        }
         if self.config.requests_per_day == 0 {
             return true;
         }
+        state.daily_count < self.config.requests_per_day
+    }
+
+    /// A live snapshot of how much of each quota has been used.
+    pub fn quota_status(&self) -> QuotaStatus {
         let mut state = self.state.lock_ignore_poison();
         let now = Instant::now();
-        if now >= state.daily_reset {
-            state.daily_count = 0;
-            state.daily_reset = now + Duration::from_secs(86400);
+        refresh_daily_state(&mut state, now);
+
+        state
+            .minute_timestamps
+            .retain(|&ts| now.duration_since(ts) < Duration::from_secs(60));
+        let minute_used = state.minute_timestamps.len() as u32;
+        let minute_remaining = self.config.requests_per_minute.saturating_sub(minute_used);
+
+        let daily_cap_reached =
+            self.config.requests_per_day > 0 && state.daily_count >= self.config.requests_per_day;
+        let daily_limit_exhausted = state.daily_exhausted || daily_cap_reached;
+        let remaining_today = self
+            .config
+            .requests_per_day
+            .saturating_sub(state.daily_count);
+        let daily_remaining = if self.config.requests_per_day == 0 {
+            None
+        } else if daily_limit_exhausted {
+            Some(0)
+        } else {
+            Some(remaining_today)
+        };
+
+        let cooldown_seconds = state
+            .cooldown_until
+            .and_then(|until| until.checked_duration_since(now))
+            .filter(|remaining| !remaining.is_zero())
+            .map(|remaining| remaining.as_secs());
+
+        let daily_reset_seconds = state
+            .daily_reset
+            .checked_duration_since(now)
+            .map_or(0, |remaining| remaining.as_secs());
+
+        QuotaStatus {
+            requests_per_minute: self.config.requests_per_minute,
+            minute_used,
+            minute_remaining,
+            requests_per_day: self.config.requests_per_day,
+            daily_used: state.daily_count,
+            daily_remaining,
+            cooldown_seconds,
+            daily_limit_exhausted,
+            daily_reset_seconds,
         }
-        state.daily_count < self.config.requests_per_day
+    }
+
+    /// Serialises the parts of the limiter that must survive a restart.
+    pub fn export_persisted_state(&self) -> PersistedQuotaState {
+        let mut state = self.state.lock_ignore_poison();
+        let now = Instant::now();
+        let now_epoch_secs = epoch_secs_now();
+        refresh_daily_state(&mut state, now);
+
+        let cooldown_until_epoch_secs = state.cooldown_until.map(|until| {
+            let remaining = until.saturating_duration_since(now);
+            now_epoch_secs + remaining.as_secs()
+        });
+        let reset_remaining = state.daily_reset.saturating_duration_since(now);
+        let daily_reset_epoch_secs = now_epoch_secs + reset_remaining.as_secs();
+
+        PersistedQuotaState {
+            daily_used: state.daily_count,
+            daily_reset_epoch_secs,
+            cooldown_until_epoch_secs,
+            daily_exhausted: state.daily_exhausted,
+        }
+    }
+
+    /// Restores a previously exported snapshot, translating epoch seconds back
+    /// into monotonic `Instant`s relative to "now".
+    pub fn restore_persisted_state(&self, saved: &PersistedQuotaState) {
+        let mut state = self.state.lock_ignore_poison();
+        let now = Instant::now();
+        let now_epoch_secs = epoch_secs_now();
+
+        state.daily_count = saved.daily_used;
+        let reset_in_secs = saved.daily_reset_epoch_secs.saturating_sub(now_epoch_secs);
+        state.daily_reset = now + Duration::from_secs(reset_in_secs);
+
+        state.cooldown_until = saved.cooldown_until_epoch_secs.and_then(|epoch| {
+            let remaining = epoch.saturating_sub(now_epoch_secs);
+            (remaining > 0).then_some(now + Duration::from_secs(remaining))
+        });
+
+        let cooldown_active = state.cooldown_until.is_some();
+        let window_active = reset_in_secs > 0;
+        state.daily_exhausted = saved.daily_exhausted && (cooldown_active || window_active);
     }
 }
 
-pub fn sleep_cancellable(dur: Duration, cancelled: &std::sync::atomic::AtomicBool) -> bool {
+fn epoch_secs_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or_default()
+}
+
+pub fn sleep_cancellable(dur: Duration, cancelled: &AtomicBool) -> bool {
     let step = Duration::from_millis(50);
     let mut remaining = dur;
     while remaining > Duration::ZERO {
-        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+        if cancelled.load(Ordering::Relaxed) {
             return true;
         }
         let chunk = remaining.min(step);
         std::thread::sleep(chunk);
         remaining = remaining.saturating_sub(chunk);
     }
-    cancelled.load(std::sync::atomic::Ordering::Relaxed)
+    cancelled.load(Ordering::Relaxed)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn fast_config(requests_per_minute: u32, requests_per_day: u32) -> RateLimitConfig {
+        RateLimitConfig {
+            requests_per_minute,
+            requests_per_day,
+            base_interval: Duration::from_millis(1),
+            max_backoff: Duration::from_secs(5),
+        }
+    }
 
     #[test]
     fn test_relax_and_penalize() {
@@ -256,7 +452,94 @@ mod tests {
             ..Default::default()
         };
         let limiter = AdaptiveRateLimiter::new(config);
-        let cancelled = std::sync::atomic::AtomicBool::new(true);
+        let cancelled = AtomicBool::new(true);
         assert!(!limiter.wait_cancellable(&cancelled));
+    }
+
+    #[test]
+    fn acquire_slot_reports_daily_limit_promptly() {
+        let limiter = AdaptiveRateLimiter::new(fast_config(60, 1));
+        let cancelled = AtomicBool::new(false);
+
+        assert_eq!(limiter.acquire_slot(&cancelled), WaitOutcome::Ready);
+
+        let started = Instant::now();
+        match limiter.acquire_slot(&cancelled) {
+            WaitOutcome::DailyLimitReached { resets_in } => {
+                assert!(resets_in > Duration::ZERO);
+                assert!(resets_in <= DAILY_WINDOW);
+            }
+            other => panic!("expected DailyLimitReached, got {other:?}"),
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "a spent daily quota must not sleep, took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn quota_status_reports_smooth_counts() {
+        let limiter = AdaptiveRateLimiter::new(fast_config(3, 5));
+        let cancelled = AtomicBool::new(false);
+        for _ in 0..2 {
+            assert_eq!(limiter.acquire_slot(&cancelled), WaitOutcome::Ready);
+        }
+
+        let status = limiter.quota_status();
+        assert_eq!(status.requests_per_minute, 3);
+        assert_eq!(status.minute_used, 2);
+        assert_eq!(status.minute_remaining, 1);
+        assert_eq!(status.requests_per_day, 5);
+        assert_eq!(status.daily_used, 2);
+        assert_eq!(status.daily_remaining, Some(3));
+        assert_eq!(status.cooldown_seconds, None);
+        assert!(!status.daily_limit_exhausted);
+    }
+
+    #[test]
+    fn persisted_state_round_trips() {
+        let config = fast_config(60, 10);
+        let limiter = AdaptiveRateLimiter::new(config.clone());
+        let cancelled = AtomicBool::new(false);
+        for _ in 0..3 {
+            assert_eq!(limiter.acquire_slot(&cancelled), WaitOutcome::Ready);
+        }
+
+        let saved = limiter.export_persisted_state();
+        assert_eq!(saved.daily_used, 3);
+        assert!(!saved.daily_exhausted);
+
+        let restored = AdaptiveRateLimiter::new(config);
+        restored.restore_persisted_state(&saved);
+        let status = restored.quota_status();
+        assert_eq!(status.daily_used, 3);
+        assert_eq!(status.daily_remaining, Some(7));
+        assert!(!status.daily_limit_exhausted);
+    }
+
+    #[test]
+    fn persisted_daily_exhaustion_blocks_new_limiter() {
+        let config = fast_config(30, 1000);
+        let limiter = AdaptiveRateLimiter::new(config.clone());
+        limiter.penalize(Some(Duration::from_secs(3600)));
+
+        let saved = limiter.export_persisted_state();
+        assert!(saved.daily_exhausted);
+
+        let restored = AdaptiveRateLimiter::new(config);
+        restored.restore_persisted_state(&saved);
+
+        let started = Instant::now();
+        let outcome = restored.acquire_slot(&AtomicBool::new(false));
+        assert!(
+            matches!(outcome, WaitOutcome::DailyLimitReached { .. }),
+            "restored exhaustion must block immediately, got {outcome:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        let status = restored.quota_status();
+        assert_eq!(status.daily_remaining, Some(0));
+        assert!(status.daily_limit_exhausted);
     }
 }

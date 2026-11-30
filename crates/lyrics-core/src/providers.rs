@@ -64,6 +64,11 @@ pub enum ProviderError {
     Parse(String),
     #[error("provider rate limit reached; retry after {retry_after_seconds:?} seconds")]
     RateLimited { retry_after_seconds: Option<u64> },
+    #[error("{provider} daily limit reached (resets in {resets_in_seconds}s)")]
+    DailyLimitReached {
+        provider: String,
+        resets_in_seconds: u64,
+    },
     #[error("provider has no matching lyrics")]
     NotFound,
 }

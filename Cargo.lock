@@ -3148,7 +3148,7 @@ dependencies = [
 
 [[package]]
 name = "lyrics-core"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "image",
  "keyring",
@@ -3164,7 +3164,7 @@ dependencies = [
 
 [[package]]
 name = "lyrics-desktop"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
  "anyhow",
  "arboard",

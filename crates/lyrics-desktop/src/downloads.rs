@@ -1,12 +1,14 @@
 use crate::art_loader::ArtLoader;
 use crate::library_model::{current_timestamp, load_library_into_ui, open_database, AppState};
 use crate::playback::RodioAudioEngine;
+use crate::settings_wiring::format_thousands;
 use crate::{BatchLogEntry, BatchStats, MainWindow};
 use lyrics_core::{
-    download_track_with_options, load_settings, provider_cooldown_summary, AppSettings,
-    DownloadEvent, DownloadMode, DownloadOptions, DownloadOutcome, GeniusProvider,
-    IdentificationSuggestion, LibraryDb, LrcLine, LrclibProvider, LyricsProvider, LyricsStatus,
-    MegalobizProvider, MusixmatchProvider, NeteaseProvider, ProviderLyrics, ProviderName, Track,
+    download_track_with_options, load_settings, provider_cooldown_summary,
+    provider_quota_snapshots, AppSettings, DownloadEvent, DownloadMode, DownloadOptions,
+    DownloadOutcome, GeniusProvider, IdentificationSuggestion, LibraryDb, LrcLine, LrclibProvider,
+    LyricsProvider, LyricsStatus, MegalobizProvider, MusixmatchProvider, NeteaseProvider,
+    ProviderLyrics, ProviderName, ProviderQuotaSnapshot, Track,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::collections::HashSet;
@@ -92,6 +94,73 @@ fn format_cooldown_status(cooldowns: &[(ProviderName, u64)]) -> String {
     )
 }
 
+/// Maps the batch dialog's provider selection to a concrete provider. Anything
+/// other than a known lowercase key (including `"all"`) means "all enabled".
+pub(crate) fn parse_target_provider(value: &str) -> Option<ProviderName> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "lrclib" => Some(ProviderName::Lrclib),
+        "musixmatch" => Some(ProviderName::Musixmatch),
+        "netease" => Some(ProviderName::Netease),
+        "megalobiz" => Some(ProviderName::Megalobiz),
+        "genius" => Some(ProviderName::Genius),
+        _ => None,
+    }
+}
+
+/// One-line live quota summary for a single provider, e.g.
+/// `"Megalobiz · Limit: 30/min · 1,000/day  •  Remaining: 29/min · 999/day"`.
+/// When the daily budget is gone it becomes a prominent reset countdown.
+pub(crate) fn format_batch_live_quota(snapshot: &ProviderQuotaSnapshot) -> String {
+    let provider = snapshot.provider.label();
+    if snapshot.daily_limit_exhausted() {
+        let seconds = snapshot
+            .cooldown_seconds()
+            .unwrap_or_else(|| snapshot.daily_reset_seconds());
+        return format!(
+            "{provider}: Daily limit reached — resets in {}",
+            format_duration_hms(seconds)
+        );
+    }
+    let limit = if snapshot.requests_per_day() == 0 {
+        format!(
+            "Limit: {}/min · Unlimited/day",
+            snapshot.requests_per_minute()
+        )
+    } else {
+        format!(
+            "Limit: {}/min · {}/day",
+            snapshot.requests_per_minute(),
+            format_thousands(snapshot.requests_per_day())
+        )
+    };
+    let remaining = match snapshot.daily_remaining() {
+        Some(daily) => format!(
+            "Remaining: {}/min · {}/day",
+            snapshot.minute_remaining(),
+            format_thousands(daily)
+        ),
+        None => format!("Remaining: {}/min", snapshot.minute_remaining()),
+    };
+    format!("{provider} · {limit}  •  {remaining}")
+}
+
+/// The live quota line for the batch run: the selected provider's quota when a
+/// single provider is targeted, otherwise nothing (all-enabled runs have no one
+/// limit worth showing).
+pub(crate) fn batch_live_quota_for(target: Option<ProviderName>) -> (String, bool) {
+    let Some(target) = target else {
+        return (String::new(), false);
+    };
+    let Some(snapshot) = provider_quota_snapshots()
+        .into_iter()
+        .find(|snapshot| snapshot.provider == target)
+    else {
+        return (String::new(), false);
+    };
+    let exhausted = snapshot.daily_limit_exhausted();
+    (format_batch_live_quota(&snapshot), exhausted)
+}
+
 /// Providers constructed once per batch. Each provider owns its HTTP client, so
 /// reusing these across 1,000+ tracks avoids rebuilding a TLS stack per song.
 pub(crate) struct SharedProviderSet {
@@ -153,6 +222,45 @@ pub(crate) fn build_shared_providers(
     Ok(SharedProviderSet { providers })
 }
 
+/// Builds the provider chain for a batch.
+///
+/// With no `target` this is exactly [`build_shared_providers`] (every enabled
+/// provider). With a `target` it returns *only* that provider, so a single-
+/// provider run never silently fans out to the others.
+pub(crate) fn build_shared_providers_for_target(
+    settings: &AppSettings,
+    include_plain_only: bool,
+    target: Option<ProviderName>,
+) -> Result<SharedProviderSet, String> {
+    let Some(target) = target else {
+        return build_shared_providers(settings, include_plain_only);
+    };
+
+    let provider: Arc<dyn LyricsProvider> = match target {
+        ProviderName::Lrclib => {
+            Arc::new(LrclibProvider::new(&settings.lrclib_base_url).map_err(|e| e.to_string())?)
+        }
+        ProviderName::Musixmatch => {
+            if settings.musixmatch_api_key.trim().is_empty() {
+                return Err("Musixmatch requires an API key in Settings.".to_string());
+            }
+            Arc::new(
+                MusixmatchProvider::new(settings.musixmatch_api_key.clone())
+                    .map_err(|e| e.to_string())?,
+            )
+        }
+        ProviderName::Netease => Arc::new(NeteaseProvider::new().map_err(|e| e.to_string())?),
+        ProviderName::Megalobiz => Arc::new(MegalobizProvider::new().map_err(|e| e.to_string())?),
+        ProviderName::Genius => Arc::new(
+            GeniusProvider::new(settings.genius_api_token.clone()).map_err(|e| e.to_string())?,
+        ),
+    };
+
+    Ok(SharedProviderSet {
+        providers: vec![(target, provider)],
+    })
+}
+
 pub(crate) fn providers_from_shared(
     db: &LibraryDb,
     track: &Track,
@@ -181,6 +289,24 @@ pub(crate) fn providers_for_settings(
     settings: &AppSettings,
 ) -> Result<Vec<Box<dyn LyricsProvider>>, String> {
     providers_for_settings_with_cache(database, track, settings, true)
+}
+
+/// Builds a provider chain pinned to a single provider.
+///
+/// This is the shared entry point for a per-track "Search source" selection: it
+/// reuses the same constructors as the batch path so a single-target search
+/// behaves identically, and returns the provider chain the caller can hand to
+/// `download_track_with_options` / `collect_all_candidates_with_events`.
+pub(crate) fn single_provider_for_settings(
+    provider: ProviderName,
+    settings: &AppSettings,
+) -> Result<Vec<Box<dyn LyricsProvider>>, String> {
+    let shared = build_shared_providers_for_target(settings, true, Some(provider))?;
+    let mut providers: Vec<Box<dyn LyricsProvider>> = Vec::with_capacity(1);
+    for (_, provider) in &shared.providers {
+        providers.push(Box::new(ArcLyricsProvider(Arc::clone(provider))));
+    }
+    Ok(providers)
 }
 
 /// Builds the provider chain for one track.
@@ -263,9 +389,73 @@ pub(crate) fn providers_for_settings_with_cache(
     Ok(providers)
 }
 
+/// Builds the provider chain for one track, honoring the Tracks view "Source"
+/// selection.
+///
+/// With no `target` this is the normal enabled-provider fan-out (served from the
+/// lyrics cache when `allow_cache` is set). With a `target` it returns *only*
+/// that provider, built through the same single-provider constructor the batch
+/// path uses, so a pinned search never fans out to the others. Musixmatch still
+/// needs an API key and errors cleanly without one.
+pub(crate) fn providers_for_track_target(
+    db: &LibraryDb,
+    track: &Track,
+    settings: &AppSettings,
+    allow_cache: bool,
+    target: Option<ProviderName>,
+) -> Result<Vec<Box<dyn LyricsProvider>>, String> {
+    let Some(provider) = target else {
+        return providers_for_settings_with_cache(db, track, settings, allow_cache);
+    };
+    let shared = build_shared_providers_for_target(settings, true, Some(provider))?;
+    providers_from_shared(db, track, &shared, allow_cache)
+}
+
 // ---------------------------------------------------------------------------
 // Single Track Fetch & Replace Helpers (<100 lines each)
 // ---------------------------------------------------------------------------
+
+/// Why a targeted single-track search never produced a result: a provider's
+/// daily quota or its short-term rate limit blocked it. Carried alongside the
+/// fetch result so the toast can explain the cause instead of reporting a
+/// generic "no matching lyrics".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FetchLimit {
+    Daily(ProviderName),
+    Rate(ProviderName),
+}
+
+impl FetchLimit {
+    fn provider(self) -> ProviderName {
+        match self {
+            Self::Daily(provider) | Self::Rate(provider) => provider,
+        }
+    }
+
+    /// The user-facing wording for a fetch blocked by this limit.
+    fn message(self) -> String {
+        let provider = self.provider();
+        match self {
+            Self::Daily(_) => format!(
+                "{} daily limit reached — resets in {}",
+                provider.label(),
+                format_duration_hms(provider_reset_seconds(provider))
+            ),
+            Self::Rate(_) => format!(
+                "{} rate limit reached — try again in a moment",
+                provider.label()
+            ),
+        }
+    }
+}
+
+/// Outcome of a single-track fetch: the saved status, plus the provider limit
+/// (daily quota or rate limit) that blocked the search, so the toast can word it
+/// accurately.
+pub(crate) type SingleTrackFetch = (
+    Result<Option<(LyricsStatus, ProviderName)>, String>,
+    Option<FetchLimit>,
+);
 
 pub(crate) fn fetch_and_save_track_lyrics(
     track: &Track,
@@ -279,11 +469,106 @@ pub(crate) fn fetch_and_save_track_lyrics(
 pub(crate) fn fetch_and_save_track_lyrics_with_events(
     track: &Track,
     mode: DownloadMode,
-    mut emit: impl FnMut(DownloadEvent),
+    emit: impl FnMut(DownloadEvent),
+) -> Result<Option<(LyricsStatus, ProviderName)>, String> {
+    fetch_and_save_track_lyrics_for_platform(track, mode, None, emit).0
+}
+
+/// Fetches and saves lyrics for one track, optionally pinned to a single
+/// provider.
+///
+/// When `platform` is set, only that provider is queried (never the whole enabled
+/// fan-out), and its daily budget is checked *before* the request so an exhausted
+/// quota fails fast with a reset countdown instead of a doomed network call.
+///
+/// The second return value names the provider limit (daily quota or short-term
+/// rate limit) that blocked the search, so the caller can word its toast
+/// accurately even though a spent quota arrives as a `ProviderFailed` event
+/// rather than a hard error.
+pub(crate) fn fetch_and_save_track_lyrics_for_platform(
+    track: &Track,
+    mode: DownloadMode,
+    platform: Option<ProviderName>,
+    emit: impl FnMut(DownloadEvent),
+) -> SingleTrackFetch {
+    let mut limit: Option<FetchLimit> = None;
+    let result = {
+        let mut inner = emit;
+        let mut emit_progress = |event: DownloadEvent| {
+            if let DownloadEvent::ProviderFailed { provider, message } = &event {
+                if is_daily_limit_message(message) {
+                    limit = Some(FetchLimit::Daily(*provider));
+                } else if is_rate_limit_message(message) {
+                    limit = Some(FetchLimit::Rate(*provider));
+                }
+            }
+            inner(event);
+        };
+
+        // Fail a targeted fetch before it starts when that provider's budget is
+        // already gone.
+        if let Some(provider) = platform.filter(|&p| provider_daily_limit_exhausted(p)) {
+            limit = Some(FetchLimit::Daily(provider));
+            Err(daily_limit_error_message(provider))
+        } else {
+            // A pinned search is a fresh lookup: bypassing the cache stops a
+            // cached hit from replaying the very lyrics the user is replacing.
+            // The all-enabled fan-out keeps serving from cache.
+            let allow_cache = platform.is_none();
+            fetch_and_save_inner(track, mode, platform, allow_cache, &mut emit_progress)
+        }
+    };
+
+    (result, limit)
+}
+
+/// Fetches and saves new lyrics for one track, ignoring the lyrics cache.
+///
+/// This backs "Replace lyrics": the cached row is the file being replaced, so a
+/// cache hit would make the action a no-op. It reuses the same limit-capturing
+/// and precheck structure as [`fetch_and_save_track_lyrics_for_platform`] so a
+/// spent daily quota or an active rate limit is reported, not hidden.
+fn replace_track_lyrics(track: &Track, platform: Option<ProviderName>) -> SingleTrackFetch {
+    let mut limit: Option<FetchLimit> = None;
+    let result = {
+        let mut emit_progress = |event: DownloadEvent| {
+            if let DownloadEvent::ProviderFailed { provider, message } = &event {
+                if is_daily_limit_message(message) {
+                    limit = Some(FetchLimit::Daily(*provider));
+                } else if is_rate_limit_message(message) {
+                    limit = Some(FetchLimit::Rate(*provider));
+                }
+            }
+        };
+        if let Some(provider) = platform.filter(|&p| provider_daily_limit_exhausted(p)) {
+            limit = Some(FetchLimit::Daily(provider));
+            Err(daily_limit_error_message(provider))
+        } else {
+            fetch_and_save_inner(
+                track,
+                DownloadMode::ReplaceAll,
+                platform,
+                false,
+                &mut emit_progress,
+            )
+        }
+    };
+    (result, limit)
+}
+
+/// The shared body of the single-track fetches: builds the provider chain for
+/// this track (single-target when `platform` is set), runs the download, and
+/// records a downloaded status in the library DB.
+fn fetch_and_save_inner(
+    track: &Track,
+    mode: DownloadMode,
+    platform: Option<ProviderName>,
+    allow_cache: bool,
+    emit: &mut impl FnMut(DownloadEvent),
 ) -> Result<Option<(LyricsStatus, ProviderName)>, String> {
     let db = open_database()?;
     let settings = load_settings().map_err(|e| e.to_string())?;
-    let providers = providers_for_settings(&db, track, &settings)?;
+    let providers = providers_for_track_target(&db, track, &settings, allow_cache, platform)?;
     let cancelled = AtomicBool::new(false);
     // The user's tag-embedding and backup choices apply to every write path, not
     // just the batch runner.
@@ -292,9 +577,8 @@ pub(crate) fn fetch_and_save_track_lyrics_with_events(
         backup_before_overwrite: settings.backup_lyrics_before_overwrite,
         ..Default::default()
     };
-    let outcome =
-        download_track_with_options(track, mode, &providers, &cancelled, options, &mut emit)
-            .map_err(|e| e.to_string())?;
+    let outcome = download_track_with_options(track, mode, &providers, &cancelled, options, emit)
+        .map_err(|e| e.to_string())?;
 
     if let DownloadOutcome::Downloaded { provider, synced } = outcome {
         let new_status = if synced {
@@ -308,6 +592,73 @@ pub(crate) fn fetch_and_save_track_lyrics_with_events(
     } else {
         Ok(None)
     }
+}
+
+/// The error (and matching toast) for a targeted fetch whose provider budget is
+/// already spent before the request is attempted.
+fn daily_limit_error_message(provider: ProviderName) -> String {
+    format!(
+        "Daily limit reached for {} — resets in {}",
+        provider.label(),
+        format_duration_hms(provider_reset_seconds(provider))
+    )
+}
+
+/// The error to surface before a targeted fetch is attempted when that provider's
+/// daily quota is already spent, so a single-track action can fail fast without a
+/// doomed network request.
+fn daily_limit_precheck_message(target: Option<ProviderName>) -> Option<String> {
+    let provider = target?;
+    provider_daily_limit_exhausted(provider).then(|| daily_limit_error_message(provider))
+}
+
+/// Wording for a finished single-track fetch, folding in a limit cause when the
+/// search produced no lyrics and a provider's quota or rate limit was the reason.
+fn single_track_toast(
+    result: &Result<Option<(LyricsStatus, ProviderName)>, String>,
+    limit: Option<FetchLimit>,
+) -> (String, bool) {
+    if let Some(limit) = limit {
+        if !matches!(result, Ok(Some(_))) {
+            return (limit.message(), true);
+        }
+    }
+    lyrics_action_message(result)
+}
+
+/// Builds the progress emitter the single-track fetches hand to the downloader.
+/// Kept in one place so all three row/path/current entry points word progress the
+/// same way.
+fn progress_callback(
+    window: slint::Weak<MainWindow>,
+) -> impl FnMut(DownloadEvent) + Send + 'static {
+    move |event| {
+        if let Some(text) = fetch_progress_text(&event) {
+            let weak = window.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = weak.upgrade() {
+                    w.set_lyrics_action_is_busy(true);
+                    w.set_lyrics_action_is_error(false);
+                    w.set_lyrics_action_status(text.into());
+                }
+            });
+        }
+    }
+}
+
+/// Fails a targeted single-track fetch before any worker is spawned when the
+/// chosen provider's daily quota is already spent. Returns `true` when the action
+/// was blocked and the status line already shows the reset countdown.
+fn block_on_exhausted_target(window: &MainWindow, target: Option<ProviderName>) -> bool {
+    let Some(message) = daily_limit_precheck_message(target) else {
+        return false;
+    };
+    window.set_lyrics_action_is_busy(false);
+    window.set_lyrics_action_is_error(true);
+    window.set_lyrics_action_sticky(false);
+    window.set_lyrics_action_status(message.into());
+    crate::settings_wiring::refresh_provider_quotas(window);
+    true
 }
 
 /// Keeps a slow provider chain honest. The HTTP calls already have per-request
@@ -489,6 +840,10 @@ struct BatchTrackOutcome {
     plain: i32,
     not_found: i32,
     errors: i32,
+    /// Set when a provider answered with a daily-limit error, so the batch loop
+    /// can stop a single-provider run cleanly instead of grinding through the
+    /// rest of the queue.
+    daily_limit: Option<ProviderName>,
 }
 
 /// What one provider contributed to a track, as the batch log summary shows it.
@@ -499,6 +854,8 @@ enum ProviderEntry {
     /// Candidates came back but every one failed the match filters.
     Rejected(String),
     Failed,
+    /// The provider's daily quota ran out, so its absence is not a "no match".
+    DailyLimit,
 }
 
 impl ProviderEntry {
@@ -511,9 +868,34 @@ impl ProviderEntry {
             ),
             ProviderEntry::Rejected(reason) => format!("✗ {} ({reason})", provider.label()),
             ProviderEntry::Failed => format!("⚠ {} (error)", provider.label()),
+            ProviderEntry::DailyLimit => format!("⚠ {} (daily limit)", provider.label()),
             ProviderEntry::NotFound => format!("✗ {}", provider.label()),
         }
     }
+
+    /// Whether this entry is a daily-limit limitation rather than a genuine
+    /// "no lyrics here" answer.
+    fn is_limit(&self) -> bool {
+        matches!(self, ProviderEntry::DailyLimit)
+    }
+}
+
+/// Whether a provider failure message is the daily-quota error.
+///
+/// `ProviderError::DailyLimitReached` reaches the batch as a `ProviderFailed`
+/// event whose `message` contains "daily limit reached"; matching on that keeps
+/// the batch from reporting an exhausted quota as an ordinary provider error.
+fn is_daily_limit_message(message: &str) -> bool {
+    message.to_ascii_lowercase().contains("daily limit reached")
+}
+
+/// Whether a provider failure message is the short-term rate-limit error.
+///
+/// `ProviderError::RateLimited` stringifies to "provider rate limit reached; …".
+/// A single-track search that was blocked by it must say so instead of reading
+/// as an ordinary "no match".
+fn is_rate_limit_message(message: &str) -> bool {
+    message.to_ascii_lowercase().contains("rate limit reached")
 }
 
 /// Records a provider event against its row, replacing any earlier optimistic
@@ -553,11 +935,9 @@ fn download_single_batch_track(
         Ok(providers) => {
             let pr_cb = Arc::clone(&provider_results);
             // Fast short-circuit only makes sense for a bulk run; the caller's
-            // settings-derived options carry the tag/backup choices.
-            let dl_options = DownloadOptions {
-                fast_synced_short_circuit: true,
-                ..(*options).clone()
-            };
+            // settings-derived options carry the tag/backup choices and whether
+            // this run may short-circuit its providers.
+            let dl_options = (*options).clone();
             download_track_with_options(
                 track,
                 mode,
@@ -586,8 +966,13 @@ fn download_single_batch_track(
                                     ProviderEntry::Rejected(reason),
                                 );
                             }
-                            DownloadEvent::ProviderFailed { provider, .. } => {
-                                record_provider_event(&mut pr, provider, ProviderEntry::Failed);
+                            DownloadEvent::ProviderFailed { provider, message } => {
+                                let entry = if is_daily_limit_message(&message) {
+                                    ProviderEntry::DailyLimit
+                                } else {
+                                    ProviderEntry::Failed
+                                };
+                                record_provider_event(&mut pr, provider, entry);
                             }
                             _ => {}
                         }
@@ -612,6 +997,14 @@ fn download_single_batch_track(
     } else {
         parts.join("  |  ")
     };
+
+    // If any provider reported an exhausted daily quota, a resulting "not found"
+    // is really "we could not search", so the log must say so instead of
+    // pretending the song simply has no lyrics.
+    let daily_limit_provider = pr_list
+        .iter()
+        .find(|(_, entry)| entry.is_limit())
+        .map(|(provider, _)| *provider);
 
     let mut synced_count = 0;
     let mut plain_count = 0;
@@ -646,19 +1039,33 @@ fn download_single_batch_track(
             }
         }
         Ok(DownloadOutcome::NotFound) => {
-            not_found_count += 1;
-            if mode == DownloadMode::UpgradePlain {
+            if let Some(provider) = daily_limit_provider {
+                // A daily-limit block is not a genuine "no lyrics" answer; keep
+                // it out of the not-found tally and surface the real cause.
+                error_count += 1;
                 (
-                    "KEPT PLAIN",
-                    "plain",
-                    "→ No synced lyrics found (kept plain)".to_string(),
+                    "LIMIT",
+                    "error",
+                    format!(
+                        "→ {} daily limit reached — could not search this track",
+                        provider.label()
+                    ),
                 )
             } else {
-                (
-                    "NOT FOUND",
-                    "missing",
-                    "→ No matching lyrics found".to_string(),
-                )
+                not_found_count += 1;
+                if mode == DownloadMode::UpgradePlain {
+                    (
+                        "KEPT PLAIN",
+                        "plain",
+                        "→ No synced lyrics found (kept plain)".to_string(),
+                    )
+                } else {
+                    (
+                        "NOT FOUND",
+                        "missing",
+                        "→ No matching lyrics found".to_string(),
+                    )
+                }
             }
         }
         Ok(DownloadOutcome::Skipped) => (
@@ -695,7 +1102,95 @@ fn download_single_batch_track(
         plain: plain_count,
         not_found: not_found_count,
         errors: error_count,
+        daily_limit: daily_limit_provider,
     }
+}
+
+/// Seconds until `provider`'s daily quota becomes usable again, preferring an
+/// armed cooldown (the provider's own `Retry-After`) over the daily window.
+fn provider_reset_seconds(provider: ProviderName) -> u64 {
+    provider_quota_snapshots()
+        .into_iter()
+        .find(|snapshot| snapshot.provider == provider)
+        .map(|snapshot| {
+            snapshot
+                .cooldown_seconds()
+                .unwrap_or_else(|| snapshot.daily_reset_seconds())
+        })
+        .unwrap_or(0)
+}
+
+fn provider_daily_limit_exhausted(provider: ProviderName) -> bool {
+    provider_quota_snapshots()
+        .into_iter()
+        .any(|snapshot| snapshot.provider == provider && snapshot.daily_limit_exhausted())
+}
+
+fn batch_log_entry(
+    title: String,
+    artist: &str,
+    details: String,
+    badge_text: &str,
+    badge_type: &str,
+) -> BatchLogEntry {
+    BatchLogEntry {
+        timestamp: current_timestamp().into(),
+        track_title: title.into(),
+        track_artist: artist.into(),
+        details: details.into(),
+        action_text: "".into(),
+        badge_text: badge_text.into(),
+        badge_type: badge_type.into(),
+        audio_path: "".into(),
+    }
+}
+
+fn push_phase_and_logs(
+    event_loop: &slint::Weak<MainWindow>,
+    phase: String,
+    live_status: String,
+    quota_exhausted: bool,
+    logs: Vec<BatchLogEntry>,
+) {
+    let el = event_loop.clone();
+    let _ = slint::invoke_from_event_loop(move || {
+        if let Some(w) = el.upgrade() {
+            w.set_batch_phase_text(phase.into());
+            w.set_batch_live_status(live_status.into());
+            w.set_batch_live_quota_exhausted(quota_exhausted);
+            w.set_batch_logs(ModelRc::new(VecModel::from(logs)));
+        }
+    });
+}
+
+/// Fails a single-provider run before it starts when that provider's daily
+/// budget is already gone, instead of queueing 1,000 doomed searches.
+///
+/// Returns `Some(stop_phase)` when the run must not proceed.
+fn precheck_daily_limit(
+    target: Option<ProviderName>,
+    event_loop: &slint::Weak<MainWindow>,
+    logs: &mut Vec<BatchLogEntry>,
+) -> Option<String> {
+    let provider = target?;
+    if !provider_daily_limit_exhausted(provider) {
+        return None;
+    }
+    let reset = format_duration_hms(provider_reset_seconds(provider));
+    let phase = format!(
+        "{} daily limit reached (0 remaining) — resets in {reset}",
+        provider.label()
+    );
+    let entry = batch_log_entry(
+        format!("{} Daily Limit Reached", provider.label()),
+        "Rate Limiter",
+        format!("0 requests remaining — resets in {reset}"),
+        "ERROR",
+        "error",
+    );
+    logs.push(entry);
+    push_phase_and_logs(event_loop, phase.clone(), phase.clone(), true, logs.clone());
+    Some(phase)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -704,13 +1199,14 @@ fn execute_batch_download_loop(
     candidates: &[Track],
     mode: DownloadMode,
     settings: &AppSettings,
+    target: Option<ProviderName>,
     cancelled: &Arc<AtomicBool>,
     paused: &Arc<AtomicBool>,
     event_loop: &slint::Weak<MainWindow>,
     state: &Arc<Mutex<AppState>>,
     art_loader: &Arc<ArtLoader>,
     logs: &mut Vec<BatchLogEntry>,
-) -> (BatchStats, bool) {
+) -> (BatchStats, bool, Option<String>) {
     let total_candidates = candidates.len();
     let stats = BatchStats {
         total: total_candidates as i32,
@@ -722,40 +1218,48 @@ fn execute_batch_download_loop(
         errors: 0,
     };
 
+    // An exhausted daily quota would make every track fail identically; stop
+    // before the first request instead of burning the queue.
+    if let Some(phase) = precheck_daily_limit(target, event_loop, logs) {
+        return (stats, false, Some(phase));
+    }
+
     // Build every provider's HTTP client once per batch; per-track construction
     // is what made 1,000-song runs allocate a TLS stack per song.
-    let shared_providers =
-        match build_shared_providers(settings, mode != DownloadMode::UpgradePlain) {
-            Ok(shared) => shared,
-            Err(error) => {
-                logs.push(BatchLogEntry {
-                    timestamp: current_timestamp().into(),
-                    track_title: "Provider Setup Error".into(),
-                    track_artist: "System".into(),
-                    details: format!("Could not prepare providers: {error}").into(),
-                    action_text: "".into(),
-                    badge_text: "ERROR".into(),
-                    badge_type: "error".into(),
-                    audio_path: "".into(),
-                });
-                let el = event_loop.clone();
-                let logs_clone = logs.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(w) = el.upgrade() {
-                        w.set_batch_logs(ModelRc::new(VecModel::from(logs_clone)));
-                    }
-                });
-                return (stats, false);
-            }
-        };
+    let shared_providers = match build_shared_providers_for_target(
+        settings,
+        mode != DownloadMode::UpgradePlain,
+        target,
+    ) {
+        Ok(shared) => shared,
+        Err(error) => {
+            logs.push(batch_log_entry(
+                "Provider Setup Error".to_string(),
+                "System",
+                format!("Could not prepare providers: {error}"),
+                "ERROR",
+                "error",
+            ));
+            let el = event_loop.clone();
+            let logs_clone = logs.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = el.upgrade() {
+                    w.set_batch_logs(ModelRc::new(VecModel::from(logs_clone)));
+                }
+            });
+            return (stats, false, None);
+        }
+    };
 
     // Loaded once per batch: the tag-embedding / backup choices must be the same
     // for every track, and re-reading settings per song would add file I/O to
     // each of the 1,000+ iterations. Shared behind an Arc because every worker
-    // thread reads it.
+    // thread reads it. A single-provider run must not short-circuit its own
+    // fallback, so the fast path is disabled when a target is chosen.
     let download_options = Arc::new(DownloadOptions {
         embed_lyrics_in_tags: settings.embed_lyrics_in_tags,
         backup_before_overwrite: settings.backup_lyrics_before_overwrite,
+        fast_synced_short_circuit: target.is_none(),
         ..Default::default()
     });
 
@@ -801,12 +1305,15 @@ fn execute_batch_download_loop(
                         format!("Elapsed: {}", format_duration_hms(elapsed.as_secs()));
                     let eta_text = format_eta_text(elapsed.as_secs_f64(), processed, total);
                     let limit_status = format_cooldown_status(&provider_cooldown_summary());
+                    let (quota_text, quota_exhausted) = batch_live_quota_for(target);
                     let el = event_loop.clone();
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(w) = el.upgrade() {
                             w.set_batch_elapsed_text(elapsed_text.into());
                             w.set_batch_eta_text(eta_text.into());
                             w.set_batch_live_status(limit_status.into());
+                            w.set_batch_live_quota(quota_text.into());
+                            w.set_batch_live_quota_exhausted(quota_exhausted);
                         }
                     });
                 }
@@ -829,7 +1336,18 @@ fn execute_batch_download_loop(
     let progress_state: Mutex<(BatchStats, Vec<BatchLogEntry>, Instant)> =
         Mutex::new((stats.clone(), Vec::new(), Instant::now()));
     let next_index = AtomicUsize::new(0);
-    let worker_count = 4.min(total_candidates);
+    // A single-provider run must pace through that provider's own rate limiter,
+    // so it runs one worker; the parallel pool would just contend on the same
+    // per-minute budget and make the ETA meaningless.
+    let worker_count = if target.is_some() {
+        1.min(total_candidates)
+    } else {
+        4.min(total_candidates)
+    };
+    // Set when the targeted provider hits its daily limit mid-run, so the other
+    // loop iterations stop taking new tracks.
+    let stop_for_limit = Arc::new(AtomicBool::new(false));
+    let stop_phase: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
 
     {
         let next_index = &next_index;
@@ -838,6 +1356,8 @@ fn execute_batch_download_loop(
         let processed_counter = &processed_counter;
         let announced_cooldowns = &announced_cooldowns;
         let download_options = &download_options;
+        let stop_for_limit = &stop_for_limit;
+        let stop_phase = &stop_phase;
 
         thread::scope(|scope| {
             for _ in 0..worker_count {
@@ -845,7 +1365,7 @@ fn execute_batch_download_loop(
                 let state = Arc::clone(state);
                 let art_loader = Arc::clone(art_loader);
                 scope.spawn(move || loop {
-                    if cancelled.load(Ordering::Relaxed) {
+                    if cancelled.load(Ordering::Relaxed) || stop_for_limit.load(Ordering::Relaxed) {
                         break;
                     }
                     while paused.load(Ordering::Relaxed) && !cancelled.load(Ordering::Relaxed) {
@@ -869,10 +1389,42 @@ fn execute_batch_download_loop(
                     );
                     processed_counter.fetch_add(1, Ordering::Relaxed);
 
+                    // A targeted provider that just ran out of daily quota has to
+                    // stop the run: every further track would fail identically.
+                    let limit_hit = target.filter(|&provider| {
+                        outcome.daily_limit == Some(provider)
+                            || provider_daily_limit_exhausted(provider)
+                    });
+                    let mut limit_entry: Option<BatchLogEntry> = None;
+                    let mut stop_phase_text: Option<String> = None;
+                    if let Some(provider) = limit_hit {
+                        let reset = format_duration_hms(provider_reset_seconds(provider));
+                        let phase = format!(
+                            "Stopped: {} daily limit reached (resets in {reset})",
+                            provider.label()
+                        );
+                        limit_entry = Some(batch_log_entry(
+                            format!("{} Daily Limit Reached", provider.label()),
+                            "Rate Limiter",
+                            format!("Daily quota exhausted — resets in {reset}"),
+                            "ERROR",
+                            "error",
+                        ));
+                        stop_phase_text = Some(phase.clone());
+                        if let Ok(mut slot) = stop_phase.lock() {
+                            if slot.is_none() {
+                                *slot = Some(phase);
+                            }
+                        }
+                        stop_for_limit.store(true, Ordering::Relaxed);
+                    }
+
                     // Live rate-limit visibility: refresh the status line after each
                     // track and log each provider's first cooldown of this batch once.
                     let cooldowns = provider_cooldown_summary();
                     let limit_status = format_cooldown_status(&cooldowns);
+                    let (quota_text, quota_exhausted) = batch_live_quota_for(target);
+                    let quota_exhausted = quota_exhausted || limit_hit.is_some();
                     let mut cooldown_entries: Vec<BatchLogEntry> = Vec::new();
                     if let Ok(mut announced) = announced_cooldowns.lock() {
                         for (provider, secs) in &cooldowns {
@@ -906,6 +1458,9 @@ fn execute_batch_download_loop(
                             shared_stats.not_found += outcome.not_found;
                             shared_stats.errors += outcome.errors;
                             shared_logs.push(outcome.entry.clone());
+                            if let Some(entry) = &limit_entry {
+                                shared_logs.push(entry.clone());
+                            }
                             for cooldown_entry in &cooldown_entries {
                                 shared_logs.push(cooldown_entry.clone());
                             }
@@ -945,15 +1500,23 @@ fn execute_batch_download_loop(
                                 w.set_batch_current_track(current.into());
                                 w.set_batch_stats(stats_snapshot);
                                 w.set_batch_live_status(limit_status.into());
+                                w.set_batch_live_quota(quota_text.into());
+                                w.set_batch_live_quota_exhausted(quota_exhausted);
+                                if let Some(phase) = stop_phase_text {
+                                    w.set_batch_phase_text(phase.into());
+                                }
                                 let model = w.get_batch_logs();
                                 if let Some(vec) =
                                     model.as_any().downcast_ref::<VecModel<BatchLogEntry>>()
                                 {
                                     vec.push(entry);
+                                    if let Some(limit_entry) = limit_entry {
+                                        vec.push(limit_entry);
+                                    }
                                     for cooldown_entry in cooldown_entries {
                                         vec.push(cooldown_entry);
                                     }
-                                    if vec.row_count() > 500 {
+                                    while vec.row_count() > 500 {
                                         vec.remove(0);
                                     }
                                 }
@@ -972,7 +1535,7 @@ fn execute_batch_download_loop(
                         });
                     }
 
-                    if cancelled.load(Ordering::Relaxed) {
+                    if cancelled.load(Ordering::Relaxed) || stop_for_limit.load(Ordering::Relaxed) {
                         break;
                     }
                 });
@@ -996,7 +1559,12 @@ fn execute_batch_download_loop(
         logs.drain(0..drop_count);
     }
 
-    (final_stats, cancelled.load(Ordering::Relaxed))
+    let stopped_phase = stop_phase.lock().ok().and_then(|phase| phase.clone());
+    (
+        final_stats,
+        cancelled.load(Ordering::Relaxed),
+        stopped_phase,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1010,6 +1578,7 @@ fn finish_batch_worker(
     total_candidates: usize,
     was_cancelled: bool,
     mode: DownloadMode,
+    stop_phase: Option<String>,
 ) {
     if let Ok(mut lock) = job_ctrl.lock() {
         *lock = None;
@@ -1024,8 +1593,11 @@ fn finish_batch_worker(
             w.set_batch_stats(stats.clone());
             w.set_batch_progress(1.0);
             w.set_batch_progress_text(format!("{}/{}", stats.processed, total_candidates).into());
+            let stopped_for_limit = stop_phase.is_some();
             w.set_batch_current_track(
-                if was_cancelled {
+                if stopped_for_limit {
+                    "Batch download stopped: provider daily limit reached."
+                } else if was_cancelled {
                     "Batch download stopped."
                 } else {
                     "Batch download completed!"
@@ -1033,16 +1605,24 @@ fn finish_batch_worker(
                 .into(),
             );
             w.set_batch_phase_text(
-                format!(
-                    "Finished: {} synced, {} plain, {} not found, {} errors",
-                    stats.synced, stats.plain, stats.not_found, stats.errors
-                )
+                match &stop_phase {
+                    Some(phase) => phase.clone(),
+                    None => format!(
+                        "Finished: {} synced, {} plain, {} not found, {} errors",
+                        stats.synced, stats.plain, stats.not_found, stats.errors
+                    ),
+                }
                 .into(),
             );
             w.set_batch_live_status("".into());
+            if stopped_for_limit {
+                w.set_batch_live_quota_exhausted(true);
+            }
             w.set_batch_is_running(false);
             w.set_batch_is_finished(true);
-            let summary = if mode == DownloadMode::UpgradePlain {
+            let summary = if let Some(phase) = &stop_phase {
+                phase.clone()
+            } else if mode == DownloadMode::UpgradePlain {
                 if was_cancelled {
                     format!(
                         "Batch upgrade stopped: {} upgraded to synced, {} kept plain.",
@@ -1066,7 +1646,7 @@ fn finish_batch_worker(
                 )
             };
             w.set_batch_eta_text(
-                if was_cancelled {
+                if was_cancelled || stopped_for_limit {
                     "Remaining: Stopped"
                 } else {
                     "Remaining: 00:00"
@@ -1077,11 +1657,14 @@ fn finish_batch_worker(
             // messages clear the flag again so they still fade after 5 seconds.
             w.set_lyrics_action_sticky(true);
             w.set_lyrics_action_is_busy(false);
-            w.set_lyrics_action_is_error(false);
+            w.set_lyrics_action_is_error(stopped_for_limit);
             w.set_lyrics_action_status(summary.clone().into());
             load_library_into_ui(&w, &st, &ac);
+            // Settings shows the same live quotas, so refresh it now that this
+            // run has spent part of the daily budget.
+            crate::settings_wiring::refresh_provider_quotas(&w);
             crate::notify_desktop(
-                if was_cancelled {
+                if was_cancelled || stopped_for_limit {
                     "Batch Download Stopped"
                 } else {
                     "Batch Download Complete"
@@ -1101,6 +1684,7 @@ fn run_batch_download_worker(
     cancelled: Arc<AtomicBool>,
     paused: Arc<AtomicBool>,
     mode: DownloadMode,
+    target: Option<ProviderName>,
     mut logs: Vec<BatchLogEntry>,
 ) {
     let db = match open_database() {
@@ -1220,11 +1804,12 @@ fn run_batch_download_worker(
     // Workers share one database handle behind a mutex; it is only held for the
     // brief cache lookups and status writes, never across network I/O.
     let db_lock = Mutex::new(db);
-    let (stats, was_cancelled) = execute_batch_download_loop(
+    let (stats, was_cancelled, stop_phase) = execute_batch_download_loop(
         &db_lock,
         &candidates,
         mode,
         &settings,
+        target,
         &cancelled,
         &paused,
         &event_loop,
@@ -1232,10 +1817,13 @@ fn run_batch_download_worker(
         &art_loader,
         &mut logs,
     );
+    let stopped_for_limit = stop_phase.is_some();
 
     logs.push(BatchLogEntry {
         timestamp: current_timestamp().into(),
-        track_title: if was_cancelled {
+        track_title: if stopped_for_limit {
+            "Process Stopped: Daily Limit"
+        } else if was_cancelled {
             "Process Stopped"
         } else {
             "Process Finished"
@@ -1253,8 +1841,18 @@ fn run_batch_download_worker(
         )
         .into(),
         action_text: "".into(),
-        badge_text: if was_cancelled { "STOPPED" } else { "DONE" }.into(),
-        badge_type: if was_cancelled { "missing" } else { "synced" }.into(),
+        badge_text: if was_cancelled || stopped_for_limit {
+            "STOPPED"
+        } else {
+            "DONE"
+        }
+        .into(),
+        badge_type: if was_cancelled || stopped_for_limit {
+            "missing"
+        } else {
+            "synced"
+        }
+        .into(),
         audio_path: "".into(),
     });
 
@@ -1268,6 +1866,7 @@ fn run_batch_download_worker(
         total_candidates,
         was_cancelled,
         mode,
+        stop_phase,
     );
 }
 
@@ -1388,6 +1987,9 @@ pub(crate) fn wire_batch_dialog(
         let job_ctrl = Arc::clone(job_ctrl);
         window.on_batch_start_mode(move |mode_idx| {
             let Some(w) = weak.upgrade() else { return };
+            // The pill strip on Stage 0 selects a single provider; "all" (or any
+            // unknown value) keeps the enabled-provider fan-out.
+            let target = parse_target_provider(&w.get_batch_selected_provider());
             let (mode, mode_title) = match mode_idx {
                 0 => (DownloadMode::ReplaceAll, "Batch Download: Whole Directory"),
                 1 => (DownloadMode::MissingOnly, "Batch Download: Missing Only"),
@@ -1398,6 +2000,10 @@ pub(crate) fn wire_batch_dialog(
                 3 => (
                     DownloadMode::FixSuspicious,
                     "Batch Download: Fix Suspicious",
+                ),
+                4 => (
+                    DownloadMode::SmartUpdate,
+                    "Batch Download: Smart Update (Missing + Plain + Suspicious)",
                 ),
                 _ => (DownloadMode::MissingOnly, "Batch Download"),
             };
@@ -1422,6 +2028,9 @@ pub(crate) fn wire_batch_dialog(
             w.set_batch_elapsed_text("Elapsed: 00:00".into());
             w.set_batch_eta_text("Remaining: Calculating…".into());
             w.set_batch_live_status("".into());
+            let (initial_quota, initial_exhausted) = batch_live_quota_for(target);
+            w.set_batch_live_quota(initial_quota.into());
+            w.set_batch_live_quota_exhausted(initial_exhausted);
             w.set_batch_stats(BatchStats {
                 total: 0,
                 processed: 0,
@@ -1464,6 +2073,7 @@ pub(crate) fn wire_batch_dialog(
                     cancelled,
                     paused,
                     mode,
+                    target,
                     initial_logs,
                 );
             });
@@ -1510,7 +2120,15 @@ pub(crate) fn wire_single_track_downloads(
                 .and_then(|e| e.current_path.clone())
                 .as_deref()
                 == Some(track.audio_path.as_str());
+            let platform = weak
+                .upgrade()
+                .and_then(|w| parse_target_provider(&w.get_track_search_platform()));
+            // A pinned source that has already spent its daily budget fails here,
+            // before any worker or network request is started.
             if let Some(w) = weak.upgrade() {
+                if block_on_exhausted_target(&w, platform) {
+                    return;
+                }
                 w.set_lyrics_action_is_error(false);
                 w.set_lyrics_action_is_busy(true);
                 // A single-track message must still auto-clear after the batch
@@ -1526,30 +2144,21 @@ pub(crate) fn wire_single_track_downloads(
             let art_loader = Arc::clone(&cache);
             let lyric_state = Arc::clone(&lyrics);
             thread::spawn(move || {
-                let progress_weak = event_loop.clone();
-                let result = fetch_and_save_track_lyrics_with_events(
+                let progress = progress_callback(event_loop.clone());
+                let (result, limit) = fetch_and_save_track_lyrics_for_platform(
                     &track,
                     DownloadMode::ReplaceAll,
-                    move |event| {
-                        if let Some(text) = fetch_progress_text(&event) {
-                            let weak = progress_weak.clone();
-                            let _ = slint::invoke_from_event_loop(move || {
-                                if let Some(w) = weak.upgrade() {
-                                    w.set_lyrics_action_is_busy(true);
-                                    w.set_lyrics_action_is_error(false);
-                                    w.set_lyrics_action_status(text.into());
-                                }
-                            });
-                        }
-                    },
+                    platform,
+                    progress,
                 );
-                let (message, is_error) = lyrics_action_message(&result);
+                let (message, is_error) = single_track_toast(&result, limit);
                 let refreshed = refreshed_track(&track, &result);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = event_loop.upgrade() {
                         w.set_lyrics_action_is_busy(false);
                         w.set_lyrics_action_is_error(is_error);
                         w.set_lyrics_action_status(message.into());
+                        crate::settings_wiring::refresh_provider_quotas(&w);
                         load_library_into_ui(&w, &state, &art_loader);
                         if is_current {
                             if let Some(track) = refreshed {
@@ -1600,7 +2209,13 @@ pub(crate) fn wire_single_track_downloads(
                 }
                 return;
             };
+            let platform = weak
+                .upgrade()
+                .and_then(|w| parse_target_provider(&w.get_track_search_platform()));
             if let Some(w) = weak.upgrade() {
+                if block_on_exhausted_target(&w, platform) {
+                    return;
+                }
                 w.set_lyrics_action_is_error(false);
                 w.set_lyrics_action_is_busy(true);
                 // A single-track message must still auto-clear after the batch
@@ -1614,29 +2229,20 @@ pub(crate) fn wire_single_track_downloads(
             let state = Arc::clone(&state);
             let art_loader = Arc::clone(&cache);
             thread::spawn(move || {
-                let progress_weak = event_loop.clone();
-                let result = fetch_and_save_track_lyrics_with_events(
+                let progress = progress_callback(event_loop.clone());
+                let (result, limit) = fetch_and_save_track_lyrics_for_platform(
                     &track,
                     DownloadMode::ReplaceAll,
-                    move |event| {
-                        if let Some(text) = fetch_progress_text(&event) {
-                            let weak = progress_weak.clone();
-                            let _ = slint::invoke_from_event_loop(move || {
-                                if let Some(w) = weak.upgrade() {
-                                    w.set_lyrics_action_is_busy(true);
-                                    w.set_lyrics_action_is_error(false);
-                                    w.set_lyrics_action_status(text.into());
-                                }
-                            });
-                        }
-                    },
+                    platform,
+                    progress,
                 );
-                let (message, is_error) = lyrics_action_message(&result);
+                let (message, is_error) = single_track_toast(&result, limit);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = event_loop.upgrade() {
                         w.set_lyrics_action_is_busy(false);
                         w.set_lyrics_action_is_error(is_error);
                         w.set_lyrics_action_status(message.into());
+                        crate::settings_wiring::refresh_provider_quotas(&w);
                         load_library_into_ui(&w, &state, &art_loader);
                     }
                 });
@@ -1666,7 +2272,13 @@ pub(crate) fn wire_single_track_downloads(
                 }
                 return;
             };
+            let platform = weak
+                .upgrade()
+                .and_then(|w| parse_target_provider(&w.get_track_search_platform()));
             if let Some(w) = weak.upgrade() {
+                if block_on_exhausted_target(&w, platform) {
+                    return;
+                }
                 w.set_lyrics_action_is_error(false);
                 w.set_lyrics_action_is_busy(true);
                 // A single-track message must still auto-clear after the batch
@@ -1682,30 +2294,21 @@ pub(crate) fn wire_single_track_downloads(
             let art_loader = Arc::clone(&cache);
             let lyric_state = Arc::clone(&lyrics);
             thread::spawn(move || {
-                let progress_weak = event_loop.clone();
-                let result = fetch_and_save_track_lyrics_with_events(
+                let progress = progress_callback(event_loop.clone());
+                let (result, limit) = fetch_and_save_track_lyrics_for_platform(
                     &track,
                     DownloadMode::ReplaceAll,
-                    move |event| {
-                        if let Some(text) = fetch_progress_text(&event) {
-                            let weak = progress_weak.clone();
-                            let _ = slint::invoke_from_event_loop(move || {
-                                if let Some(w) = weak.upgrade() {
-                                    w.set_lyrics_action_is_busy(true);
-                                    w.set_lyrics_action_is_error(false);
-                                    w.set_lyrics_action_status(text.into());
-                                }
-                            });
-                        }
-                    },
+                    platform,
+                    progress,
                 );
-                let (message, is_error) = lyrics_action_message(&result);
+                let (message, is_error) = single_track_toast(&result, limit);
                 let refreshed = refreshed_track(&track, &result);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = event_loop.upgrade() {
                         w.set_lyrics_action_is_busy(false);
                         w.set_lyrics_action_is_error(is_error);
                         w.set_lyrics_action_status(message.into());
+                        crate::settings_wiring::refresh_provider_quotas(&w);
                         load_library_into_ui(&w, &state, &art_loader);
                         if let Some(track) = refreshed {
                             refresh_lyrics_panel(&w, &track, &lyric_state);
@@ -1745,7 +2348,13 @@ pub(crate) fn wire_single_track_downloads(
             };
             drop(s);
 
+            let platform = weak
+                .upgrade()
+                .and_then(|w| parse_target_provider(&w.get_track_search_platform()));
             if let Some(w) = weak.upgrade() {
+                if block_on_exhausted_target(&w, platform) {
+                    return;
+                }
                 w.set_lyrics_action_is_error(false);
                 w.set_lyrics_action_is_busy(true);
                 w.set_lyrics_action_sticky(false);
@@ -1759,58 +2368,15 @@ pub(crate) fn wire_single_track_downloads(
             let art_loader = Arc::clone(&cache);
             let lyric_state = Arc::clone(&lyric_st);
             thread::spawn(move || {
-                let result = (|| -> Result<Option<(LyricsStatus, ProviderName)>, String> {
-                    let db = open_database()?;
-                    let settings = load_settings().map_err(|e| e.to_string())?;
-                    // A replacement must not be answered from the cache: the
-                    // cached row is the file the user is trying to replace.
-                    let providers =
-                        providers_for_settings_with_cache(&db, &track, &settings, false)?;
-                    let cancelled = AtomicBool::new(false);
-                    let options = DownloadOptions {
-                        embed_lyrics_in_tags: settings.embed_lyrics_in_tags,
-                        backup_before_overwrite: settings.backup_lyrics_before_overwrite,
-                        ..Default::default()
-                    };
-                    let outcome = download_track_with_options(
-                        &track,
-                        DownloadMode::ReplaceAll,
-                        &providers,
-                        &cancelled,
-                        options,
-                        |_| {},
-                    )
-                    .map_err(|e| e.to_string())?;
-                    match outcome {
-                        DownloadOutcome::Downloaded { provider, synced } => {
-                            let status = if synced {
-                                LyricsStatus::Synced
-                            } else {
-                                LyricsStatus::Plain
-                            };
-                            db.update_lyrics_status(
-                                &track.audio_path,
-                                status,
-                                Some(provider.label()),
-                            )
-                            .map_err(|e| e.to_string())?;
-                            Ok(Some((status, provider)))
-                        }
-                        DownloadOutcome::NotFound
-                        | DownloadOutcome::Skipped
-                        | DownloadOutcome::Cancelled => Ok(None),
-                        DownloadOutcome::DryRun { .. } => {
-                            Err("Provider returned a preview instead of saving lyrics.".to_string())
-                        }
-                    }
-                })();
-                let (message, is_error) = lyrics_action_message(&result);
+                let (result, limit) = replace_track_lyrics(&track, platform);
+                let (message, is_error) = single_track_toast(&result, limit);
                 let refreshed = refreshed_track(&track, &result);
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = event_loop.upgrade() {
                         w.set_lyrics_action_is_busy(false);
                         w.set_lyrics_action_is_error(is_error);
                         w.set_lyrics_action_status(message.into());
+                        crate::settings_wiring::refresh_provider_quotas(&w);
                         load_library_into_ui(&w, &state, &art_loader);
                         if let Some(track) = refreshed {
                             refresh_lyrics_panel(&w, &track, &lyric_state);
@@ -2102,4 +2668,207 @@ pub(crate) fn wire_downloads(
     wire_batch_dialog(window, app_state, art_loader, job_ctrl);
     wire_single_track_downloads(window, app_state, audio, art_loader, lyric_state);
     wire_track_identification(window, app_state, audio, art_loader);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use lyrics_core::QuotaStatus;
+
+    #[test]
+    fn parse_target_provider_maps_every_known_key() {
+        assert_eq!(parse_target_provider("lrclib"), Some(ProviderName::Lrclib));
+        assert_eq!(
+            parse_target_provider("musixmatch"),
+            Some(ProviderName::Musixmatch)
+        );
+        assert_eq!(
+            parse_target_provider("netease"),
+            Some(ProviderName::Netease)
+        );
+        assert_eq!(
+            parse_target_provider("megalobiz"),
+            Some(ProviderName::Megalobiz)
+        );
+        assert_eq!(parse_target_provider("genius"), Some(ProviderName::Genius));
+        // Case and whitespace are tolerated, "all" and anything unknown is None.
+        assert_eq!(
+            parse_target_provider("  LRCLib "),
+            Some(ProviderName::Lrclib)
+        );
+        assert_eq!(parse_target_provider("all"), None);
+        assert_eq!(parse_target_provider(""), None);
+        assert_eq!(parse_target_provider("mystery"), None);
+    }
+
+    fn snapshot(
+        provider: ProviderName,
+        requests_per_minute: u32,
+        requests_per_day: u32,
+        minute_remaining: u32,
+        daily_remaining: Option<u32>,
+        daily_limit_exhausted: bool,
+        daily_reset_seconds: u64,
+    ) -> ProviderQuotaSnapshot {
+        ProviderQuotaSnapshot {
+            provider,
+            status: QuotaStatus {
+                requests_per_minute,
+                minute_used: requests_per_minute.saturating_sub(minute_remaining),
+                minute_remaining,
+                requests_per_day,
+                daily_used: requests_per_day.saturating_sub(daily_remaining.unwrap_or(0)),
+                daily_remaining,
+                cooldown_seconds: None,
+                daily_limit_exhausted,
+                daily_reset_seconds,
+            },
+        }
+    }
+
+    #[test]
+    fn format_batch_live_quota_shows_limit_and_remaining() {
+        let snap = snapshot(ProviderName::Megalobiz, 30, 1000, 29, Some(999), false, 0);
+        assert_eq!(
+            format_batch_live_quota(&snap),
+            "Megalobiz · Limit: 30/min · 1,000/day  •  Remaining: 29/min · 999/day"
+        );
+    }
+
+    #[test]
+    fn format_batch_live_quota_shows_unlimited_daily_cap() {
+        let snap = snapshot(ProviderName::Lrclib, 120, 0, 118, None, false, 0);
+        assert_eq!(
+            format_batch_live_quota(&snap),
+            "LRCLib · Limit: 120/min · Unlimited/day  •  Remaining: 118/min"
+        );
+    }
+
+    #[test]
+    fn format_batch_live_quota_counts_down_when_exhausted() {
+        let snap = snapshot(ProviderName::Megalobiz, 30, 1000, 30, Some(0), true, 3_725);
+        assert_eq!(
+            format_batch_live_quota(&snap),
+            "Megalobiz: Daily limit reached — resets in 1:02:05"
+        );
+    }
+
+    #[test]
+    fn single_provider_for_settings_builds_exactly_one_provider() {
+        let settings = AppSettings::default();
+        let providers =
+            single_provider_for_settings(ProviderName::Lrclib, &settings).expect("lrclib builds");
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].name(), ProviderName::Lrclib);
+    }
+
+    #[test]
+    fn single_provider_for_settings_requires_a_musixmatch_key() {
+        let settings = AppSettings::default();
+        let error = single_provider_for_settings(ProviderName::Musixmatch, &settings)
+            .err()
+            .expect("musixmatch without a key must error");
+        assert!(
+            error.contains("Musixmatch requires an API key"),
+            "unexpected error: {error}"
+        );
+    }
+
+    #[test]
+    fn single_track_toast_reports_a_daily_limit_as_the_cause() {
+        // A spent quota that prevented a search must not read as "no lyrics".
+        let result: Result<Option<(LyricsStatus, ProviderName)>, String> = Ok(None);
+        let (message, is_error) =
+            single_track_toast(&result, Some(FetchLimit::Daily(ProviderName::Megalobiz)));
+        assert!(
+            is_error,
+            "an exhausted quota is an error, not a clean no-op"
+        );
+        assert!(
+            message.starts_with("Megalobiz daily limit reached — resets in "),
+            "unexpected toast: {message}"
+        );
+
+        // A real save wins over any stale limit flag.
+        let saved = Ok(Some((LyricsStatus::Synced, ProviderName::Lrclib)));
+        let (message, is_error) =
+            single_track_toast(&saved, Some(FetchLimit::Daily(ProviderName::Megalobiz)));
+        assert!(!is_error);
+        assert!(message.contains("Lyrics saved (synced) from LRCLib"));
+    }
+
+    #[test]
+    fn single_track_toast_reports_a_rate_limit_as_the_cause() {
+        let result: Result<Option<(LyricsStatus, ProviderName)>, String> = Ok(None);
+        let (message, is_error) =
+            single_track_toast(&result, Some(FetchLimit::Rate(ProviderName::Megalobiz)));
+        assert!(
+            is_error,
+            "a rate-limit block is an error, not a clean no-op"
+        );
+        assert!(
+            message.contains("Megalobiz rate limit reached"),
+            "unexpected toast: {message}"
+        );
+    }
+
+    fn track(path: &str) -> Track {
+        Track {
+            audio_path: path.to_string(),
+            lrc_path: path.replace(".mp3", ".lrc"),
+            artist: "Cold Hart".to_string(),
+            title: "Anxiety".to_string(),
+            album: "anxious".to_string(),
+            duration_seconds: Some(174.0),
+            status: LyricsStatus::Missing,
+            mtime: None,
+            last_checked: None,
+            suspicious_reason: None,
+            lyrics_offset_ms: 0,
+            audit_approved: false,
+        }
+    }
+
+    #[test]
+    fn providers_for_track_target_builds_only_the_selected_provider() {
+        let db = LibraryDb::open_in_memory().expect("in-memory database");
+        let settings = AppSettings::default();
+        let track = track("/tmp/Cold Hart - Anxiety.mp3");
+
+        // A concrete target yields exactly that one provider, never the fan-out.
+        let providers =
+            providers_for_track_target(&db, &track, &settings, true, Some(ProviderName::Netease))
+                .expect("netease builds");
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].name(), ProviderName::Netease);
+
+        // No target keeps the enabled-provider fan-out (defaults enable all but
+        // Musixmatch, which needs a key).
+        let all =
+            providers_for_track_target(&db, &track, &settings, true, None).expect("fan-out builds");
+        assert!(
+            all.len() > 1,
+            "all-enabled must build more than one provider"
+        );
+    }
+
+    #[test]
+    fn providers_for_track_target_requires_a_musixmatch_key() {
+        let db = LibraryDb::open_in_memory().expect("in-memory database");
+        let settings = AppSettings::default();
+        let track = track("/tmp/Cold Hart - Anxiety.mp3");
+        let error = providers_for_track_target(
+            &db,
+            &track,
+            &settings,
+            true,
+            Some(ProviderName::Musixmatch),
+        )
+        .err()
+        .expect("musixmatch without a key must error");
+        assert!(
+            error.contains("Musixmatch requires an API key in Settings."),
+            "unexpected error: {error}"
+        );
+    }
 }
