@@ -47,8 +47,9 @@ pub(crate) enum InstallKind {
     #[cfg_attr(not(windows), allow(dead_code))]
     WindowsSetup,
     /// Linux package install (`/usr/bin`), where replacing the running binary
-    /// would need root; open the release page instead.
-    #[cfg_attr(windows, allow(dead_code))]
+    /// would need root; open the release page instead. Only Linux constructs
+    /// this, so it is allowed to be unused on the other targets.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     OpenReleasePage,
 }
 
@@ -334,13 +335,16 @@ fn replace_executable(archive: &Path, exe: &Path) -> Result<(), String> {
     // macOS ships a signed `.app` bundle, not a bare binary. Copying one file
     // into the running bundle would break the signature, so move the whole
     // bundle into place instead (the running process keeps using the old inode
-    // until it restarts).
+    // until it restarts). This block is the tail of the function on macOS, so it
+    // yields the result instead of returning early.
     #[cfg(target_os = "macos")]
     {
-        if let Some(bundle) = find_app_bundle(&unpack_dir) {
-            return install_app_bundle(&bundle, exe);
+        match find_app_bundle(&unpack_dir) {
+            Some(bundle) => install_app_bundle(&bundle, exe),
+            None => {
+                Err("The downloaded package did not contain the application bundle".to_string())
+            }
         }
-        return Err("The downloaded package did not contain the application bundle".to_string());
     }
 
     #[cfg(not(target_os = "macos"))]
