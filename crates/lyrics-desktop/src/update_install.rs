@@ -35,16 +35,20 @@ pub(crate) enum UpdateStage {
 }
 
 /// What the running build is able to install.
+///
+/// Each platform constructs only a subset of these, so the two that are
+/// platform-specific are allowed to be unused rather than tripping
+/// `-D warnings` on the targets that never build them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum InstallKind {
     /// Linux, macOS, Windows: replace the executable next to the running one.
     ReplaceExecutable,
     /// Windows installer build: run the downloaded setup executable.
-    /// Only constructed on Windows, where the install location decides it.
     #[cfg_attr(not(windows), allow(dead_code))]
     WindowsSetup,
     /// Linux package install (`/usr/bin`), where replacing the running binary
     /// would need root; open the release page instead.
+    #[cfg_attr(windows, allow(dead_code))]
     OpenReleasePage,
 }
 
@@ -319,11 +323,13 @@ fn replace_executable(archive: &Path, exe: &Path) -> Result<(), String> {
     let _ = fs::remove_dir_all(&unpack_dir);
     fs::create_dir_all(&unpack_dir).map_err(|e| format!("Could not unpack the download: {e}"))?;
 
-    if archive.extension().and_then(|e| e.to_str()) == Some("zip") {
-        extract_zip(archive, &unpack_dir)?;
-    } else {
-        extract_tar_gz(archive, &unpack_dir)?;
-    }
+    // Each platform only ever receives one archive format, so unpack by target
+    // rather than sniffing the extension: that keeps the unused inflater out of
+    // the build and avoids a call to a function compiled out on this platform.
+    #[cfg(windows)]
+    extract_zip(archive, &unpack_dir)?;
+    #[cfg(not(windows))]
+    extract_tar_gz(archive, &unpack_dir)?;
 
     // macOS ships a signed `.app` bundle, not a bare binary. Copying one file
     // into the running bundle would break the signature, so move the whole
@@ -437,6 +443,12 @@ fn run_windows_setup(_setup: &Path) -> Result<(), String> {
     Err("Windows installers can only run on Windows".to_string())
 }
 
+/// Find the app binary inside an unpacked archive.
+///
+/// Only the non-macOS platforms install a bare binary; macOS swaps the whole
+/// `.app` bundle instead. The attribute keeps this from becoming dead code (and
+/// so a `-D warnings` failure) on macOS.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn find_binary(root: &Path) -> Option<PathBuf> {
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -458,34 +470,30 @@ fn find_binary(root: &Path) -> Option<PathBuf> {
     None
 }
 
+/// Unpack the Windows portable `.zip` with PowerShell's `Expand-Archive`, which
+/// ships with every supported Windows version (no extra crate needed).
+#[cfg(windows)]
 fn extract_zip(archive: &Path, destination: &Path) -> Result<(), String> {
-    // PowerShell's Expand-Archive ships with every supported Windows version, so
-    // unpacking the portable zip costs no extra crate in the build.
-    #[cfg(windows)]
-    {
-        let status = Command::new("powershell")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Expand-Archive -LiteralPath $args[0] -DestinationPath $args[1] -Force",
-                &archive.to_string_lossy(),
-                &destination.to_string_lossy(),
-            ])
-            .status()
-            .map_err(|e| format!("Could not start PowerShell to unpack the download: {e}"))?;
-        if !status.success() {
-            return Err("Could not unpack the downloaded zip".to_string());
-        }
-        Ok(())
+    let status = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Expand-Archive -LiteralPath $args[0] -DestinationPath $args[1] -Force",
+            &archive.to_string_lossy(),
+            &destination.to_string_lossy(),
+        ])
+        .status()
+        .map_err(|e| format!("Could not start PowerShell to unpack the download: {e}"))?;
+    if !status.success() {
+        return Err("Could not unpack the downloaded zip".to_string());
     }
-    #[cfg(not(windows))]
-    {
-        let _ = (archive, destination);
-        Err("Zip packages are only used on Windows".to_string())
-    }
+    Ok(())
 }
 
+/// Unpack a `.tar.gz`. Windows installs from a `.zip`, so this is compiled out
+/// there — which also keeps `tar`/`flate2` out of the Windows dependency graph.
+#[cfg(not(windows))]
 fn extract_tar_gz(archive: &Path, destination: &Path) -> Result<(), String> {
     let file = fs::File::open(archive).map_err(|e| format!("Could not open the download: {e}"))?;
     let decoder = flate2::read::GzDecoder::new(file);
@@ -638,14 +646,23 @@ mod tests {
 
         let unpacked = dir.join("unpacked");
         fs::create_dir_all(&unpacked).unwrap();
-        if asset_name.ends_with(".zip") {
-            extract_zip(&archive, &unpacked).unwrap();
-        } else {
-            extract_tar_gz(&archive, &unpacked).unwrap();
+        // Unpack with the same platform-selected path the installer uses.
+        #[cfg(windows)]
+        extract_zip(&archive, &unpacked).unwrap();
+        #[cfg(not(windows))]
+        extract_tar_gz(&archive, &unpacked).unwrap();
+
+        #[cfg(target_os = "macos")]
+        {
+            let bundle = find_app_bundle(&unpacked).expect("archive must contain the .app bundle");
+            assert!(bundle.is_dir(), "the .app bundle must be a directory");
         }
-        let binary = find_binary(&unpacked).expect("archive must contain the app binary");
-        let size = fs::metadata(&binary).map(|m| m.len()).unwrap_or(0);
-        assert!(size > 1_000_000, "binary looks too small: {size} bytes");
+        #[cfg(not(target_os = "macos"))]
+        {
+            let binary = find_binary(&unpacked).expect("archive must contain the app binary");
+            let size = fs::metadata(&binary).map(|m| m.len()).unwrap_or(0);
+            assert!(size > 1_000_000, "binary looks too small: {size} bytes");
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }
