@@ -5,7 +5,6 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-anyhow.workspace = true
 # System clipboard for "Copy lyrics". Already in the lock file as a Slint
 # dependency, so this adds no new crate to the build.
 arboard.workspace = true
