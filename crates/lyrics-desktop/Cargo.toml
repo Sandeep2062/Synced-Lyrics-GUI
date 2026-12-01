@@ -21,10 +21,6 @@ rodio.workspace = true
 slint.workspace = true
 symphonia.workspace = true
 tracing.workspace = true
-# Unpacking the portable update archive. Both are already in the dependency
-# graph through other crates, so the update installer adds no new build cost.
-flate2 = "1"
-tar = "0.4"
 
 [build-dependencies]
 slint-build = "1.9"
@@ -42,11 +38,17 @@ windows-sys = { version = "0.59", features = [
 # Linux build dependencies.
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
+# Unpacking the portable update archive. Windows installs from a .zip via
+# PowerShell instead, so these are only needed on the Unix-like targets. Both
+# are already in the dependency graph through other crates, so the update
+# installer adds no new build cost.
+flate2 = "1"
+tar = "0.4"
 
-# macOS media keys and the Control Center "Now Playing" tile, via Apple's
-# built-in MediaPlayer.framework (no extra system packages).
 [target.'cfg(target_os = "macos")'.dependencies]
 souvlaki = { version = "0.8", default-features = false }
+flate2 = "1"
+tar = "0.4"
 
 [target.'cfg(windows)'.build-dependencies]
 winres = "0.1"
