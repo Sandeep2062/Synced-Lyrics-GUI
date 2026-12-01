@@ -326,14 +326,80 @@ pub(crate) fn wire_settings_and_updates(window: &MainWindow) {
         window.on_check_updates(move || {
             let Some(w) = weak.upgrade() else { return };
             w.set_updates_checking(true);
+            w.set_update_available(false);
             w.set_updates_status("Checking for updates…".into());
             let weak = w.as_weak();
             thread::spawn(move || {
                 let status = latest_release_status();
+                let newer = status.starts_with("Version ");
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = weak.upgrade() {
                         w.set_updates_checking(false);
+                        w.set_update_available(newer);
                         w.set_updates_status(status.into());
+                    }
+                });
+            });
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_install_update(move || {
+            let Some(w) = weak.upgrade() else { return };
+            if w.get_update_installing() {
+                return;
+            }
+            w.set_update_installing(true);
+            w.set_updates_status("Starting download…".into());
+            let weak = w.as_weak();
+            thread::spawn(move || {
+                let exe = match std::env::current_exe() {
+                    Ok(exe) => exe,
+                    Err(error) => {
+                        let message = format!("Could not locate the running app: {error}");
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(w) = weak.upgrade() {
+                                w.set_update_installing(false);
+                                w.set_updates_status(message.into());
+                            }
+                        });
+                        return;
+                    }
+                };
+
+                let progress_weak = weak.clone();
+                let (outcome, message) =
+                    crate::update_install::download_and_install(&exe, |stage| {
+                        use crate::update_install::UpdateStage;
+                        let text = match stage {
+                            UpdateStage::Downloading(done, total) if total > 0 => format!(
+                                "Downloading… {:.1} / {:.1} MB",
+                                done as f64 / 1_048_576.0,
+                                total as f64 / 1_048_576.0
+                            ),
+                            UpdateStage::Downloading(done, _) => {
+                                format!("Downloading… {:.1} MB", done as f64 / 1_048_576.0)
+                            }
+                            UpdateStage::Installing => "Installing update…".to_string(),
+                            UpdateStage::Done(text) | UpdateStage::Failed(text) => text,
+                        };
+                        let weak = progress_weak.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(w) = weak.upgrade() {
+                                w.set_updates_status(text.into());
+                            }
+                        });
+                    });
+
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = weak.upgrade() {
+                        w.set_update_installing(false);
+                        // A finished install leaves nothing to offer; a failure
+                        // keeps the button so the user can retry.
+                        if outcome == crate::update_install::InstallOutcome::Installed {
+                            w.set_update_available(false);
+                        }
+                        w.set_updates_status(message.into());
                     }
                 });
             });

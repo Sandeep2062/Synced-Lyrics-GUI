@@ -532,10 +532,13 @@ export component MainWindow inherits Window {
     in-out property <string> settings-status: "";
     in-out property <string> updates-status: "";
     in-out property <bool> updates-checking: false;
+    in-out property <bool> update-available: false;
+    in-out property <bool> update-installing: false;
     in-out property <string> app-version: "";
     
     callback save-settings();
     callback check-updates();
+    callback install-update();
     callback open-github();
 
     // DownloadsView properties
@@ -902,9 +905,12 @@ export component MainWindow inherits Window {
                     settings-status: root.settings-status;
                     updates-status: root.updates-status;
                     updates-checking: root.updates-checking;
+                    update-available: root.update-available;
+                    update-installing: root.update-installing;
                     app-version: root.app-version;
                     save-settings => { root.save-settings(); }
                     check-updates => { root.check-updates(); }
+                    install-update => { root.install-update(); }
                     open-github => { root.open-github(); }
                 }
                 if root.active-tab == 5: DownloadsView {

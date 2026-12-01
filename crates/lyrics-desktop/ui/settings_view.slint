@@ -237,10 +237,15 @@ export component SettingsView inherits Rectangle {
     in-out property <string> settings-status: "";
     in-out property <string> updates-status: "";
     in-out property <bool> updates-checking: false;
+    // True while a newer release is downloaded and installed. The status line
+    // carries the progress text, so the row shows one message at a time.
+    in-out property <bool> update-available: false;
+    in-out property <bool> update-installing: false;
     in-out property <string> app-version: "";
 
     callback save-settings();
     callback check-updates();
+    callback install-update();
     callback open-github();
 
     private property <[string]> cache-periods: ["7 days", "14 days", "30 days", "Always"];
@@ -859,15 +864,47 @@ export component SettingsView inherits Rectangle {
                         height: 32px;
                         spacing: 12px;
 
+                        // Two 156px buttons plus this row must still fit the
+                        // 960px minimum window, so the status yields space and
+                        // elides long messages instead of pushing the buttons out.
                         Text {
                             text: root.updates-status;
                             color: Theme.text-muted;
                             font-size: 12px;
                             vertical-alignment: center;
                             overflow: elide;
+                            min-width: 0px;
                         }
 
                         Rectangle { horizontal-stretch: 1; }
+
+                        // Offered only once a check has found a newer release.
+                        if root.update-available: Rectangle {
+                            width: 156px;
+                            height: 32px;
+                            border-radius: Theme.radius-sm;
+                            background: inst_ta.pressed
+                                ? Theme.accent-violet-active
+                                : (inst_ta.has-hover ? Theme.accent-violet-hover : Theme.accent-violet);
+                            border-width: 1px;
+                            border-color: Theme.accent-violet-strong;
+                            animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                            Text {
+                                text: root.update-installing ? "Installing…" : "Download & Install";
+                                color: Theme.text-on-accent;
+                                font-size: 12px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            inst_ta := TouchArea {
+                                enabled: !root.update-installing;
+                                mouse-cursor: root.update-installing ? default : pointer;
+                                clicked => { root.install-update(); }
+                            }
+                        }
 
                         Rectangle {
                             width: 156px;
