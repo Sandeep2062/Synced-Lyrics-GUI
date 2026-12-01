@@ -28,6 +28,7 @@ mod linux_desktop;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod media_keys;
 mod settings_wiring;
+mod update_install;
 pub(crate) use settings_wiring::*;
 mod scan_wiring;
 pub(crate) use scan_wiring::*;

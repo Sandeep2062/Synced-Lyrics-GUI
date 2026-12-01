@@ -12,7 +12,8 @@ arboard.workspace = true
 image.workspace = true
 lofty.workspace = true
 lyrics-core = { path = "../lyrics-core" }
-# Only used to ask GitHub for the latest release tag ("Check for Updates").
+# Only used to ask GitHub for the latest release tag ("Check for Updates") and to
+# download the update asset.
 reqwest.workspace = true
 rfd.workspace = true
 serde_json.workspace = true
@@ -20,6 +21,10 @@ rodio.workspace = true
 slint.workspace = true
 symphonia.workspace = true
 tracing.workspace = true
+# Unpacking the portable update archive. Both are already in the dependency
+# graph through other crates, so the update installer adds no new build cost.
+flate2 = "1"
+tar = "0.4"
 
 [build-dependencies]
 slint-build = "1.9"

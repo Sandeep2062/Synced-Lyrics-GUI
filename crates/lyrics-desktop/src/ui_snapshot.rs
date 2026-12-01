@@ -1126,6 +1126,17 @@ pub(crate) fn run_snapshot_gate() {
             let f_settings = capture_sized(&name_settings, width, height, &mut report);
             audit_frame(&f_settings, &name_settings, &mut report);
 
+            // View 5b: Settings with an update found. The row gains a second
+            // button, which has to fit next to the status text at 960px.
+            ui.set_update_available(true);
+            ui.set_updates_status("Version v1.5.0 is available".into());
+            let name_settings_update = format!("view-05b-settings-update-{width}");
+            let f_settings_update =
+                capture_sized(&name_settings_update, width, height, &mut report);
+            audit_frame(&f_settings_update, &name_settings_update, &mut report);
+            ui.set_update_available(false);
+            ui.set_updates_status(SharedString::new());
+
             // ---------------------------------------------------------------
             // View 6: Downloads
             // ---------------------------------------------------------------
