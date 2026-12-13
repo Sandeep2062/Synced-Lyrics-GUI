@@ -114,7 +114,7 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
-          $ver = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME -replace '^v','' } else { '1.8.0' }
+          $ver = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME -replace '^v','' } else { '1.8.1' }
           New-Item -ItemType Directory -Force -Path dist
           
           # 1. Build Inno Setup Installer
@@ -146,7 +146,7 @@ jobs:
       - name: Package macOS artifacts
         if: matrix.platform == 'macos'
         run: |
-          ver="${GITHUB_REF_NAME:-1.8.0}"
+          ver="${GITHUB_REF_NAME:-1.8.1}"
           ver="${ver#v}"
           chmod +x packaging/macos/build-macos.sh
           ./packaging/macos/build-macos.sh "$ver"
@@ -157,7 +157,7 @@ jobs:
       - name: Package Linux artifacts
         if: matrix.platform == 'linux'
         run: |
-          ver="${GITHUB_REF_NAME:-1.8.0}"
+          ver="${GITHUB_REF_NAME:-1.8.1}"
           ver="${ver#v}"
           chmod +x packaging/linux/build-linux.sh
           ./packaging/linux/build-linux.sh "$ver"
