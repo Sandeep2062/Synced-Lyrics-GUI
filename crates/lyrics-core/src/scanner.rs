@@ -824,10 +824,7 @@ mod tests {
         assert_eq!(tracks[0].album, "Some Album");
         assert_eq!(tracks[0].title, "Untitled Song");
         assert_eq!(summary.synced, 1);
-        assert!(tracks[0]
-            .lrc_path
-            .to_ascii_lowercase()
-            .ends_with(".lrc"));
+        assert!(tracks[0].lrc_path.to_ascii_lowercase().ends_with(".lrc"));
 
         fs::remove_dir_all(root).unwrap();
     }
