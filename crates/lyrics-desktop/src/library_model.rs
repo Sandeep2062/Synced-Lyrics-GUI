@@ -143,6 +143,12 @@ pub(crate) struct AppState {
     /// Manual play queue (paths in order), mirrored from `queue_items`.
     /// Consumed before the filtered-list advance by next-track logic.
     pub(crate) manual_queue: Vec<String>,
+    /// Tracks the user multi-selected with Ctrl/Cmd/Shift+click, for batch
+    /// tag editing. Holds audio paths; a plain click resets it to one track.
+    pub(crate) selected_paths: HashSet<String>,
+    /// Path of the last plain/Ctrl-clicked track: the fixed end of a
+    /// Shift+click range selection.
+    pub(crate) selection_anchor_path: Option<String>,
 }
 
 impl AppState {
@@ -169,6 +175,8 @@ impl AppState {
             playlist_filter: None,
             playlist_paths: HashSet::new(),
             manual_queue: Vec::new(),
+            selected_paths: HashSet::new(),
+            selection_anchor_path: None,
         }
     }
 
@@ -458,6 +466,14 @@ impl UiLibrary {
         }
     }
 
+    /// Stamp every cached row with whether its path is in the current
+    /// multi-selection (batch tag editing).
+    pub(crate) fn patch_selection(&mut self, selected: &HashSet<String>) {
+        for track in &mut self.tracks {
+            track.is_selected = selected.contains(track.path.as_str());
+        }
+    }
+
     pub(crate) fn get_filtered(&self, indices: &[usize]) -> Vec<TrackData> {
         indices
             .iter()
@@ -483,6 +499,13 @@ pub(crate) fn invalidate_track_cover(path: &str) {
                 track.has_cover = false;
             }
         }
+    });
+}
+
+/// Re-stamp the cached rows' selection flags from the AppState set.
+pub(crate) fn patch_ui_library_selection(selected: &HashSet<String>) {
+    UI_LIBRARY.with(|lib| {
+        lib.borrow_mut().patch_selection(selected);
     });
 }
 
@@ -536,6 +559,8 @@ pub(crate) fn track_to_ui_with_metadata(
         year: metadata.and_then(|m| m.year).unwrap_or(0),
         bitrate_kbps: metadata.and_then(|m| m.bitrate_kbps).unwrap_or(0) as i32,
         has_word_timings: metadata.is_some_and(|m| m.has_word_timings),
+        // Patched from the multi-selection set by the loader/publisher.
+        is_selected: false,
     }
 }
 
@@ -759,6 +784,7 @@ pub(crate) fn load_library_into_ui(
             sort_mode,
             sort_ascending,
         );
+        patch_ui_library_selection(&state.selected_paths);
         let filtered = UI_LIBRARY.with(|lib| lib.borrow().get_filtered(&state.filtered_tracks));
         let sum_text = if status_filter == 0 && search_text.is_empty() {
             summary
@@ -797,7 +823,10 @@ pub(crate) fn load_library_into_ui(
     )));
 }
 
-fn publish_filtered_tracks(window: &MainWindow, state: &AppState, loader: &ArtLoader) {
+pub(crate) fn publish_filtered_tracks(window: &MainWindow, state: &AppState, loader: &ArtLoader) {
+    // Selection flags live in the cached rows; freshen them from the set so
+    // every publish path (search, filter, favorite, selection) agrees.
+    patch_ui_library_selection(&state.selected_paths);
     let filtered: Vec<TrackData> =
         UI_LIBRARY.with(|lib| lib.borrow().get_filtered(&state.filtered_tracks));
     loader.remember_library_rows(&filtered);
@@ -891,6 +920,90 @@ pub(crate) fn wire_favorites(
             if !path.is_empty() {
                 apply_favorite_toggle(&w, &state, &loader, &path);
             }
+        });
+    }
+}
+
+fn path_at_filtered_row(state: &AppState, row: usize) -> Option<String> {
+    state
+        .filtered_tracks
+        .get(row)
+        .and_then(|&idx| state.all_tracks.get(idx))
+        .map(|track| track.audio_path.clone())
+}
+
+/// Multi-selection for batch tag editing: Ctrl/Cmd+click toggles a track,
+/// Shift+click selects the range from the anchor, and the context menu's
+/// Select All covers the current filtered list. A plain click (handled by
+/// the playback wiring) resets the set to that one track.
+pub(crate) fn wire_track_selection(
+    window: &MainWindow,
+    app_state: &Arc<Mutex<AppState>>,
+    art_loader: &Arc<ArtLoader>,
+) {
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        let loader = Arc::clone(art_loader);
+        window.on_toggle_selection(move |row_idx| {
+            let Some(w) = weak.upgrade() else { return };
+            let Ok(mut guard) = state.lock() else { return };
+            let Some(path) = path_at_filtered_row(&guard, row_idx as usize) else {
+                return;
+            };
+            if !guard.selected_paths.remove(&path) {
+                guard.selected_paths.insert(path.clone());
+            }
+            guard.selection_anchor_path = Some(path);
+            publish_filtered_tracks(&w, &guard, &loader);
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        let loader = Arc::clone(art_loader);
+        window.on_range_select(move |row_idx| {
+            let Some(w) = weak.upgrade() else { return };
+            let Ok(mut guard) = state.lock() else { return };
+            let row = row_idx as usize;
+            let anchor_row = guard.selection_anchor_path.as_ref().and_then(|anchor| {
+                guard
+                    .filtered_tracks
+                    .iter()
+                    .position(|&idx| guard.all_tracks[idx].audio_path == *anchor)
+            });
+            let Some(anchor_row) = anchor_row else {
+                // No anchor in view: a Shift+click behaves like Ctrl+click.
+                if let Some(path) = path_at_filtered_row(&guard, row) {
+                    guard.selected_paths.insert(path.clone());
+                    guard.selection_anchor_path = Some(path);
+                }
+                publish_filtered_tracks(&w, &guard, &loader);
+                return;
+            };
+            let (from, to) = (anchor_row.min(row), anchor_row.max(row));
+            guard.selected_paths = guard.filtered_tracks[from..=to]
+                .iter()
+                .filter_map(|&idx| guard.all_tracks.get(idx))
+                .map(|track| track.audio_path.clone())
+                .collect();
+            publish_filtered_tracks(&w, &guard, &loader);
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        let loader = Arc::clone(art_loader);
+        window.on_select_all_tracks(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let Ok(mut guard) = state.lock() else { return };
+            guard.selected_paths = guard
+                .filtered_tracks
+                .iter()
+                .filter_map(|&idx| guard.all_tracks.get(idx))
+                .map(|track| track.audio_path.clone())
+                .collect();
+            publish_filtered_tracks(&w, &guard, &loader);
         });
     }
 }

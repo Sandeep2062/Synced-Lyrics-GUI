@@ -5,8 +5,8 @@
 //! ReplayGain, MusicBrainz ids, ...) and, unless the caller asks otherwise,
 //! the embedded pictures. An empty text field or a `None` number *clears*
 //! that tag: in a single-file editor that is what the user sees on screen,
-//! so it is what saving must mean. (Batch editing would need a different
-//! "keep" sentinel, which is why it is not built on this API.)
+//! so it is what saving must mean. Batch editing uses [`TagPatch`]
+//! instead: per field, untouched means keep, an edited blank clears.
 
 use crate::identify::{edit_primary_tag, TagWriteError};
 use lofty::picture::{MimeType, Picture, PictureType};
@@ -15,7 +15,8 @@ use lofty::probe::Probe;
 use lofty::tag::{ItemKey, Tag};
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Everything the tag editor edits for one file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -467,6 +468,300 @@ pub fn apply_tag_patch(tags: &mut AudioTags, assignment: &str) -> Result<(), Str
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Batch patching, filename templates, cover lookup
+// ---------------------------------------------------------------------------
+
+/// Per-field tri-state for batch (multi-file) editing: `None` keeps each
+/// file's current value, `Some(value)` sets it on every file — for text
+/// fields an empty string clears the tag everywhere, for numbers
+/// `Some(None)` clears.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TagPatch {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub album_artist: Option<String>,
+    pub composer: Option<String>,
+    pub genre: Option<String>,
+    pub comment: Option<String>,
+    pub year: Option<Option<u32>>,
+    pub track_number: Option<Option<u32>>,
+    pub track_total: Option<Option<u32>>,
+    pub disc_number: Option<Option<u32>>,
+    pub disc_total: Option<Option<u32>>,
+    pub compilation: Option<bool>,
+}
+
+impl TagPatch {
+    /// Fold this patch into a file's current tags, leaving every field the
+    /// patch does not mention exactly as it was.
+    pub fn apply_to(&self, tags: &mut AudioTags) {
+        if let Some(value) = &self.title {
+            tags.title = value.clone();
+        }
+        if let Some(value) = &self.artist {
+            tags.artist = value.clone();
+        }
+        if let Some(value) = &self.album {
+            tags.album = value.clone();
+        }
+        if let Some(value) = &self.album_artist {
+            tags.album_artist = value.clone();
+        }
+        if let Some(value) = &self.composer {
+            tags.composer = value.clone();
+        }
+        if let Some(value) = &self.genre {
+            tags.genre = value.clone();
+        }
+        if let Some(value) = &self.comment {
+            tags.comment = value.clone();
+        }
+        if let Some(value) = self.year {
+            tags.year = value;
+        }
+        if let Some(value) = self.track_number {
+            tags.track_number = value;
+        }
+        if let Some(value) = self.track_total {
+            tags.track_total = value;
+        }
+        if let Some(value) = self.disc_number {
+            tags.disc_number = value;
+        }
+        if let Some(value) = self.disc_total {
+            tags.disc_total = value;
+        }
+        if let Some(value) = self.compilation {
+            tags.compilation = value;
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.title.is_none()
+            && self.artist.is_none()
+            && self.album.is_none()
+            && self.album_artist.is_none()
+            && self.composer.is_none()
+            && self.genre.is_none()
+            && self.comment.is_none()
+            && self.year.is_none()
+            && self.track_number.is_none()
+            && self.track_total.is_none()
+            && self.disc_number.is_none()
+            && self.disc_total.is_none()
+            && self.compilation.is_none()
+    }
+}
+
+/// Apply a batch patch to one file (read → patch → write) and return the
+/// resulting tag set, so callers can refresh display values per file.
+pub fn write_tags_patch(
+    path: impl AsRef<Path>,
+    patch: &TagPatch,
+    cover: &CoverAction,
+) -> Result<AudioTags, TagWriteError> {
+    let mut tags = read_tags(path.as_ref())?;
+    patch.apply_to(&mut tags);
+    write_tags(path.as_ref(), &tags, cover)?;
+    Ok(tags)
+}
+
+fn sanitize_file_name_part(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+/// Render an Mp3tag-style filename template (`{track} - {title}`) from a
+/// tag set. Available placeholders: `{title}`, `{artist}`, `{album}`,
+/// `{album-artist}`, `{composer}`, `{genre}`, `{year}`, `{track}`
+/// (zero-padded to two digits, Mp3tag-style), `{track-total}`, `{disc}`,
+/// `{disc-total}`. Illegal filename characters in substituted values are
+/// replaced with `-`; the result is a stem only (no extension, no path).
+pub fn render_filename_template(template: &str, tags: &AudioTags) -> Result<String, String> {
+    let pad2 = |value: Option<u32>| value.map(|n| format!("{n:02}")).unwrap_or_default();
+    let plain = |value: Option<u32>| value.map(|n| n.to_string()).unwrap_or_default();
+    let mut out = String::new();
+    let mut rest = template;
+    while let Some(open) = rest.find('{') {
+        out.push_str(&sanitize_file_name_part(&rest[..open]));
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else {
+            return Err(format!("unclosed '{{' in template '{template}'"));
+        };
+        let key = after[..close].trim().to_ascii_lowercase().replace('_', "-");
+        let value = match key.as_str() {
+            "title" => tags.title.clone(),
+            "artist" => tags.artist.clone(),
+            "album" => tags.album.clone(),
+            "album-artist" | "albumartist" => tags.album_artist.clone(),
+            "composer" => tags.composer.clone(),
+            "genre" => tags.genre.clone(),
+            "year" => plain(tags.year),
+            "track" => pad2(tags.track_number),
+            "track-total" | "tracktotal" => pad2(tags.track_total),
+            "disc" => plain(tags.disc_number),
+            "disc-total" | "disctotal" => plain(tags.disc_total),
+            other => {
+                return Err(format!(
+                    "unknown placeholder {{{other}}} (available: title, artist, album, album-artist, composer, genre, year, track, track-total, disc, disc-total)"
+                ));
+            }
+        };
+        out.push_str(&sanitize_file_name_part(&value));
+        rest = &after[close + 1..];
+    }
+    out.push_str(&sanitize_file_name_part(rest));
+    let cleaned = out.trim().trim_end_matches(['.', ' ']).trim();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        return Err("the template produced an empty file name".to_string());
+    }
+    Ok(cleaned.to_string())
+}
+
+fn same_existing_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+/// Rename an audio file to a new stem (extension preserved), moving a
+/// same-stem `.lrc` companion along with it. Refuses to overwrite either
+/// file; a case-only rename on a case-insensitive filesystem is allowed.
+/// On any failure after the audio rename the audio file is moved back.
+pub fn rename_audio_file(old_path: &Path, new_stem: &str) -> Result<PathBuf, String> {
+    let stem = new_stem.trim().trim_end_matches(['.', ' ']).trim();
+    if stem.is_empty() || stem == "." || stem == ".." {
+        return Err("the new file name is empty".to_string());
+    }
+    if stem.contains('/') || stem.contains('\\') {
+        return Err("the new file name must not contain path separators".to_string());
+    }
+    let parent = old_path
+        .parent()
+        .ok_or_else(|| format!("{} has no parent folder", old_path.display()))?;
+    let new_name = match old_path.extension() {
+        Some(extension) => format!("{stem}.{}", extension.to_string_lossy()),
+        None => stem.to_string(),
+    };
+    let target = parent.join(&new_name);
+    if target == old_path {
+        return Ok(old_path.to_path_buf());
+    }
+    if target.exists() && !same_existing_file(&target, old_path) {
+        return Err(format!(
+            "a file named '{new_name}' already exists in this folder"
+        ));
+    }
+
+    let old_lrc = old_path.with_extension("lrc");
+    let has_lrc = old_lrc.is_file();
+    let target_lrc = target.with_extension("lrc");
+    if has_lrc && target_lrc.exists() && !same_existing_file(&target_lrc, &old_lrc) {
+        return Err(format!(
+            "a lyrics file named '{}' already exists in this folder",
+            target_lrc
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        ));
+    }
+
+    std::fs::rename(old_path, &target)
+        .map_err(|error| format!("could not rename {}: {error}", old_path.display()))?;
+    if has_lrc {
+        if let Err(error) = std::fs::rename(&old_lrc, &target_lrc) {
+            let _ = std::fs::rename(&target, old_path);
+            return Err(format!(
+                "renamed the audio file but could not move its .lrc companion (rolled back): {error}"
+            ));
+        }
+    }
+    Ok(target)
+}
+
+/// Look up front-cover art for an artist/album on MusicBrainz: search
+/// releases by artist + title, then take the first release's front cover
+/// from the Cover Art Archive. `Ok(None)` means MusicBrainz has no such
+/// release (or no cover for it). One user-triggered lookup per call.
+pub fn fetch_cover_art(artist: &str, album: &str) -> Result<Option<Vec<u8>>, String> {
+    let album = album.trim();
+    let artist = artist.trim();
+    if album.is_empty() {
+        return Err("Enter an album name first, then fetch its cover.".to_string());
+    }
+    // Lucene quotes would break the query syntax; flatten them.
+    let clean = |text: &str| text.replace('"', "'");
+    let query = if artist.is_empty() {
+        format!("release:{}", clean(album))
+    } else {
+        format!("artist:{} AND release:{}", clean(artist), clean(album))
+    };
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .user_agent(concat!("SyncedLyricsGUI/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|error| format!("cover lookup setup failed: {error}"))?;
+
+    let response = client
+        .get("https://musicbrainz.org/ws/2/release/")
+        .query(&[("query", query.as_str()), ("fmt", "json"), ("limit", "5")])
+        .send()
+        .map_err(|error| format!("MusicBrainz search failed: {error}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "MusicBrainz search failed: HTTP {}",
+            response.status()
+        ));
+    }
+    let body: serde_json::Value = response
+        .json()
+        .map_err(|error| format!("MusicBrainz reply was not JSON: {error}"))?;
+    let Some(release_id) = body
+        .get("releases")
+        .and_then(|releases| releases.as_array())
+        .and_then(|releases| releases.first())
+        .and_then(|release| release.get("id"))
+        .and_then(|id| id.as_str())
+    else {
+        return Ok(None);
+    };
+
+    let response = client
+        .get(format!(
+            "https://coverartarchive.org/release/{release_id}/front-500"
+        ))
+        .send()
+        .map_err(|error| format!("Cover Art Archive request failed: {error}"))?;
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !response.status().is_success() {
+        return Err(format!(
+            "Cover Art Archive request failed: HTTP {}",
+            response.status()
+        ));
+    }
+    let bytes = response
+        .bytes()
+        .map_err(|error| format!("cover download failed: {error}"))?
+        .to_vec();
+    if cover_info_for_bytes(&bytes).is_none() {
+        return Err("that cover is not a readable image".to_string());
+    }
+    Ok(Some(bytes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -649,5 +944,85 @@ mod tests {
         assert_eq!(format_size(512), "512 B");
         assert_eq!(format_size(77 * 1024), "77 KB");
         assert_eq!(format_size(1536), "1.5 KB");
+    }
+
+    #[test]
+    fn batch_patch_keeps_sets_and_clears_per_field() {
+        let path = scratch_mp3("batchpatch");
+        write_tags(&path, &sample_tags(), &CoverAction::Keep).unwrap();
+
+        // Set album + year, clear genre + track number, keep everything else.
+        let patch = TagPatch {
+            album: Some("All Melody (Remastered)".to_string()),
+            genre: Some(String::new()),
+            year: Some(Some(2024)),
+            track_number: Some(None),
+            ..TagPatch::default()
+        };
+        let resulting = write_tags_patch(&path, &patch, &CoverAction::Keep).unwrap();
+        assert_eq!(resulting.album, "All Melody (Remastered)");
+        assert_eq!(resulting.genre, "");
+        assert_eq!(resulting.year, Some(2024));
+        assert_eq!(resulting.track_number, None);
+
+        let read = read_tags(&path).unwrap();
+        assert_eq!(read.title, "All Melody", "untouched title is kept");
+        assert_eq!(read.artist, "Nils Frahm");
+        assert_eq!(read.track_total, Some(12), "untouched total is kept");
+        assert_eq!(read.album, "All Melody (Remastered)");
+        assert_eq!(read.genre, "");
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn filename_templates_render_and_sanitize() {
+        let mut tags = sample_tags();
+        assert_eq!(
+            render_filename_template("{track} - {title}", &tags).unwrap(),
+            "07 - All Melody"
+        );
+        assert_eq!(
+            render_filename_template("{artist} - {album} ({year})", &tags).unwrap(),
+            "Nils Frahm - All Melody (2018)"
+        );
+        // Path separators and Windows-illegal characters become '-'.
+        tags.title = "AC/DC: Live?".to_string();
+        assert_eq!(
+            render_filename_template("{title}", &tags).unwrap(),
+            "AC-DC- Live-"
+        );
+        assert!(render_filename_template("{nope}", &tags).is_err());
+        assert!(render_filename_template("{title", &tags).is_err());
+        assert!(render_filename_template("", &tags).is_err());
+        tags.title.clear();
+        assert!(render_filename_template("{title}", &tags).is_err());
+    }
+
+    #[test]
+    fn rename_moves_the_lrc_companion_and_refuses_collisions() {
+        let path = scratch_mp3("rename");
+        let lrc = path.with_extension("lrc");
+        std::fs::write(&lrc, "[00:01]hi").unwrap();
+
+        let renamed = rename_audio_file(&path, "07 - All Melody").expect("rename");
+        assert_eq!(renamed.file_name().unwrap(), "07 - All Melody.mp3");
+        assert!(renamed.is_file());
+        let renamed_lrc = renamed.with_extension("lrc");
+        assert!(renamed_lrc.is_file(), "the .lrc companion moves along");
+        assert!(!path.exists());
+        assert!(!lrc.exists());
+
+        // Renaming onto an existing file is refused, leaving both intact.
+        let other = scratch_mp3("rename-collision");
+        let collision_target = other.parent().unwrap().join("07 - All Melody.mp3");
+        std::fs::copy(&renamed, &collision_target).unwrap();
+        let result = rename_audio_file(&other, "07 - All Melody");
+        assert!(result.is_err(), "collision must be refused: {result:?}");
+        assert!(other.is_file());
+        assert!(collision_target.is_file());
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+        let _ = std::fs::remove_dir_all(other.parent().unwrap());
     }
 }

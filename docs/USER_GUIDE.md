@@ -241,6 +241,24 @@ info line shows size/dimensions/type like Mp3tag does).
   every other tag (embedded lyrics, ReplayGain, ids) untouched.
 - **Clearing a field removes that tag** on save. The library row then falls
   back to the filename heuristics, exactly like a rescan would.
+- **From filename** prefills Title/Artist/Album/Track from the file name
+  (the same parser Identify uses) when tags are missing or wrong.
+- **Rename file** renders a template (`{track} - {title}`, `{artist} -
+  {album} ({year})`, …) from the fields on screen and renames the audio
+  file plus its `.lrc` companion, refusing to overwrite anything. The
+  library, favorites, playlists and queue follow the new path.
+- **Fetch cover from MusicBrainz…** looks the release up by the Artist +
+  Album on screen and embeds its front cover.
+
+**Batch editing (Mp3tag-style):** Ctrl/Cmd+click toggles tracks in the
+multi-selection (selected rows are tinted; Shift+click selects the range
+from the last clicked track, right-click → *Select All Tracks* covers the
+filtered list). Right-clicking a selected track → **Edit Tags…** opens the
+batch editor over the whole selection: a field shows the common value when
+all files agree and stays blank — `(keep)` — otherwise. Only fields you
+actually edit are applied: an edited blank clears that tag on every file,
+untouched fields keep each file's own value. Cover replace/remove/fetch
+applies to all selected files; per-file failures are reported by name.
 - From your file manager you can also reach the editor directly:
   Windows Explorer → *Edit Tags with Synced Lyrics* (installer-registered;
   on Windows 11 it may sit under **Show more options…**), Linux → the
@@ -354,7 +372,8 @@ synced-lyrics-cli identify --apply "~/Music/song (1).mp3"
 # Show / edit a file's full tag set (add --json for machine-readable output)
 synced-lyrics-cli tags "~/Music/01. Song.mp3"
 synced-lyrics-cli tags "~/Music/01. Song.mp3" --set track=1/12 --set album-artist="Nils Frahm"
-synced-lyrics-cli tags "~/Music/01. Song.mp3" --cover ~/cover.jpg   # or --remove-cover
+synced-lyrics-cli tags "~/Music/01. Song.mp3" --cover ~/cover.jpg   # or --remove-cover / --fetch-cover
+synced-lyrics-cli tags "~/Music/01. Song.mp3" --rename-template '{track} - {title}'
 
 # Health audit without the GUI; --apply fixes safe issues in place
 # (timing offsets rewritten locally, missing/wrong-song re-downloaded)
