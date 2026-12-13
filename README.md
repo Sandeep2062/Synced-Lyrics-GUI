@@ -459,7 +459,7 @@ Then navigate to [GitHub Pull Requests](https://github.com/Sandeep2062/Synced-Ly
 <a id="releases"></a>
 ## 🏷️ Installers & Pre-Built Binaries
 
-Pushing a version tag (`git tag v1.8.0 && git push origin v1.8.0`) triggers automated multi-platform GitHub Actions workflows that publish release assets for Windows, macOS, and Linux. Every package also includes the `synced-lyrics-cli` headless binary, and each platform set ships a `SHA256SUMS` file (the in-app updater verifies the GitHub asset digest before installing):
+Pushing a version tag (`git tag v1.8.1 && git push origin v1.8.1`) triggers automated multi-platform GitHub Actions workflows that publish release assets for Windows, macOS, and Linux. Every package also includes the `synced-lyrics-cli` headless binary, and each platform set ships a `SHA256SUMS` file (the in-app updater verifies the GitHub asset digest before installing):
 
 | Platform | Installer | Portable Package | Description |
 | :--- | :--- | :--- | :--- |
