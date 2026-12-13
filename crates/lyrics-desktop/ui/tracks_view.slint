@@ -19,6 +19,7 @@ export struct TrackData {
     year: int,
     bitrate-kbps: int,
     has-word-timings: bool,
+    is-selected: bool,
 }
 
 export struct PlaylistData {
@@ -88,6 +89,9 @@ export component TracksView inherits Rectangle {
     in property <bool> is-playing: false;
 
     callback select-track(int);
+    callback toggle-selection(int);
+    callback range-select(int);
+    callback select-all-tracks();
     callback play-track(int);
     callback fetch-track(int);
     callback identify-track(int);
@@ -126,6 +130,9 @@ export component TracksView inherits Rectangle {
     // that row's PopupWindow (see the note at the row_touchArea).
     private property <length> ctx-menu-x: 8px;
     private property <length> ctx-menu-y: 8px;
+    // Set on Ctrl/Shift+click press so the release click does not also
+    // load the track (which would reset the multi-selection).
+    private property <bool> suppress-row-click: false;
     private property <bool> playlist-menu-open: false;
     function sort-label() -> string {
         let field = root.sort-mode == 1 ? "Title"
@@ -572,9 +579,11 @@ export component TracksView inherits Rectangle {
                 border-radius: Theme.radius-sm;
                 background: track.path == root.playing-path
                     ? (row_ta.pressed ? Theme.bg-active : (root.is-playing ? Theme.row-playing-tint : Theme.bg-hover))
-                    : (row_ta.pressed
-                        ? Theme.bg-active
-                        : (row_ta.has-hover ? Theme.bg-hover : (Math.mod(idx, 2) == 0 ? Theme.bg-card : transparent)));
+                    : (track.is-selected
+                        ? (row_ta.pressed ? Theme.bg-active : Theme.accent-violet-soft)
+                        : (row_ta.pressed
+                            ? Theme.bg-active
+                            : (row_ta.has-hover ? Theme.bg-hover : (Math.mod(idx, 2) == 0 ? Theme.bg-card : transparent))));
                 animate background { duration: Theme.motion-fast; easing: ease-out; }
 
                 // Current-track rail: the list must show which song owns the
@@ -592,11 +601,27 @@ export component TracksView inherits Rectangle {
                 // the play/download buttons and cannot swallow their clicks.
                 row_ta := TouchArea {
                     mouse-cursor: pointer;
-                    clicked => { root.select-track(idx); }
+                    // Plain clicks load the track (and reset the
+                    // multi-selection in Rust). Ctrl/Cmd+click toggles and
+                    // Shift+click ranges instead — handled on pointer-down
+                    // below, which suppresses this release click.
+                    clicked => {
+                        if (!root.suppress-row-click) { root.select-track(idx); }
+                        root.suppress-row-click = false;
+                    }
                     // Right-click opens this row's context menu at the
                     // pointer, clamped so the menu stays inside the view
                     // (near the bottom edge it opens upward instead).
                     pointer-event(event) => {
+                        if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                            if (event.modifiers.control || event.modifiers.meta) {
+                                root.suppress-row-click = true;
+                                root.toggle-selection(idx);
+                            } else if (event.modifiers.shift) {
+                                root.suppress-row-click = true;
+                                root.range-select(idx);
+                            }
+                        }
                         if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
                             // NOTE: assigning a sibling PopupWindow's x/y
                             // directly is rejected by the Slint compiler, so
@@ -605,7 +630,7 @@ export component TracksView inherits Rectangle {
                             let rel-x = self.absolute-position.x - root.absolute-position.x;
                             let rel-y = self.absolute-position.y - root.absolute-position.y;
                             root.ctx-menu-x = min(self.mouse-x, max(0px, root.width - rel-x - 240px));
-                            root.ctx-menu-y = min(self.mouse-y, root.height - rel-y - 222px);
+                            root.ctx-menu-y = min(self.mouse-y, root.height - rel-y - 254px);
                             ctx_menu.show();
                         }
                     }
@@ -617,7 +642,7 @@ export component TracksView inherits Rectangle {
                     x: root.ctx-menu-x;
                     y: root.ctx-menu-y;
                     width: 232px;
-                    height: track.status != "missing" ? 214px : 182px;
+                    height: track.status != "missing" ? 246px : 214px;
                     // close-policy defaults to close-on-click for popups.
 
                     Rectangle {
@@ -657,6 +682,11 @@ export component TracksView inherits Rectangle {
                             }
 
                             Rectangle { height: 1px; background: Theme.divider; }
+
+                            ContextMenuItem {
+                                label: "Select All Tracks";
+                                clicked => { root.select-all-tracks(); ctx_menu.close(); }
+                            }
 
                             if track.status != "missing": ContextMenuItem {
                                 label: "Delete Lyrics";

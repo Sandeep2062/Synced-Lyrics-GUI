@@ -12,7 +12,7 @@ use lyrics_core::{
 };
 use rodio::Source;
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -1184,12 +1184,19 @@ pub(crate) fn wire_track_triggers(
             let Some(track) = s.all_tracks.get(track_idx).cloned() else {
                 return;
             };
+            // A plain click is also the multi-selection reset: batch tag
+            // editing starts from this track alone until Ctrl/Shift+click.
+            s.selected_paths = HashSet::from([track.audio_path.clone()]);
+            s.selection_anchor_path = Some(track.audio_path.clone());
             drop(s);
             clear_prepared(&state, &engine);
             setup_track_for_playback(
                 &track, &w, &state, &engine, &lyrics, &cache, &wf_cache, true,
             );
             prefetch_next_track(&state, &wf_cache);
+            if let Ok(s2) = state.lock() {
+                crate::publish_filtered_tracks(&w, &s2, &cache);
+            }
         });
     }
     {

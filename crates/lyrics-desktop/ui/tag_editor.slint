@@ -27,6 +27,8 @@ export component TagEditor inherits Rectangle {
     in-out property <bool> has-cover: false;
     in-out property <string> cover-info: "";
     in-out property <bool> is-dirty: false;
+    in-out property <bool> batch-mode: false;
+    in-out property <string> rename-template: "{artist} - {title}";
     in-out property <string> status-message: "";
     in-out property <bool> status-is-error: false;
 
@@ -34,6 +36,12 @@ export component TagEditor inherits Rectangle {
     callback save();
     callback choose-cover();
     callback remove-cover();
+    callback fetch-cover();
+    callback from-filename();
+    callback rename-file();
+    // Rust records which fields the user touched: in batch mode only those
+    // change on save (blank-but-edited clears, untouched keeps).
+    callback field-edited(string);
 
     // Backdrop click closes without saving, like the lyrics editor.
     TouchArea {
@@ -99,6 +107,80 @@ export component TagEditor inherits Rectangle {
 
             Rectangle { height: 1px; background: Theme.divider; }
 
+            // Single-file helpers: prefill from the file name, or rename
+            // the file (and its .lrc) from a {placeholder} template built
+            // from the fields currently on screen.
+            if !root.batch-mode: HorizontalLayout {
+                height: 34px;
+                spacing: 8px;
+                cross-axis-alignment: center;
+
+                Rectangle {
+                    width: 118px;
+                    height: 28px;
+                    border-radius: 14px;
+                    background: from_fn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                    border-width: 1px;
+                    border-color: Theme.stroke-soft;
+                    animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                    HorizontalLayout {
+                        alignment: center;
+                        Text {
+                            text: "From filename";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    from_fn_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.from-filename(); }
+                    }
+                }
+
+                Text {
+                    text: "Rename:";
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+
+                TextField {
+                    horizontal-stretch: 1;
+                    text <=> root.rename-template;
+                }
+
+                Rectangle {
+                    width: 104px;
+                    height: 28px;
+                    border-radius: 14px;
+                    background: rename_ta.has-hover ? Theme.accent-violet-hover : Theme.accent-violet-soft;
+                    border-width: 1px;
+                    border-color: Theme.accent-violet;
+                    animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                    HorizontalLayout {
+                        alignment: center;
+                        Text {
+                            text: "Rename file";
+                            color: Theme.accent-violet;
+                            font-size: 11px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    rename_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.rename-file(); }
+                    }
+                }
+            }
+
             // Body: fields on the left, cover on the right — Mp3tag's
             // arrangement, single-file style.
             HorizontalLayout {
@@ -117,8 +199,9 @@ export component TagEditor inherits Rectangle {
                             spacing: 3px;
                             Text { text: "Title"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
                             TextField {
+                                placeholder: root.batch-mode ? "(keep)" : "";
                                 text <=> root.title;
-                                edited => { root.is-dirty = true; }
+                                edited => { root.is-dirty = true; root.field-edited("title"); }
                             }
                         }
 
@@ -126,8 +209,9 @@ export component TagEditor inherits Rectangle {
                             spacing: 3px;
                             Text { text: "Artist"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
                             TextField {
+                                placeholder: root.batch-mode ? "(keep)" : "";
                                 text <=> root.artist;
-                                edited => { root.is-dirty = true; }
+                                edited => { root.is-dirty = true; root.field-edited("artist"); }
                             }
                         }
 
@@ -135,8 +219,9 @@ export component TagEditor inherits Rectangle {
                             spacing: 3px;
                             Text { text: "Album"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
                             TextField {
+                                placeholder: root.batch-mode ? "(keep)" : "";
                                 text <=> root.album;
-                                edited => { root.is-dirty = true; }
+                                edited => { root.is-dirty = true; root.field-edited("album"); }
                             }
                         }
 
@@ -149,9 +234,9 @@ export component TagEditor inherits Rectangle {
                                 spacing: 3px;
                                 Text { text: "Year"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
                                 TextField {
-                                    placeholder: "2018";
+                                    placeholder: root.batch-mode ? "(keep)" : "2018";
                                     text <=> root.year;
-                                    edited => { root.is-dirty = true; }
+                                    edited => { root.is-dirty = true; root.field-edited("year"); }
                                 }
                             }
 
@@ -160,9 +245,9 @@ export component TagEditor inherits Rectangle {
                                 spacing: 3px;
                                 Text { text: "Track"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
                                 TextField {
-                                    placeholder: "7/12";
+                                    placeholder: root.batch-mode ? "(keep)" : "7/12";
                                     text <=> root.track;
-                                    edited => { root.is-dirty = true; }
+                                    edited => { root.is-dirty = true; root.field-edited("track"); }
                                 }
                             }
 
@@ -171,9 +256,9 @@ export component TagEditor inherits Rectangle {
                                 spacing: 3px;
                                 Text { text: "Disc"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
                                 TextField {
-                                    placeholder: "1/2";
+                                    placeholder: root.batch-mode ? "(keep)" : "1/2";
                                     text <=> root.disc;
-                                    edited => { root.is-dirty = true; }
+                                    edited => { root.is-dirty = true; root.field-edited("disc"); }
                                 }
                             }
                         }
@@ -182,9 +267,9 @@ export component TagEditor inherits Rectangle {
                             spacing: 3px;
                             Text { text: "Genre"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
                             TextField {
-                                placeholder: "Modern Classical";
+                                placeholder: root.batch-mode ? "(keep)" : "Modern Classical";
                                 text <=> root.genre;
-                                edited => { root.is-dirty = true; }
+                                edited => { root.is-dirty = true; root.field-edited("genre"); }
                             }
                         }
 
@@ -192,8 +277,9 @@ export component TagEditor inherits Rectangle {
                             spacing: 3px;
                             Text { text: "Album Artist"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
                             TextField {
+                                placeholder: root.batch-mode ? "(keep)" : "";
                                 text <=> root.album-artist;
-                                edited => { root.is-dirty = true; }
+                                edited => { root.is-dirty = true; root.field-edited("album-artist"); }
                             }
                         }
 
@@ -201,8 +287,9 @@ export component TagEditor inherits Rectangle {
                             spacing: 3px;
                             Text { text: "Composer"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
                             TextField {
+                                placeholder: root.batch-mode ? "(keep)" : "";
                                 text <=> root.composer;
-                                edited => { root.is-dirty = true; }
+                                edited => { root.is-dirty = true; root.field-edited("composer"); }
                             }
                         }
 
@@ -210,8 +297,9 @@ export component TagEditor inherits Rectangle {
                             spacing: 3px;
                             Text { text: "Comment"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
                             TextField {
+                                placeholder: root.batch-mode ? "(keep)" : "";
                                 text <=> root.comment;
-                                edited => { root.is-dirty = true; }
+                                edited => { root.is-dirty = true; root.field-edited("comment"); }
                             }
                         }
 
@@ -222,7 +310,7 @@ export component TagEditor inherits Rectangle {
 
                             ToggleSwitch {
                                 checked <=> root.compilation;
-                                toggled => { root.is-dirty = true; }
+                                toggled => { root.is-dirty = true; root.field-edited("compilation"); }
                             }
                             Text {
                                 text: "Compilation";
@@ -234,7 +322,9 @@ export component TagEditor inherits Rectangle {
                         }
 
                         Text {
-                            text: "Track and Disc accept \"7/12\" for number/total. Clearing a field removes that tag when you save.";
+                            text: root.batch-mode
+                                ? "Batch edit: fields you edit apply to every file (an edited blank clears that tag everywhere); untouched fields keep each file's current value. Compilation applies only if you toggle it."
+                                : "Track and Disc accept \"7/12\" for number/total. Clearing a field removes that tag when you save.";
                             color: Theme.text-dim;
                             font-size: 10px;
                             wrap: word-wrap;
@@ -346,6 +436,31 @@ export component TagEditor inherits Rectangle {
                                 mouse-cursor: pointer;
                                 clicked => { root.remove-cover(); }
                             }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 30px;
+                        border-radius: 15px;
+                        background: fetch_cover_ta.has-hover ? Theme.accent-violet-soft : Theme.bg-card;
+                        border-width: 1px;
+                        border-color: fetch_cover_ta.has-hover ? Theme.accent-violet : Theme.stroke-soft;
+                        animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+                        HorizontalLayout {
+                            alignment: center;
+                            Text {
+                                text: "Fetch cover from MusicBrainz…";
+                                color: Theme.accent-violet;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        fetch_cover_ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.fetch-cover(); }
                         }
                     }
 

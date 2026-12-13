@@ -20,15 +20,16 @@ use lyrics_core::{
     app_data_dir, app_log_path, apply_offset_tag, apply_offset_to_lrc, apply_tag_patch,
     apply_tag_suggestion, clear_embedded_lyrics, collect_all_candidates_with_preference,
     compute_health_summary, download_track_dry_run, download_track_with_options,
-    embed_lyrics_in_audio_tags, embedded_lyrics, format_number_pair, identify_track,
-    library_db_path, load_settings, measure_loudness, panic_log_path, parse_m3u,
-    provider_quota_snapshots, read_cover_image, read_tags, read_tar, safe_arcname, save_settings,
-    scan_audio_paths_incremental, scan_directory_incremental, write_atomic_with_backup, write_m3u,
-    write_tags, write_tar, AmllProvider, AppSettings, BetterLyricsProvider, CoverAction,
-    DownloadEvent, DownloadMode, DownloadOptions, DownloadOutcome, GeniusProvider, HealthCategory,
-    LibraryDb, LrclibProvider, LrcmuxProvider, LyricsProvider, LyricsStatus, MegalobizProvider,
-    MusixmatchProvider, NeteaseProvider, ProviderLyrics, ProviderName, QqMusicProvider,
-    ScoredCandidate, Track, TrackMetadata, UnisonProvider,
+    embed_lyrics_in_audio_tags, embedded_lyrics, fetch_cover_art, format_number_pair,
+    identify_track, library_db_path, load_settings, measure_loudness, panic_log_path, parse_m3u,
+    provider_quota_snapshots, read_cover_image, read_tags, read_tar, rename_audio_file,
+    render_filename_template, safe_arcname, save_settings, scan_audio_paths_incremental,
+    scan_directory_incremental, write_atomic_with_backup, write_m3u, write_tags, write_tar,
+    AmllProvider, AppSettings, BetterLyricsProvider, CoverAction, DownloadEvent, DownloadMode,
+    DownloadOptions, DownloadOutcome, GeniusProvider, HealthCategory, LibraryDb, LrclibProvider,
+    LrcmuxProvider, LyricsProvider, LyricsStatus, MegalobizProvider, MusixmatchProvider,
+    NeteaseProvider, ProviderLyrics, ProviderName, QqMusicProvider, ScoredCandidate, Track,
+    TrackMetadata, UnisonProvider,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -115,6 +116,9 @@ OPTIONS:
                        compilation=true); empty value clears the field
   --cover <image>    tags: replace the embedded cover art with an image file
   --remove-cover     tags: remove the embedded cover art
+  --fetch-cover      tags: fetch front-cover art from MusicBrainz by artist+album
+  --rename-template <t> tags: rename the file (and its .lrc) from a template
+                       like '{track} - {title}' using the final tags
   --by-folder        status: per-folder coverage breakdown
   --dest <path>      duplicates/bundle: destination root
   --name <name>      playlist import: playlist name (default: file stem)
@@ -241,6 +245,8 @@ struct Cli {
     tag_sets: Vec<String>,
     cover_path: Option<String>,
     remove_cover: bool,
+    fetch_cover: bool,
+    rename_template: Option<String>,
     by_folder: bool,
     dest: Option<String>,
     playlist_name: Option<String>,
@@ -285,6 +291,8 @@ impl Default for Cli {
             tag_sets: Vec::new(),
             cover_path: None,
             remove_cover: false,
+            fetch_cover: false,
+            rename_template: None,
             by_folder: false,
             dest: None,
             playlist_name: None,
@@ -365,6 +373,8 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
             "--set" => cli.tag_sets.push(take_value("--set")?),
             "--cover" => cli.cover_path = Some(take_value("--cover")?),
             "--remove-cover" => cli.remove_cover = true,
+            "--fetch-cover" => cli.fetch_cover = true,
+            "--rename-template" => cli.rename_template = Some(take_value("--rename-template")?),
             "--mode" => {
                 let value = take_value("--mode")?;
                 cli.mode_set = true;
@@ -426,6 +436,9 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
             }
             other if other.starts_with("--set=") => {
                 cli.tag_sets.push(other["--set=".len()..].to_string());
+            }
+            other if other.starts_with("--rename-template=") => {
+                cli.rename_template = Some(other["--rename-template=".len()..].to_string());
             }
             other if other.starts_with("--provider=") => {
                 let value = &other["--provider=".len()..];
@@ -2800,7 +2813,26 @@ fn run_tags(cli: &Cli) -> Result<ExitCode, String> {
     }
 
     let mut tags = read_tags(&path).map_err(|error| error.to_string())?;
-    let cover = if cli.remove_cover {
+    for assignment in &cli.tag_sets {
+        apply_tag_patch(&mut tags, assignment)?;
+    }
+
+    let cover_requests =
+        cli.fetch_cover as usize + cli.cover_path.is_some() as usize + cli.remove_cover as usize;
+    if cover_requests > 1 {
+        return Err("use only one of --fetch-cover, --cover and --remove-cover".to_string());
+    }
+    let cover = if cli.fetch_cover {
+        match fetch_cover_art(&tags.artist, &tags.album)? {
+            Some(data) => CoverAction::Replace { data },
+            None => {
+                return Err(format!(
+                    "no cover art found for '{} — {}' on MusicBrainz",
+                    tags.artist, tags.album
+                ));
+            }
+        }
+    } else if cli.remove_cover {
         CoverAction::Remove
     } else if let Some(cover_path) = &cli.cover_path {
         CoverAction::Replace {
@@ -2811,10 +2843,15 @@ fn run_tags(cli: &Cli) -> Result<ExitCode, String> {
     };
     let edits = !cli.tag_sets.is_empty() || cover != CoverAction::Keep;
 
+    // Canonical spelling of the current path, captured before any rename
+    // so the library row can be found and moved afterwards.
+    let old_canonical = path
+        .canonicalize()
+        .unwrap_or_else(|_| path.clone())
+        .to_string_lossy()
+        .into_owned();
+
     if edits {
-        for assignment in &cli.tag_sets {
-            apply_tag_patch(&mut tags, assignment)?;
-        }
         write_tags(&path, &tags, &cover).map_err(|error| error.to_string())?;
 
         // Keep the shared library row in step when this file is tracked:
@@ -2862,16 +2899,45 @@ fn run_tags(cli: &Cli) -> Result<ExitCode, String> {
         tags = read_tags(&path).map_err(|error| error.to_string())?;
     }
 
+    let mut final_path = path.clone();
+    if let Some(template) = &cli.rename_template {
+        let stem = render_filename_template(template, &tags)?;
+        let new_path = rename_audio_file(&path, &stem)?;
+        if new_path != path {
+            if let Ok(db) = open_database() {
+                if let Ok(Some(track)) = db.track(&old_canonical).or_else(|_| db.track(source)) {
+                    let new_lrc = new_path.with_extension("lrc");
+                    let _ = db.rename_track_path(
+                        &track.audio_path,
+                        &new_path.to_string_lossy(),
+                        &new_lrc.to_string_lossy(),
+                    );
+                }
+            }
+            final_path = new_path;
+            tags = read_tags(&final_path).map_err(|error| error.to_string())?;
+        }
+    }
+    let renamed = final_path != path;
+
     if cli.json {
         println!(
             "{}",
             json!({
-                "path": source,
+                "path": if renamed {
+                    final_path.to_string_lossy().into_owned()
+                } else {
+                    source.to_string()
+                },
+                "renamed_from": renamed.then(|| source.to_string()),
                 "tags": serde_json::to_value(&tags).unwrap_or(Value::Null),
             })
         );
     } else {
         let mut lines: Vec<String> = Vec::new();
+        if renamed {
+            lines.push(format!("Renamed to: {}", final_path.display()));
+        }
         fn show(lines: &mut Vec<String>, label: &str, value: &str) {
             if !value.trim().is_empty() {
                 lines.push(format!("{label}: {}", value.trim()));

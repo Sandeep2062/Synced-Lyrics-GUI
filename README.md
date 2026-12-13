@@ -53,6 +53,11 @@
 | <img src="assets/screenshot-settings.png" alt="Settings View" width="100%" /> | <img src="assets/screenshot-albums.png" alt="Albums Grid" width="100%" /> |
 | *Toggle providers (LRCLib, Musixmatch, NetEase, Megalobiz, Genius, LRCmux, BetterLyrics, AMLL, Unison, QQ Music), switch Dark/Light themes, embed lyrics in tags, and back up / diagnose your library.* | *Browse your collection by albums and artists with automatic cover extraction and sync completion badges.* |
 
+| Tag Editor |
+| :---: |
+| <img src="assets/screenshot-tags.png" alt="Mp3tag-Style Tag Editor" width="100%" /> |
+| *Right-click any track → Edit Tags…: the full Mp3tag field set plus cover art, From-filename prefill, rename-from-tags templates, MusicBrainz cover fetch — and Ctrl/Cmd+click multi-select batch editing where only touched fields change.* |
+
 | Crisp Light Mode |
 | :---: |
 | <img src="assets/screenshot-light.png" alt="Light Mode Theme" width="100%" /> |
@@ -79,7 +84,8 @@
   - Comprehensive keyboard navigation (`Space` play/pause, `S` stop, `Left`/`Right` 10s skip, `N`/`B` or `,`/`.` or `Ctrl+Left`/`Right` prev/next track, `Up`/`Down` volume, `M` mute, `L` lyrics drawer, `Q` queue, `P` mini player, `F` fullscreen, `Ctrl+F` focus search, `1`–`6` switch tabs (Tracks…Logs), `?` shows the shortcuts cheat sheet, `Esc` dismisses).
 - 🏷️ **Mp3tag-Style Tag Editor**:
   - Right-click any track (or use its tag button) → **Edit Tags…**: Title, Artist, Album, Album Artist, Composer, Genre, Year, Track/Disc (number/total), Comment, Compilation, and embedded cover art (replace/remove, with the size/type info line) — written to the file's ID3/Vorbis/MP4 tags via Lofty, preserving embedded lyrics and every other tag. Clearing a field clears that tag.
-  - The same editor opens from your file manager on every OS: Explorer's **Edit Tags with Synced Lyrics** verb (Windows installer), the Linux **Edit Tags** desktop action, Finder **Open With → Synced Lyrics** (macOS) — all launch `--edit-tags <file>` — and `synced-lyrics-cli tags <file> --set track=7/12 --cover cover.jpg` does it headless.
+  - **Batch editing**: Ctrl/Cmd+click (Shift for ranges) multi-selects tracks; Edit Tags then applies only the fields you touched — untouched fields keep each file's values, an edited blank clears everywhere. **From filename** prefills fields from the file name, **Rename file** applies a `{track} - {title}` template to the file + its `.lrc`, and **Fetch cover from MusicBrainz** fills missing artwork automatically.
+  - The same editor opens from your file manager on every OS: Explorer's **Edit Tags with Synced Lyrics** verb (Windows installer), the Linux **Edit Tags** desktop action, Finder **Open With → Synced Lyrics** (macOS) — all launch `--edit-tags <file>` — and `synced-lyrics-cli tags <file> --set track=7/12 --cover cover.jpg --rename-template '{track} - {title}'` does it headless.
 - 🏷️ **Track Identification & Optional Audio Tag Embedding**:
   - Identifies mistagged or filename-only tracks without automatically altering your audio files; shows suggested artist, title, and album with confidence score for one-click approval.
   - Optional **"Embed Lyrics in Audio Tags"** setting writes synced/plain lyrics directly into `ID3` / `Vorbis` / `MP4` metadata tags alongside `.lrc` files so lyrics travel with your music to external players.

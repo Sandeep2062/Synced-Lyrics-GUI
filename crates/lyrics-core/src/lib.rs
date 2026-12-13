@@ -92,8 +92,10 @@ pub use scanner::{
     ScanError, ScanSummary,
 };
 pub use tags::{
-    apply_tag_patch, cover_info_for_bytes, format_number_pair, format_size, parse_number_pair,
-    parse_year, read_cover_image, read_tags, write_tags, AudioTags, CoverAction, CoverInfo,
+    apply_tag_patch, cover_info_for_bytes, fetch_cover_art, format_number_pair, format_size,
+    parse_number_pair, parse_year, read_cover_image, read_tags, rename_audio_file,
+    render_filename_template, write_tags, write_tags_patch, AudioTags, CoverAction, CoverInfo,
+    TagPatch,
 };
 
 /// Helper trait to acquire a `Mutex` guard, recovering the data even if the mutex

@@ -377,6 +377,37 @@ impl LibraryDb {
         Ok(())
     }
 
+    /// Point every row that references a track at its new audio path (the
+    /// tag editor's rename-from-tags): the track row and lyrics path, its
+    /// metadata, favorites, playlist membership and queue entries follow
+    /// the file. History rows stay as the historical record.
+    pub fn rename_track_path(
+        &self,
+        old_audio_path: &str,
+        new_audio_path: &str,
+        new_lrc_path: &str,
+    ) -> Result<(), RepositoryError> {
+        let transaction = self.connection.unchecked_transaction()?;
+        transaction.execute(
+            "UPDATE tracks SET audio_path = ?1, lrc_path = ?2, updated_at = unixepoch()
+             WHERE audio_path = ?3",
+            params![new_audio_path, new_lrc_path, old_audio_path],
+        )?;
+        for table in [
+            "track_metadata",
+            "favorites",
+            "playlist_tracks",
+            "queue_items",
+        ] {
+            transaction.execute(
+                &format!("UPDATE {table} SET audio_path = ?1 WHERE audio_path = ?2"),
+                params![new_audio_path, old_audio_path],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
     pub fn update_lyrics_status_with_reason(
         &self,
         audio_path: &str,

@@ -516,6 +516,9 @@ export component MainWindow inherits Window {
     in-out property <string> track-search-platform: "all";
     
     callback select-track(int);
+    callback toggle-selection(int);
+    callback range-select(int);
+    callback select-all-tracks();
     callback play-track(int);
     callback fetch-track(int);
     callback identify-track(int);
@@ -796,6 +799,8 @@ export component MainWindow inherits Window {
     in-out property <bool> tag-editor-has-cover: false;
     in-out property <string> tag-editor-cover-info: "";
     in-out property <bool> tag-editor-is-dirty: false;
+    in-out property <bool> tag-editor-batch-mode: false;
+    in-out property <string> tag-editor-rename-template: "{artist} - {title}";
     in-out property <string> tag-editor-status-message: "";
     in-out property <bool> tag-editor-status-is-error: false;
     callback edit-tags-for-current();
@@ -805,6 +810,10 @@ export component MainWindow inherits Window {
     callback tag-editor-save();
     callback tag-editor-choose-cover();
     callback tag-editor-remove-cover();
+    callback tag-editor-fetch-cover();
+    callback tag-editor-from-filename();
+    callback tag-editor-rename-file();
+    callback tag-editor-field-edited(string);
 
     // Batch download modal
     in-out property <bool> batch-download-open: false;
@@ -934,6 +943,9 @@ export component MainWindow inherits Window {
                     choose-lyrics(idx) => { root.choose-lyrics-for-track(idx); }
                     edit-track(idx) => { root.edit-lyrics-for-track(idx); }
                     edit-tags(idx) => { root.edit-tags-for-track(idx); }
+                    toggle-selection(idx) => { root.toggle-selection(idx); }
+                    range-select(idx) => { root.range-select(idx); }
+                    select-all-tracks => { root.select-all-tracks(); }
                     delete-track-lyrics(idx) => { root.delete-track-lyrics(idx); }
                     toggle-favorite(idx) => { root.toggle-favorite(idx); }
                     search-changed(t) => { root.search-changed(t); }
@@ -1738,6 +1750,8 @@ export component MainWindow inherits Window {
         has-cover: root.tag-editor-has-cover;
         cover-info: root.tag-editor-cover-info;
         is-dirty <=> root.tag-editor-is-dirty;
+        batch-mode: root.tag-editor-batch-mode;
+        rename-template <=> root.tag-editor-rename-template;
         status-message: root.tag-editor-status-message;
         status-is-error: root.tag-editor-status-is-error;
 
@@ -1745,6 +1759,10 @@ export component MainWindow inherits Window {
         save => { root.tag-editor-save(); }
         choose-cover => { root.tag-editor-choose-cover(); }
         remove-cover => { root.tag-editor-remove-cover(); }
+        fetch-cover => { root.tag-editor-fetch-cover(); }
+        from-filename => { root.tag-editor-from-filename(); }
+        rename-file => { root.tag-editor-rename-file(); }
+        field-edited(name) => { root.tag-editor-field-edited(name); }
     }
 
     // Floating minimized pill for background batch downloads. Hidden behind any

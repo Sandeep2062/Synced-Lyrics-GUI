@@ -322,6 +322,7 @@ pub(crate) fn worst_case_tracks(count: usize) -> Vec<TrackData> {
                 },
                 has_cover: idx < COVERED_ROWS,
                 is_favorite: false,
+                is_selected: false,
                 genre: SharedString::default(),
                 year: 0,
                 bitrate_kbps: 0,
@@ -2409,6 +2410,7 @@ mod tests {
                     cover: showcase_cover(index),
                     has_cover: true,
                     is_favorite: false,
+                    is_selected: false,
                     genre: SharedString::default(),
                     year: 0,
                     bitrate_kbps: 0,
@@ -2904,6 +2906,34 @@ mod tests {
             ui.set_editor_open(true);
             save_asset_png("screenshot-editor.png");
             ui.set_editor_open(false);
+
+            // 6b. Tag Editor (Mp3tag-style fields + cover).
+            ui.set_tag_editor_file_name("07 All Melody.mp3".into());
+            ui.set_tag_editor_file_path(
+                "C:\\Music\\Nils Frahm\\All Melody\\07 All Melody.mp3".into(),
+            );
+            ui.set_tag_editor_file_info("MP3 · 17.5 MB · 9:31".into());
+            ui.set_tag_editor_title("All Melody".into());
+            ui.set_tag_editor_artist("Nils Frahm".into());
+            ui.set_tag_editor_album("All Melody".into());
+            ui.set_tag_editor_album_artist("Nils Frahm".into());
+            ui.set_tag_editor_composer("Nils Frahm".into());
+            ui.set_tag_editor_genre("Modern Classical".into());
+            ui.set_tag_editor_year("2018".into());
+            ui.set_tag_editor_track("7/12".into());
+            ui.set_tag_editor_disc("1/1".into());
+            ui.set_tag_editor_comment("Visit http://nilsfrahm.bandcamp.com".into());
+            ui.set_tag_editor_compilation(false);
+            ui.set_tag_editor_batch_mode(false);
+            ui.set_tag_editor_cover(sample_cover());
+            ui.set_tag_editor_has_cover(true);
+            ui.set_tag_editor_cover_info("700x700, 77 KB, image/jpeg, Front Cover".into());
+            ui.set_tag_editor_is_dirty(true);
+            ui.set_tag_editor_status_message("Saved successfully! ✓".into());
+            ui.set_tag_editor_status_is_error(false);
+            ui.set_tag_editor_open(true);
+            save_asset_png("screenshot-tags.png");
+            ui.set_tag_editor_open(false);
 
             // 7. Live batch download at 84/118 (71%).
             ui.set_batch_download_stage(1);
