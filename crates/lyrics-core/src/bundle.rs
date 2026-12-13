@@ -81,7 +81,7 @@ fn entry_headers(name: &str, size: u64, mtime: u64) -> Vec<Vec<u8>> {
     let mut data = name.as_bytes().to_vec();
     data.push(0);
     let data_len = data.len() as u64;
-    data.resize((data.len() + 511) / 512 * 512, 0);
+    data.resize(data.len().div_ceil(512) * 512, 0);
     vec![
         make_header(b"././@LongLink", "", data_len, mtime, b'L'),
         data,
