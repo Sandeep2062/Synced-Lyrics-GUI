@@ -71,7 +71,7 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChang
 ; SystemFileAssociations so only audio files get the entry.
 Root: HKCU; Subkey: "Software\Classes\SyncedLyrics.Audio"; ValueType: string; ValueData: "Synced Lyrics Audio"; Flags: uninsdeletekey
 Root: HKCU; Subkey: "Software\Classes\SyncedLyrics.Audio\DefaultIcon"; ValueType: string; ValueData: "{app}\{#MyAppExeName},0"
-Root: HKCU; Subkey: "Software\Classes\SyncedLyrics.Audio\shell\open\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" "%1"""
+Root: HKCU; Subkey: "Software\Classes\SyncedLyrics.Audio\shell\open\command"; ValueType: string; ValueData: """{app}\{#MyAppExeName}"" ""%1"""
 Root: HKCU; Subkey: "Software\Classes\.mp3\OpenWithProgids"; ValueType: string; ValueName: "SyncedLyrics.Audio"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKCU; Subkey: "Software\Classes\.flac\OpenWithProgids"; ValueType: string; ValueName: "SyncedLyrics.Audio"; ValueData: ""; Flags: uninsdeletevalue
 Root: HKCU; Subkey: "Software\Classes\.m4a\OpenWithProgids"; ValueType: string; ValueName: "SyncedLyrics.Audio"; ValueData: ""; Flags: uninsdeletevalue
