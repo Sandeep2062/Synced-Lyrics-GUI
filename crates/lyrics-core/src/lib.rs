@@ -47,10 +47,10 @@ pub use health::{
     HealthCategory, HealthIssue, HealthStats,
 };
 pub use identify::{
-    apply_tag_suggestion, embed_lyrics_in_audio_tags, identify_track, identify_via_lrclib_search,
-    match_filename_against_tags, parse_filename, rank_lrclib_candidates,
-    track_needs_identification, FilenamePattern, IdentificationSuggestion, ParsedFilename,
-    TagWriteError,
+    apply_tag_suggestion, clear_embedded_lyrics, embed_lyrics_in_audio_tags, identify_track,
+    identify_via_lrclib_search, match_filename_against_tags, parse_filename,
+    rank_lrclib_candidates, track_needs_identification, FilenamePattern, IdentificationSuggestion,
+    ParsedFilename, TagWriteError,
 };
 pub use lrc::{
     apply_offset_tag, audit_lrc, find_active_line_index, find_active_word_index, has_word_timings,

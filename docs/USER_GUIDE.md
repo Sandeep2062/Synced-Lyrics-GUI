@@ -1,7 +1,7 @@
 # Synced Lyrics GUI — User Guide
 
 A complete guide to the desktop app and the bundled `synced-lyrics-cli`
-headless tool. Everything below applies to v1.6.0+.
+headless tool. Everything below applies to v1.7.0+.
 
 - [Installing](#installing)
 - [First run: adding music](#first-run-adding-music)
@@ -299,14 +299,44 @@ synced-lyrics-cli search --artist "Cold Hart" --title Anxiety --text best
 synced-lyrics-cli find cold hart --status missing
 synced-lyrics-cli find --status duplicate --limit 20
 
-# Suggest corrected tags for mistagged files (no writes)
+# Suggest corrected tags for mistagged files (add --apply to write them)
 synced-lyrics-cli identify "~/Music/song (1).mp3"
+synced-lyrics-cli identify --apply "~/Music/song (1).mp3"
 
-# Health audit without the GUI
+# Health audit without the GUI; --apply fixes safe issues in place
+# (timing offsets rewritten locally, missing/wrong-song re-downloaded)
 synced-lyrics-cli health ~/Music
+synced-lyrics-cli health --apply --dry-run ~/Music
+synced-lyrics-cli health --apply --offset-only ~/Music
 
 # Print a track's current lyrics (sidecar or embedded tags)
 synced-lyrics-cli show "~/Music/Artist/Album/01. Song.flac"
+
+# One file: fetch best lyrics, or apply a specific provider candidate
+synced-lyrics-cli fetch "~/Music/Artist/Album/01. Song.flac" --dry-run
+synced-lyrics-cli fetch "~/Music/Artist/Album/01. Song.flac"
+synced-lyrics-cli apply "~/Music/Artist/Album/01. Song.flac" --provider lrcmux --rank 1
+
+# Favorites, deleting lyrics, writing your own lyrics, timing shifts
+synced-lyrics-cli favorite "~/Music/Artist/Album/01. Song.flac"
+synced-lyrics-cli favorite --unset "~/Music/Artist/Album/01. Song.flac"
+synced-lyrics-cli delete-lyrics --dry-run "~/Music/Artist/Album/01. Song.flac"
+synced-lyrics-cli write "~/Music/Artist/Album/01. Song.flac" --lyrics-file ~/my-lyrics.lrc
+synced-lyrics-cli offset "~/Music/Artist/Album/01. Song.flac" -250
+
+# Library folders + settings without opening the GUI
+synced-lyrics-cli directories list
+synced-lyrics-cli directories add ~/Music
+synced-lyrics-cli directories remove ~/Music-olddir
+synced-lyrics-cli settings show
+synced-lyrics-cli settings get prefer_word_sync
+synced-lyrics-cli settings set lrclib.enabled false
+synced-lyrics-cli settings set musixmatch_api_key -          # reads stdin
+
+# Logs tail / export, and update check
+synced-lyrics-cli logs --lines 100
+synced-lyrics-cli logs --export ~/logs-export.txt
+synced-lyrics-cli update
 
 # Library database backup / restore
 synced-lyrics-cli backup ~/backups/

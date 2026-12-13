@@ -676,6 +676,15 @@ pub fn embed_lyrics_in_audio_tags(
     })
 }
 
+/// Remove lyrics embedded in the audio file's tags (`ItemKey::Lyrics`),
+/// preserving every other tag. Used by delete-lyrics when no sidecar exists
+/// (or alongside it) so embedded-only libraries can actually be cleared.
+pub fn clear_embedded_lyrics(audio_path: impl AsRef<Path>) -> Result<(), TagWriteError> {
+    edit_primary_tag(audio_path.as_ref(), |tag| {
+        tag.remove_key(&lofty::tag::ItemKey::Lyrics);
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

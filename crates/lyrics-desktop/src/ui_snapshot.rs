@@ -1096,7 +1096,7 @@ pub(crate) fn run_snapshot_gate() {
             // View 5b: Settings with an update found. The row gains a second
             // button, which has to fit next to the status text at 960px.
             ui.set_update_available(true);
-            ui.set_updates_status("Version v1.6.0 is available".into());
+            ui.set_updates_status("Version v1.7.0 is available".into());
             let name_settings_update = format!("view-05b-settings-update-{width}");
             let f_settings_update =
                 capture_sized(&name_settings_update, width, height, &mut report);
