@@ -96,7 +96,12 @@ pub fn write_m3u(tracks: &[(String, String, PathBuf)], playlist_path: &Path) -> 
     let mut out = String::from("#EXTM3U\n");
     for (artist, title, path) in tracks {
         out.push_str(&format!("#EXTINF:-1,{artist} - {title}\n"));
-        out.push_str(&m3u_relative_path(base_dir, path).to_string_lossy());
+        // M3U is a text format: always forward slashes, even on Windows.
+        out.push_str(
+            &m3u_relative_path(base_dir, path)
+                .to_string_lossy()
+                .replace('\\', "/"),
+        );
         out.push('\n');
     }
     out

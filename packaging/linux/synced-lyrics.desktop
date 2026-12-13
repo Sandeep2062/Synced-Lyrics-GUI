@@ -14,6 +14,6 @@ Actions=edittags;
 
 [Desktop Action edittags]
 Name=Edit Tags with Synced Lyrics
-Comment=Open the file in the tag editor
+X-Comment=Open the file in the tag editor
 Exec=synced-lyrics --edit-tags %F
 Icon=synced-lyrics
