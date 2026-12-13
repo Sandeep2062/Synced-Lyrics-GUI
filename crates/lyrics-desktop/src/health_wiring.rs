@@ -967,9 +967,13 @@ fn spawn_apply_fixes_job(
                             .map_err(|error| format!("Could not update library status: {error}"))
                     })
             } else {
+                let (cache_ttl, negative_ttl) = crate::downloads::lyrics_cache_ttls(&settings);
                 let dl_opts = DownloadOptions {
                     backup_before_overwrite: backup_enabled,
                     embed_lyrics_in_tags: settings.embed_lyrics_in_tags,
+                    prefer_word_sync: settings.prefer_word_sync,
+                    cache_ttl_secs: cache_ttl,
+                    negative_cache_ttl_secs: negative_ttl,
                     ..Default::default()
                 };
                 let mode = if item.issue_category == "Missing" {
@@ -999,6 +1003,9 @@ fn spawn_apply_fixes_job(
                             } else {
                                 LyricsStatus::Plain
                             };
+                            crate::downloads::cache_winner_lyrics(
+                                &db, &track, provider, synced, cache_ttl,
+                            );
                             db.update_lyrics_status(&audio_path, status, Some(provider.label()))
                                 .map_err(|error| {
                                     format!("Could not update library status: {error}")
@@ -1251,9 +1258,13 @@ fn spawn_resume_job(
                         Ok(())
                     })
             } else {
+                let (cache_ttl, negative_ttl) = crate::downloads::lyrics_cache_ttls(&settings);
                 let dl_opts = DownloadOptions {
                     backup_before_overwrite: backup_enabled,
                     embed_lyrics_in_tags: settings.embed_lyrics_in_tags,
+                    prefer_word_sync: settings.prefer_word_sync,
+                    cache_ttl_secs: cache_ttl,
+                    negative_cache_ttl_secs: negative_ttl,
                     ..Default::default()
                 };
 
@@ -1278,6 +1289,9 @@ fn spawn_resume_job(
                             } else {
                                 LyricsStatus::Plain
                             };
+                            crate::downloads::cache_winner_lyrics(
+                                &db, &track, provider, synced, cache_ttl,
+                            );
                             db.update_lyrics_status(&audio_path, status, Some(provider.label()))
                                 .map_err(|error| {
                                     format!("Could not update library status: {error}")
@@ -2110,7 +2124,9 @@ fn wire_health_play(
         };
         s.current_filtered_row = s.filtered_tracks.iter().position(|&t_idx| t_idx == idx);
         drop(s);
-        setup_track_for_playback(&track, &w, &engine, &lyrics, &cache, &wf_cache, true);
+        setup_track_for_playback(
+            &track, &w, &state, &engine, &lyrics, &cache, &wf_cache, true,
+        );
     });
 }
 

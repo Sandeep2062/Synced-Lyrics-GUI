@@ -11,10 +11,10 @@ use crate::library_model::{load_library_into_ui, open_database, AppState};
 use crate::playback::RodioAudioEngine;
 use crate::{LyricLine, MainWindow, ProviderCandidate, ProviderSearchState};
 use lyrics_core::{
-    collect_all_candidates_with_events, find_active_line_index, load_settings,
+    collect_all_candidates_with_preference, find_active_line_index, load_settings,
     matching::{artist_matches, clean_title, normalize_title, version_mismatch},
-    parse_lines, AudioEngine, Candidate, DownloadEvent, LibraryDb, LrcLine, ProviderName,
-    ScoredCandidate, Track,
+    parse_lines, AudioEngine, DownloadEvent, LibraryDb, LrcLine, ProviderName, ScoredCandidate,
+    Track,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -38,8 +38,10 @@ pub(crate) struct ChooserSession {
 
 /// The label a provider gets in the chooser. `ProviderName::label()` already
 /// covers the display names; this only maps the kind.
-fn kind_label(candidate: &Candidate) -> &'static str {
-    if candidate.synced.is_some() {
+fn kind_label(scored: &ScoredCandidate) -> &'static str {
+    if scored.has_word_timings {
+        "word-synced"
+    } else if scored.candidate.synced.is_some() {
         "synced"
     } else {
         "plain"
@@ -116,7 +118,7 @@ fn to_ui_candidate(track: &Track, scored: &ScoredCandidate) -> ProviderCandidate
 
     ProviderCandidate {
         provider: candidate.provider.label().into(),
-        kind: kind_label(candidate).into(),
+        kind: kind_label(scored).into(),
         score: pct,
         reason: reason.into(),
         title: candidate.title.clone().into(),
@@ -132,7 +134,22 @@ fn to_ui_candidate(track: &Track, scored: &ScoredCandidate) -> ProviderCandidate
 
 /// Sorts the best actual match first: an artist match and the same version beat
 /// a higher internal rank, then synced audio wins ties.
-fn order_candidates(track: &Track, mut scored: Vec<ScoredCandidate>) -> Vec<ScoredCandidate> {
+fn order_candidates(
+    track: &Track,
+    mut scored: Vec<ScoredCandidate>,
+    prefer_word_sync: bool,
+) -> Vec<ScoredCandidate> {
+    // Effective match: word timings add a small bonus (only with the user
+    // preference on) so they win near-ties without beating a clearly better
+    // artist/version match.
+    let effective = |c: &ScoredCandidate| {
+        c.match_score
+            + if prefer_word_sync && c.has_word_timings {
+                0.04
+            } else {
+                0.0
+            }
+    };
     scored.sort_by(|a, b| {
         let a_artist = artist_matches(&track.artist, &a.candidate.artist);
         let b_artist = artist_matches(&track.artist, &b.candidate.artist);
@@ -142,8 +159,8 @@ fn order_candidates(track: &Track, mut scored: Vec<ScoredCandidate>) -> Vec<Scor
             .cmp(&a_artist)
             .then(a_version.cmp(&b_version))
             .then(
-                b.match_score
-                    .partial_cmp(&a.match_score)
+                effective(b)
+                    .partial_cmp(&effective(a))
                     .unwrap_or(std::cmp::Ordering::Equal),
             )
             .then(b.candidate.is_synced().cmp(&a.candidate.is_synced()))
@@ -300,10 +317,15 @@ fn search_all_providers(
         thread::sleep(Duration::from_secs(15));
         watchdog.store(true, Ordering::Relaxed);
     });
-    let scored =
-        collect_all_candidates_with_events(track, &providers, cancelled.as_ref(), |event| {
+    let scored = collect_all_candidates_with_preference(
+        track,
+        &providers,
+        cancelled.as_ref(),
+        settings.prefer_word_sync,
+        |event| {
             emit(event);
-        });
+        },
+    );
     if scored.is_empty() {
         return (
             Vec::new(),
@@ -317,7 +339,12 @@ fn search_all_providers(
         );
     }
 
-    let rows: Vec<ProviderCandidate> = order_candidates(track, scored)
+    // Warm the shared lyrics cache with the best answer per provider so the
+    // next batch pass over this track does not re-spend quota.
+    let (cache_ttl, _) = crate::downloads::lyrics_cache_ttls(&settings);
+    crate::downloads::cache_scored_candidates(&db, track, &scored, cache_ttl);
+
+    let rows: Vec<ProviderCandidate> = order_candidates(track, scored, settings.prefer_word_sync)
         .iter()
         .map(|scored| to_ui_candidate(track, scored))
         .collect();
@@ -1300,6 +1327,7 @@ mod tests {
             },
             match_score: 0.95,
             is_synced: synced.is_some(),
+            has_word_timings: synced.is_some_and(lyrics_core::has_word_timings),
             passes_audit: true,
             audit_issue: None,
             duration_fit: 1.0,
@@ -1338,7 +1366,7 @@ mod tests {
                 0.80,
             ),
         ];
-        let ordered = order_candidates(&track(), rows);
+        let ordered = order_candidates(&track(), rows, true);
         assert!(ordered[0].candidate.is_synced(), "synced must lead");
         assert_eq!(ordered[0].rank_score, 0.72);
     }

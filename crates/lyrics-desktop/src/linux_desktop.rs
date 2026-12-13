@@ -121,7 +121,7 @@ fn write_if_changed(path: &Path, bytes: &[u8]) {
         return;
     }
     if let Err(error) = fs::write(path, bytes) {
-        eprintln!(
+        crate::applog_warn!(
             "linux desktop integration: could not write {}: {error}",
             path.display()
         );

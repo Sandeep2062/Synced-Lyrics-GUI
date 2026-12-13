@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Synced Lyrics GUI - macOS Bundle and DMG Builder
-VERSION="${1:-1.5.0}"
+VERSION="${1:-1.6.0}"
 TARGET_DIR="${2:-target/release}"
 OUTPUT_DIR="${3:-dist}"
 
@@ -23,6 +23,12 @@ mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}" "${OUTPUT_DIR}"
 # 1. Copy Binary
 cp "${TARGET_DIR}/lyrics-desktop" "${MACOS_DIR}/lyrics-desktop"
 chmod +x "${MACOS_DIR}/lyrics-desktop"
+if [[ ! -f "${TARGET_DIR}/synced-lyrics-cli" ]]; then
+    echo "Error: CLI binary not found at ${TARGET_DIR}/synced-lyrics-cli (build -p lyrics-cli too)" >&2
+    exit 1
+fi
+cp "${TARGET_DIR}/synced-lyrics-cli" "${MACOS_DIR}/synced-lyrics-cli"
+chmod +x "${MACOS_DIR}/synced-lyrics-cli"
 
 # 2. Generate icon.icns using built-in sips and iconutil
 if [[ -f "assets/icon.png" ]]; then

@@ -30,6 +30,11 @@ pub struct AppSettings {
     pub netease_enabled: bool,
     pub megalobiz_enabled: bool,
     pub genius_enabled: bool,
+    pub lrcmux_enabled: bool,
+    pub betterlyrics_enabled: bool,
+    pub amll_enabled: bool,
+    pub unison_enabled: bool,
+    pub qqmusic_enabled: bool,
     pub genius_api_token: String,
     pub lrclib_base_url: String,
     pub request_interval_secs: f64,
@@ -45,6 +50,26 @@ pub struct AppSettings {
     pub embed_lyrics_in_tags: bool,
     pub repeat_mode: u8,
     pub shuffle_enabled: bool,
+    /// Playback speed multiplier (0.5..=2.0). Set from the player bar and
+    /// restored on startup; `1.0` is real time.
+    pub playback_speed: f32,
+    /// Crossfade length in seconds for automatic track changes. `0.0` means
+    /// gapless only (the next track is still preloaded so there is no
+    /// sink/decode-start gap); values above zero overlap the two tracks.
+    pub crossfade_secs: f32,
+    /// Prefer word-timed (enhanced LRC `<mm:ss.xx>`) candidates over plain
+    /// line-timed ones when match quality is comparable. Default on.
+    #[serde(default = "default_true")]
+    pub prefer_word_sync: bool,
+    /// Sleep timer in minutes: `0` = off, `> 0` = stop after N minutes of
+    /// playback, `-1` = stop at the end of the current track. Only the
+    /// minutes value is persisted; the deadline itself is runtime state.
+    #[serde(default)]
+    pub sleep_timer_mins: i32,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl Default for AppSettings {
@@ -56,6 +81,11 @@ impl Default for AppSettings {
             netease_enabled: true,
             megalobiz_enabled: true,
             genius_enabled: true,
+            lrcmux_enabled: true,
+            betterlyrics_enabled: true,
+            amll_enabled: true,
+            unison_enabled: true,
+            qqmusic_enabled: true,
             genius_api_token: String::new(),
             lrclib_base_url: "https://lrclib.net".to_string(),
             request_interval_secs: 0.8,
@@ -70,6 +100,27 @@ impl Default for AppSettings {
             embed_lyrics_in_tags: false,
             repeat_mode: 0,
             shuffle_enabled: false,
+            playback_speed: 1.0,
+            crossfade_secs: 0.0,
+            prefer_word_sync: true,
+            sleep_timer_mins: 0,
+        }
+    }
+}
+
+impl AppSettings {
+    /// Cache TTLs from the cache-period setting (`retry_days`): `(positive,
+    /// negative)` seconds for the shared lyrics cache. `0` is the UI's
+    /// "Always" choice: positives then live for a decade, negatives are
+    /// still capped at 30 days so newly-added lyrics cannot stay invisible
+    /// forever.
+    pub fn cache_ttls(&self) -> (u64, u64) {
+        match self.retry_days {
+            0 => (3_650 * 86_400, 30 * 86_400),
+            days => {
+                let secs = days as u64 * 86_400;
+                (secs, secs)
+            }
         }
     }
 }
@@ -135,6 +186,21 @@ pub fn app_data_dir() -> Result<PathBuf, ConfigError> {
     home_dir()
         .map(|home| home.join(".local").join("share").join("synced-lyrics"))
         .ok_or(ConfigError::MissingHome)
+}
+
+/// Path of the shared library database (`library.sqlite3`).
+pub fn library_db_path() -> Result<PathBuf, ConfigError> {
+    Ok(app_data_dir()?.join("library.sqlite3"))
+}
+
+/// Path of the desktop app's persistent log file.
+pub fn app_log_path() -> Result<PathBuf, ConfigError> {
+    Ok(app_data_dir()?.join("app.log"))
+}
+
+/// Path of the panic report file written by the panic hook.
+pub fn panic_log_path() -> Result<PathBuf, ConfigError> {
+    Ok(app_data_dir()?.join("panic.log"))
 }
 
 /// Returns the legacy application data directory from previous Python releases.

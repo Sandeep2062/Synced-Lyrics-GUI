@@ -69,6 +69,18 @@ export component BatchDownloadDialog inherits Rectangle {
     // Musixmatch is only usable with a personal API key, so it cannot be picked
     // when the key is blank.
     in property <bool> musixmatch-has-key: false;
+    // Provider toggles mirrored from Settings: disabled providers' pills
+    // are hidden from the strip entirely.
+    in property <bool> enable-lrclib: true;
+    in property <bool> enable-musixmatch: true;
+    in property <bool> enable-netease: true;
+    in property <bool> enable-megalobiz: true;
+    in property <bool> enable-genius: true;
+    in property <bool> enable-lrcmux: true;
+    in property <bool> enable-betterlyrics: true;
+    in property <bool> enable-amll: true;
+    in property <bool> enable-unison: true;
+    in property <bool> enable-qqmusic: true;
 
     // Live per-provider quota text, mirrored from the settings view.
     in property <string> quota-lrclib-limit: "";
@@ -86,6 +98,21 @@ export component BatchDownloadDialog inherits Rectangle {
     in property <string> quota-genius-limit: "";
     in property <string> quota-genius-remaining: "";
     in property <bool> quota-genius-exhausted: false;
+    in property <string> quota-lrcmux-limit: "";
+    in property <string> quota-lrcmux-remaining: "";
+    in property <bool> quota-lrcmux-exhausted: false;
+    in property <string> quota-betterlyrics-limit: "";
+    in property <string> quota-betterlyrics-remaining: "";
+    in property <bool> quota-betterlyrics-exhausted: false;
+    in property <string> quota-amll-limit: "";
+    in property <string> quota-amll-remaining: "";
+    in property <bool> quota-amll-exhausted: false;
+    in property <string> quota-unison-limit: "";
+    in property <string> quota-unison-remaining: "";
+    in property <bool> quota-unison-exhausted: false;
+    in property <string> quota-qqmusic-limit: "";
+    in property <string> quota-qqmusic-remaining: "";
+    in property <bool> quota-qqmusic-exhausted: false;
     // Live quota line pushed from the worker during a run: the selected
     // provider's limit/remaining, or a daily-limit error once it is exhausted.
     in property <string> live-quota-text: "";
@@ -98,25 +125,45 @@ export component BatchDownloadDialog inherits Rectangle {
         (selected-provider == "musixmatch" ? "Musixmatch" :
         (selected-provider == "netease" ? "NetEase" :
         (selected-provider == "megalobiz" ? "Megalobiz" :
-        (selected-provider == "genius" ? "Genius" : ""))));
+        (selected-provider == "genius" ? "Genius" :
+        (selected-provider == "lrcmux" ? "LRCmux" :
+        (selected-provider == "betterlyrics" ? "BetterLyrics" :
+        (selected-provider == "amll" ? "AMLL" :
+        (selected-provider == "unison" ? "Unison" :
+        (selected-provider == "qqmusic" ? "QQ Music" : "")))))))));
     private property <string> sel-limit:
         selected-provider == "lrclib" ? quota-lrclib-limit :
         (selected-provider == "musixmatch" ? quota-musixmatch-limit :
         (selected-provider == "netease" ? quota-netease-limit :
         (selected-provider == "megalobiz" ? quota-megalobiz-limit :
-        (selected-provider == "genius" ? quota-genius-limit : ""))));
+        (selected-provider == "genius" ? quota-genius-limit :
+        (selected-provider == "lrcmux" ? quota-lrcmux-limit :
+        (selected-provider == "betterlyrics" ? quota-betterlyrics-limit :
+        (selected-provider == "amll" ? quota-amll-limit :
+        (selected-provider == "unison" ? quota-unison-limit :
+        (selected-provider == "qqmusic" ? quota-qqmusic-limit : "")))))))));
     private property <string> sel-remaining:
         selected-provider == "lrclib" ? quota-lrclib-remaining :
         (selected-provider == "musixmatch" ? quota-musixmatch-remaining :
         (selected-provider == "netease" ? quota-netease-remaining :
         (selected-provider == "megalobiz" ? quota-megalobiz-remaining :
-        (selected-provider == "genius" ? quota-genius-remaining : ""))));
+        (selected-provider == "genius" ? quota-genius-remaining :
+        (selected-provider == "lrcmux" ? quota-lrcmux-remaining :
+        (selected-provider == "betterlyrics" ? quota-betterlyrics-remaining :
+        (selected-provider == "amll" ? quota-amll-remaining :
+        (selected-provider == "unison" ? quota-unison-remaining :
+        (selected-provider == "qqmusic" ? quota-qqmusic-remaining : "")))))))));
     private property <bool> sel-exhausted:
         selected-provider == "lrclib" ? quota-lrclib-exhausted :
         (selected-provider == "musixmatch" ? quota-musixmatch-exhausted :
         (selected-provider == "netease" ? quota-netease-exhausted :
         (selected-provider == "megalobiz" ? quota-megalobiz-exhausted :
-        (selected-provider == "genius" ? quota-genius-exhausted : false))));
+        (selected-provider == "genius" ? quota-genius-exhausted :
+        (selected-provider == "lrcmux" ? quota-lrcmux-exhausted :
+        (selected-provider == "betterlyrics" ? quota-betterlyrics-exhausted :
+        (selected-provider == "amll" ? quota-amll-exhausted :
+        (selected-provider == "unison" ? quota-unison-exhausted :
+        (selected-provider == "qqmusic" ? quota-qqmusic-exhausted : false)))))))));
     private property <bool> sel-needs-key: selected-provider == "musixmatch" && !musixmatch-has-key;
 
     // One-line summary under the provider pills.
@@ -148,7 +195,9 @@ export component BatchDownloadDialog inherits Rectangle {
     callback stop();
     callback open-chooser-for-track(string);
 
-    background: Theme.scrim;
+    // Dialog-strength scrim like the other modal dialogs: the library
+    // behind stays clearly dimmed instead of shining through the card edge.
+    background: Theme.scrim-dialog;
 
     // Swallow clicks outside card so background window cannot be interacted with
     TouchArea {
@@ -257,30 +306,61 @@ export component BatchDownloadDialog inherits Rectangle {
                         active: root.selected-provider == "all";
                         pick => { root.selected-provider = "all"; }
                     }
-                    ProviderPill {
+                    if root.enable-lrclib: ProviderPill {
                         label: "LRCLib";
                         active: root.selected-provider == "lrclib";
                         pick => { root.selected-provider = "lrclib"; }
                     }
-                    ProviderPill {
+                    if root.enable-musixmatch: ProviderPill {
                         label: "Musixmatch";
                         active: root.selected-provider == "musixmatch";
                         pick => { root.selected-provider = "musixmatch"; }
                     }
-                    ProviderPill {
+                    if root.enable-netease: ProviderPill {
                         label: "NetEase";
                         active: root.selected-provider == "netease";
                         pick => { root.selected-provider = "netease"; }
                     }
-                    ProviderPill {
+                    if root.enable-megalobiz: ProviderPill {
                         label: "Megalobiz";
                         active: root.selected-provider == "megalobiz";
                         pick => { root.selected-provider = "megalobiz"; }
                     }
-                    ProviderPill {
+                    if root.enable-genius: ProviderPill {
                         label: "Genius";
                         active: root.selected-provider == "genius";
                         pick => { root.selected-provider = "genius"; }
+                    }
+                }
+
+                HorizontalLayout {
+                    height: 26px;
+                    spacing: 6px;
+
+                    if root.enable-lrcmux: ProviderPill {
+                        label: "LRCmux";
+                        active: root.selected-provider == "lrcmux";
+                        pick => { root.selected-provider = "lrcmux"; }
+                    }
+                    if root.enable-betterlyrics: ProviderPill {
+                        label: "BetterLyrics";
+                        active: root.selected-provider == "betterlyrics";
+                        pick => { root.selected-provider = "betterlyrics"; }
+                    }
+                    if root.enable-amll: ProviderPill {
+                        label: "AMLL";
+                        active: root.selected-provider == "amll";
+                        pick => { root.selected-provider = "amll"; }
+                    }
+                    if root.enable-unison: ProviderPill {
+                        label: "Unison";
+                        active: root.selected-provider == "unison";
+                        pick => { root.selected-provider = "unison"; }
+                    }
+                    if root.enable-qqmusic: ProviderPill {
+                        label: "QQ Music";
+                        active: root.selected-provider == "qqmusic";
+                        pick => { root.selected-provider = "qqmusic"; }
                     }
                 }
 

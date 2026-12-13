@@ -181,6 +181,7 @@ component ProviderCard inherits Rectangle {
                 font-size: 11px;
                 font-weight: 700;
                 vertical-alignment: center;
+                height: 24px;
                 width: 26px;
                 horizontal-alignment: right;
             }
@@ -203,6 +204,11 @@ export component SettingsView inherits Rectangle {
     in-out property <bool> enable-netease: true;
     in-out property <bool> enable-megalobiz: true;
     in-out property <bool> enable-genius: true;
+    in-out property <bool> enable-lrcmux: true;
+    in-out property <bool> enable-betterlyrics: true;
+    in-out property <bool> enable-amll: true;
+    in-out property <bool> enable-unison: true;
+    in-out property <bool> enable-qqmusic: true;
 
     in-out property <float> request-interval: 1.0;
     in-out property <int> cache-period-idx: 1;
@@ -212,6 +218,8 @@ export component SettingsView inherits Rectangle {
     // immediately; the Rust side persists it on every toggle.
     in-out property <bool> is-dark <=> Theme.is-dark;
     in-out property <bool> embed-lyrics-in-tags: false;
+    in-out property <bool> prefer-word-sync: true;
+    in-out property <string> data-status: "";
 
     // Live per-provider quota, refreshed by the Rust side once a second. Each
     // provider has its own three properties (rather than one array) so an empty
@@ -231,6 +239,21 @@ export component SettingsView inherits Rectangle {
     in-out property <string> quota-genius-limit: "Limit: 60/min · Unlimited/day";
     in-out property <string> quota-genius-remaining: "Remaining: 60/min";
     in-out property <bool> quota-genius-exhausted: false;
+    in-out property <string> quota-lrcmux-limit: "Limit: 60/min · Unlimited/day";
+    in-out property <string> quota-lrcmux-remaining: "Remaining: 60/min";
+    in-out property <bool> quota-lrcmux-exhausted: false;
+    in-out property <string> quota-betterlyrics-limit: "Limit: 60/min · Unlimited/day";
+    in-out property <string> quota-betterlyrics-remaining: "Remaining: 60/min";
+    in-out property <bool> quota-betterlyrics-exhausted: false;
+    in-out property <string> quota-amll-limit: "Limit: 60/min · Unlimited/day";
+    in-out property <string> quota-amll-remaining: "Remaining: 60/min";
+    in-out property <bool> quota-amll-exhausted: false;
+    in-out property <string> quota-unison-limit: "Limit: 60/min · Unlimited/day";
+    in-out property <string> quota-unison-remaining: "Remaining: 60/min";
+    in-out property <bool> quota-unison-exhausted: false;
+    in-out property <string> quota-qqmusic-limit: "Limit: 60/min · Unlimited/day";
+    in-out property <string> quota-qqmusic-remaining: "Remaining: 60/min";
+    in-out property <bool> quota-qqmusic-exhausted: false;
 
     // Shown next to the save button ("Saved", "Saving…") and next to the update
     // button ("Up to date", "v1.2.0 available").
@@ -247,6 +270,9 @@ export component SettingsView inherits Rectangle {
     callback check-updates();
     callback install-update();
     callback open-github();
+    callback open-data-folder();
+    callback copy-diagnostics();
+    callback backup-library();
 
     private property <[string]> cache-periods: ["7 days", "14 days", "30 days", "Always"];
 
@@ -304,7 +330,7 @@ export component SettingsView inherits Rectangle {
                                     padding-right: 12px;
                                     alignment: center;
                                     Text {
-                                        text: "✓ Enable All (5/5)";
+                                        text: "✓ Enable All (10/10)";
                                         color: Theme.status-synced;
                                         font-size: 11px;
                                         font-weight: 700;
@@ -320,6 +346,11 @@ export component SettingsView inherits Rectangle {
                                         root.enable-netease = true;
                                         root.enable-megalobiz = true;
                                         root.enable-genius = true;
+                                        root.enable-lrcmux = true;
+                                        root.enable-betterlyrics = true;
+                                        root.enable-amll = true;
+                                        root.enable-unison = true;
+                                        root.enable-qqmusic = true;
                                         root.save-settings();
                                     }
                                 }
@@ -339,7 +370,7 @@ export component SettingsView inherits Rectangle {
                                     padding-right: 12px;
                                     alignment: center;
                                     Text {
-                                        text: "Synced Only (4/5)";
+                                        text: "Synced Only (9/10)";
                                         color: Theme.accent-blue;
                                         font-size: 11px;
                                         font-weight: 600;
@@ -354,6 +385,11 @@ export component SettingsView inherits Rectangle {
                                         root.enable-musixmatch = true;
                                         root.enable-netease = true;
                                         root.enable-megalobiz = true;
+                                        root.enable-lrcmux = true;
+                                        root.enable-betterlyrics = true;
+                                        root.enable-amll = true;
+                                        root.enable-unison = true;
+                                        root.enable-qqmusic = true;
                                         root.enable-genius = false;
                                         root.save-settings();
                                     }
@@ -378,6 +414,11 @@ export component SettingsView inherits Rectangle {
                             root.enable-netease = false;
                             root.enable-megalobiz = false;
                             root.enable-genius = false;
+                            root.enable-lrcmux = false;
+                            root.enable-betterlyrics = false;
+                            root.enable-amll = false;
+                            root.enable-unison = false;
+                            root.enable-qqmusic = false;
                             root.save-settings();
                         }
                     }
@@ -407,6 +448,11 @@ export component SettingsView inherits Rectangle {
                                 root.enable-netease = false;
                                 root.enable-megalobiz = false;
                                 root.enable-genius = false;
+                                root.enable-lrcmux = false;
+                                root.enable-betterlyrics = false;
+                                root.enable-amll = false;
+                                root.enable-unison = false;
+                                root.enable-qqmusic = false;
                                 root.save-settings();
                             }
                         }
@@ -428,6 +474,11 @@ export component SettingsView inherits Rectangle {
                             root.enable-netease = true;
                             root.enable-megalobiz = false;
                             root.enable-genius = false;
+                            root.enable-lrcmux = false;
+                            root.enable-betterlyrics = false;
+                            root.enable-amll = false;
+                            root.enable-unison = false;
+                            root.enable-qqmusic = false;
                             root.save-settings();
                         }
                     }
@@ -448,6 +499,11 @@ export component SettingsView inherits Rectangle {
                             root.enable-netease = false;
                             root.enable-megalobiz = true;
                             root.enable-genius = false;
+                            root.enable-lrcmux = false;
+                            root.enable-betterlyrics = false;
+                            root.enable-amll = false;
+                            root.enable-unison = false;
+                            root.enable-qqmusic = false;
                             root.save-settings();
                         }
                     }
@@ -467,7 +523,137 @@ export component SettingsView inherits Rectangle {
                             root.enable-musixmatch = false;
                             root.enable-netease = false;
                             root.enable-megalobiz = false;
+                            root.enable-lrcmux = false;
+                            root.enable-betterlyrics = false;
+                            root.enable-amll = false;
+                            root.enable-unison = false;
+                            root.enable-qqmusic = false;
                             root.enable-genius = true;
+                            root.save-settings();
+                        }
+                    }
+
+                    ProviderCard {
+                        name: "LRCmux";
+                        type-tag: "Word-Synced";
+                        auth-tag: "Free Aggregator";
+                        description: "Aggregates Deezer, KuGou and YouTube Music with word-level karaoke timing when available. Cache hits are free (60/min).";
+                        limit-text: root.quota-lrcmux-limit;
+                        remaining-text: root.quota-lrcmux-remaining;
+                        quota-exhausted: root.quota-lrcmux-exhausted;
+                        checked <=> root.enable-lrcmux;
+                        toggled(v) => { root.save-settings(); }
+                        use-only => {
+                            root.enable-lrclib = false;
+                            root.enable-musixmatch = false;
+                            root.enable-netease = false;
+                            root.enable-megalobiz = false;
+                            root.enable-genius = false;
+                            root.enable-lrcmux = true;
+                            root.enable-betterlyrics = false;
+                            root.enable-amll = false;
+                            root.enable-unison = false;
+                            root.enable-qqmusic = false;
+                            root.save-settings();
+                        }
+                    }
+
+                    ProviderCard {
+                        name: "BetterLyrics";
+                        type-tag: "Word-Synced (TTML)";
+                        auth-tag: "Free · No Key";
+                        description: "Apple-style TTML with syllable timing, served cache-first. Cache misses fall back to other providers.";
+                        limit-text: root.quota-betterlyrics-limit;
+                        remaining-text: root.quota-betterlyrics-remaining;
+                        quota-exhausted: root.quota-betterlyrics-exhausted;
+                        checked <=> root.enable-betterlyrics;
+                        toggled(v) => { root.save-settings(); }
+                        use-only => {
+                            root.enable-lrclib = false;
+                            root.enable-musixmatch = false;
+                            root.enable-netease = false;
+                            root.enable-megalobiz = false;
+                            root.enable-genius = false;
+                            root.enable-lrcmux = false;
+                            root.enable-betterlyrics = true;
+                            root.enable-amll = false;
+                            root.enable-unison = false;
+                            root.enable-qqmusic = false;
+                            root.save-settings();
+                        }
+                    }
+
+                    ProviderCard {
+                        name: "AMLL";
+                        type-tag: "Word-Synced (TTML)";
+                        auth-tag: "Free · No Key";
+                        description: "Volunteer hand-timed TTML database. Small catalog — most accurate timing where present.";
+                        limit-text: root.quota-amll-limit;
+                        remaining-text: root.quota-amll-remaining;
+                        quota-exhausted: root.quota-amll-exhausted;
+                        checked <=> root.enable-amll;
+                        toggled(v) => { root.save-settings(); }
+                        use-only => {
+                            root.enable-lrclib = false;
+                            root.enable-musixmatch = false;
+                            root.enable-netease = false;
+                            root.enable-megalobiz = false;
+                            root.enable-genius = false;
+                            root.enable-lrcmux = false;
+                            root.enable-betterlyrics = false;
+                            root.enable-amll = true;
+                            root.enable-unison = false;
+                            root.enable-qqmusic = false;
+                            root.save-settings();
+                        }
+                    }
+
+                    ProviderCard {
+                        name: "Unison";
+                        type-tag: "Word-Synced (TTML/LRC)";
+                        auth-tag: "Free · No Key";
+                        description: "Community-submitted TTML and LRC lyrics from Better Lyrics contributors.";
+                        limit-text: root.quota-unison-limit;
+                        remaining-text: root.quota-unison-remaining;
+                        quota-exhausted: root.quota-unison-exhausted;
+                        checked <=> root.enable-unison;
+                        toggled(v) => { root.save-settings(); }
+                        use-only => {
+                            root.enable-lrclib = false;
+                            root.enable-musixmatch = false;
+                            root.enable-netease = false;
+                            root.enable-megalobiz = false;
+                            root.enable-genius = false;
+                            root.enable-lrcmux = false;
+                            root.enable-betterlyrics = false;
+                            root.enable-amll = false;
+                            root.enable-unison = true;
+                            root.enable-qqmusic = false;
+                            root.save-settings();
+                        }
+                    }
+
+                    ProviderCard {
+                        name: "QQ Music";
+                        type-tag: "Synced + Word (QRC)";
+                        auth-tag: "Free Public API";
+                        description: "QQ Music's catalog with word-level QRC timing on many tracks; strong Asian coverage.";
+                        limit-text: root.quota-qqmusic-limit;
+                        remaining-text: root.quota-qqmusic-remaining;
+                        quota-exhausted: root.quota-qqmusic-exhausted;
+                        checked <=> root.enable-qqmusic;
+                        toggled(v) => { root.save-settings(); }
+                        use-only => {
+                            root.enable-lrclib = false;
+                            root.enable-musixmatch = false;
+                            root.enable-netease = false;
+                            root.enable-megalobiz = false;
+                            root.enable-genius = false;
+                            root.enable-lrcmux = false;
+                            root.enable-betterlyrics = false;
+                            root.enable-amll = false;
+                            root.enable-unison = false;
+                            root.enable-qqmusic = true;
                             root.save-settings();
                         }
                     }
@@ -615,6 +801,7 @@ export component SettingsView inherits Rectangle {
                                 font-size: 11px;
                                 font-weight: 700;
                                 vertical-alignment: center;
+                                height: 24px;
                                 width: 26px;
                                 horizontal-alignment: right;
                             }
@@ -649,12 +836,48 @@ export component SettingsView inherits Rectangle {
                                 font-size: 11px;
                                 font-weight: 700;
                                 vertical-alignment: center;
+                                height: 24px;
                                 width: 26px;
                                 horizontal-alignment: right;
                             }
 
                             ToggleSwitch {
                                 checked <=> root.embed-lyrics-in-tags;
+                                toggled(v) => { root.save-settings(); }
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.divider; }
+
+                    HorizontalLayout {
+                        height: 32px;
+                        alignment: space-between;
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: "Prefer Word-Synced Lyrics"; color: Theme.text-primary; font-size: 12px; font-weight: 600; }
+                            Text { text: "Rank word-timed (karaoke) lyrics above plain line-timed ones when match quality is comparable"; color: Theme.text-dim; font-size: 11px; }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: center;
+
+                            Text {
+                                text: root.prefer-word-sync ? "ON" : "OFF";
+                                color: root.prefer-word-sync ? Theme.status-synced : Theme.text-dim;
+                                font-size: 11px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                                height: 24px;
+                                width: 26px;
+                                horizontal-alignment: right;
+                            }
+
+                            ToggleSwitch {
+                                checked <=> root.prefer-word-sync;
                                 toggled(v) => { root.save-settings(); }
                             }
                         }
@@ -744,6 +967,7 @@ export component SettingsView inherits Rectangle {
                                 font-size: 11px;
                                 font-weight: 700;
                                 vertical-alignment: center;
+                                height: 24px;
                                 width: 26px;
                                 horizontal-alignment: right;
                             }
@@ -779,6 +1003,7 @@ export component SettingsView inherits Rectangle {
                                 font-size: 11px;
                                 font-weight: 700;
                                 vertical-alignment: center;
+                                height: 24px;
                                 width: 26px;
                                 horizontal-alignment: right;
                             }
@@ -932,6 +1157,97 @@ export component SettingsView inherits Rectangle {
                                 enabled: !root.updates-checking;
                                 mouse-cursor: root.updates-checking ? default : pointer;
                                 clicked => { root.check-updates(); }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 1px;
+                        background: Theme.divider;
+                    }
+
+                    // Library data: backup, diagnostics, and the data folder.
+                    HorizontalLayout {
+                        height: 32px;
+                        spacing: 10px;
+
+                        Text {
+                            text: root.data-status;
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            min-width: 0px;
+                        }
+
+                        Rectangle { horizontal-stretch: 1; }
+
+                        Rectangle {
+                            width: 132px;
+                            height: 32px;
+                            border-radius: Theme.radius-sm;
+                            background: folder_ta.pressed ? Theme.bg-active : (folder_ta.has-hover ? Theme.bg-hover : Theme.bg-card);
+                            border-width: 1px;
+                            border-color: folder_ta.has-hover ? Theme.stroke-strong : Theme.stroke-soft;
+                            animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+                            Text {
+                                text: "Open Data Folder";
+                                color: Theme.text-primary;
+                                font-size: 12px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            folder_ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.open-data-folder(); }
+                            }
+                        }
+
+                        Rectangle {
+                            width: 150px;
+                            height: 32px;
+                            border-radius: Theme.radius-sm;
+                            background: diag_ta.pressed ? Theme.bg-active : (diag_ta.has-hover ? Theme.bg-hover : Theme.bg-card);
+                            border-width: 1px;
+                            border-color: diag_ta.has-hover ? Theme.stroke-strong : Theme.stroke-soft;
+                            animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+                            Text {
+                                text: "Copy Diagnostics";
+                                color: Theme.text-primary;
+                                font-size: 12px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            diag_ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.copy-diagnostics(); }
+                            }
+                        }
+
+                        Rectangle {
+                            width: 138px;
+                            height: 32px;
+                            border-radius: Theme.radius-sm;
+                            background: backup_ta.pressed ? Theme.bg-active : (backup_ta.has-hover ? Theme.bg-hover : Theme.bg-card);
+                            border-width: 1px;
+                            border-color: backup_ta.has-hover ? Theme.stroke-strong : Theme.stroke-soft;
+                            animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+                            Text {
+                                text: "Backup Library";
+                                color: Theme.text-primary;
+                                font-size: 12px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            backup_ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.backup-library(); }
                             }
                         }
                     }

@@ -11,11 +11,13 @@ arboard.workspace = true
 image.workspace = true
 lofty.workspace = true
 lyrics-core = { path = "../lyrics-core" }
+notify.workspace = true
 # Only used to ask GitHub for the latest release tag ("Check for Updates") and to
 # download the update asset.
 reqwest.workspace = true
 rfd.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 rodio.workspace = true
 slint.workspace = true
 symphonia.workspace = true

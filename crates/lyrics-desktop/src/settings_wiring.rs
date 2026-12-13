@@ -1,7 +1,12 @@
 use crate::downloads::format_duration_hms;
+use crate::playback::{
+    crossfade_label, nearest_step_index, sleep_timer_index, sleep_timer_label, speed_label,
+    CROSSFADE_STEPS, SPEED_STEPS,
+};
 use crate::MainWindow;
 use lyrics_core::{
-    provider_quota_snapshots, save_settings, AppSettings, ProviderName, ProviderQuotaSnapshot,
+    app_data_dir, provider_quota_snapshots, save_settings, AppSettings, LyricsStatus, ProviderName,
+    ProviderQuotaSnapshot,
 };
 use slint::{ComponentHandle, Timer, TimerMode};
 use std::thread;
@@ -107,6 +112,149 @@ pub(crate) fn open_in_browser(url: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Last `max_lines` lines of a text log file (lossy UTF-8), empty when the
+/// file does not exist or cannot be read.
+pub(crate) fn tail_lines(path: &std::path::Path, max_lines: usize) -> Vec<String> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    let start = lines.len().saturating_sub(max_lines);
+    lines[start..].iter().map(|line| line.to_string()).collect()
+}
+
+/// A support diagnostics report: versions, library health, provider toggles
+/// and quotas, and log tails. It deliberately contains file paths and log
+/// lines (the user copies it themselves) but never credential values —
+/// API keys live in the OS keyring and are reported only as configured or not.
+pub(crate) fn build_diagnostics_report() -> String {
+    let mut out = String::new();
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    out.push_str("Synced Lyrics GUI diagnostics\n");
+    out.push_str(&format!("Version: {}\n", env!("CARGO_PKG_VERSION")));
+    out.push_str(&format!("Generated (unix): {now_secs}\n"));
+
+    let data_dir = app_data_dir().unwrap_or_else(|_| std::path::PathBuf::from("<unknown>"));
+    out.push_str(&format!("App data dir: {}\n", data_dir.display()));
+
+    match crate::library_model::open_database() {
+        Ok(db) => {
+            let integrity = db
+                .integrity_check()
+                .unwrap_or_else(|e| format!("error: {e}"));
+            out.push_str(&format!("Database integrity: {integrity}\n"));
+            match db.tracks() {
+                Ok(tracks) => {
+                    let count =
+                        |status: LyricsStatus| tracks.iter().filter(|t| t.status == status).count();
+                    out.push_str(&format!(
+                        "Tracks: total {} · synced {} · plain {} · missing {} · suspicious {}\n",
+                        tracks.len(),
+                        count(LyricsStatus::Synced),
+                        count(LyricsStatus::Plain),
+                        count(LyricsStatus::Missing),
+                        count(LyricsStatus::Suspicious),
+                    ));
+                }
+                Err(error) => out.push_str(&format!("Tracks: error reading ({error})\n")),
+            }
+            match db.directories() {
+                Ok(dirs) => {
+                    out.push_str(&format!("Library folders ({}):\n", dirs.len()));
+                    for dir in dirs.iter().take(50) {
+                        out.push_str(&format!("  {dir}\n"));
+                    }
+                    if dirs.len() > 50 {
+                        out.push_str(&format!("  … and {} more\n", dirs.len() - 50));
+                    }
+                }
+                Err(error) => out.push_str(&format!("Library folders: error ({error})\n")),
+            }
+        }
+        Err(error) => out.push_str(&format!("Database: error opening ({error})\n")),
+    }
+
+    let settings = lyrics_core::load_settings().unwrap_or_default();
+    let enabled: Vec<&str> = [
+        (settings.lrclib_enabled, "LRCLib"),
+        (settings.musixmatch_enabled, "Musixmatch"),
+        (settings.netease_enabled, "NetEase"),
+        (settings.megalobiz_enabled, "Megalobiz"),
+        (settings.genius_enabled, "Genius"),
+        (settings.lrcmux_enabled, "LRCmux"),
+        (settings.betterlyrics_enabled, "BetterLyrics"),
+        (settings.amll_enabled, "AMLL"),
+        (settings.unison_enabled, "Unison"),
+        (settings.qqmusic_enabled, "QQ Music"),
+    ]
+    .into_iter()
+    .filter(|(on, _)| *on)
+    .map(|(_, label)| label)
+    .collect();
+    out.push_str(&format!("Providers enabled: {}\n", enabled.join(", ")));
+    out.push_str(&format!(
+        "Musixmatch key configured: {} · Genius token configured: {}\n",
+        !settings.musixmatch_api_key.trim().is_empty(),
+        !settings.genius_api_token.trim().is_empty(),
+    ));
+    out.push_str(&format!(
+        "Prefer word-sync: {} · Lyrics cache period (retry_days): {} · Backup before overwrite: {} · Embed in tags: {} · Scan on startup: {}\n",
+        settings.prefer_word_sync,
+        settings.retry_days,
+        settings.backup_lyrics_before_overwrite,
+        settings.embed_lyrics_in_tags,
+        settings.scan_on_startup,
+    ));
+    out.push_str("Provider quotas:\n");
+    for snapshot in provider_quota_snapshots() {
+        out.push_str(&format!(
+            "  {}: {}/min · {}/day used · {} remaining/min{}\n",
+            snapshot.provider.label(),
+            snapshot.requests_per_minute(),
+            snapshot.daily_used(),
+            snapshot.minute_remaining(),
+            snapshot
+                .cooldown_seconds()
+                .map(|secs| format!(" · cooldown {secs}s"))
+                .unwrap_or_default(),
+        ));
+    }
+
+    for (label, file) in [("app.log", "app.log"), ("panic.log", "panic.log")] {
+        let path = data_dir.join(file);
+        let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        out.push_str(&format!(
+            "\n--- {label} ({} bytes, last 120 lines) ---\n",
+            size
+        ));
+        for line in tail_lines(&path, 120) {
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Writes a timestamped single-file backup of the library database into
+/// `<data dir>/backups/` and returns its path.
+pub(crate) fn backup_library_now() -> Result<std::path::PathBuf, String> {
+    let data_dir = app_data_dir().map_err(|e| e.to_string())?;
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let destination = data_dir
+        .join("backups")
+        .join(format!("library-{secs}.sqlite3"));
+    let db = crate::library_model::open_database()?;
+    db.backup_to(&destination).map_err(|e| e.to_string())?;
+    Ok(destination)
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
@@ -119,6 +267,11 @@ pub(crate) fn apply_settings_to_ui(window: &MainWindow, settings: &AppSettings) 
     window.set_settings_enable_netease(settings.netease_enabled);
     window.set_settings_enable_megalobiz(settings.megalobiz_enabled);
     window.set_settings_enable_genius(settings.genius_enabled);
+    window.set_settings_enable_lrcmux(settings.lrcmux_enabled);
+    window.set_settings_enable_betterlyrics(settings.betterlyrics_enabled);
+    window.set_settings_enable_amll(settings.amll_enabled);
+    window.set_settings_enable_unison(settings.unison_enabled);
+    window.set_settings_enable_qqmusic(settings.qqmusic_enabled);
     window.set_settings_genius_token(settings.genius_api_token.clone().into());
     window.set_settings_lrclib_url(settings.lrclib_base_url.clone().into());
     window.set_settings_request_interval(settings.request_interval_secs as f32);
@@ -137,6 +290,19 @@ pub(crate) fn apply_settings_to_ui(window: &MainWindow, settings: &AppSettings) 
     window.set_settings_embed_lyrics_in_tags(settings.embed_lyrics_in_tags);
     window.set_repeat_mode(i32::from(settings.repeat_mode.min(2)));
     window.set_shuffle_enabled(settings.shuffle_enabled);
+    let speed_index = nearest_step_index(&SPEED_STEPS, settings.playback_speed);
+    window.set_playback_speed_index(speed_index);
+    window.set_playback_speed(SPEED_STEPS[speed_index as usize]);
+    window.set_playback_speed_label(speed_label(SPEED_STEPS[speed_index as usize]).into());
+    let crossfade_index = nearest_step_index(&CROSSFADE_STEPS, settings.crossfade_secs);
+    window.set_crossfade_index(crossfade_index);
+    window.set_crossfade_secs(CROSSFADE_STEPS[crossfade_index as usize]);
+    window.set_crossfade_label(crossfade_label(CROSSFADE_STEPS[crossfade_index as usize]).into());
+    window.set_settings_prefer_word_sync(settings.prefer_word_sync);
+    let sleep_index = sleep_timer_index(settings.sleep_timer_mins);
+    window.set_sleep_timer_index(sleep_index);
+    window.set_sleep_timer_mins(settings.sleep_timer_mins);
+    window.set_sleep_timer_label(sleep_timer_label(settings.sleep_timer_mins).into());
     refresh_provider_quotas(window);
 }
 
@@ -236,6 +402,31 @@ pub(crate) fn refresh_provider_quotas(window: &MainWindow) {
                 window.set_quota_genius_remaining(remaining_text.into());
                 window.set_quota_genius_exhausted(exhausted);
             }
+            ProviderName::Lrcmux => {
+                window.set_quota_lrcmux_limit(limit_text.into());
+                window.set_quota_lrcmux_remaining(remaining_text.into());
+                window.set_quota_lrcmux_exhausted(exhausted);
+            }
+            ProviderName::BetterLyrics => {
+                window.set_quota_betterlyrics_limit(limit_text.into());
+                window.set_quota_betterlyrics_remaining(remaining_text.into());
+                window.set_quota_betterlyrics_exhausted(exhausted);
+            }
+            ProviderName::Amll => {
+                window.set_quota_amll_limit(limit_text.into());
+                window.set_quota_amll_remaining(remaining_text.into());
+                window.set_quota_amll_exhausted(exhausted);
+            }
+            ProviderName::Unison => {
+                window.set_quota_unison_limit(limit_text.into());
+                window.set_quota_unison_remaining(remaining_text.into());
+                window.set_quota_unison_exhausted(exhausted);
+            }
+            ProviderName::QqMusic => {
+                window.set_quota_qqmusic_limit(limit_text.into());
+                window.set_quota_qqmusic_remaining(remaining_text.into());
+                window.set_quota_qqmusic_exhausted(exhausted);
+            }
         }
     }
 }
@@ -267,6 +458,26 @@ fn start_quota_timer(window: &MainWindow) {
     });
 }
 
+/// True when `platform` names a provider that the just-saved settings
+/// leave unusable (toggled off, or Musixmatch without its API key).
+fn platform_now_disabled(platform: &str, settings: &AppSettings) -> bool {
+    match platform {
+        "lrclib" => !settings.lrclib_enabled,
+        "musixmatch" => {
+            !(settings.musixmatch_enabled && !settings.musixmatch_api_key.trim().is_empty())
+        }
+        "netease" => !settings.netease_enabled,
+        "megalobiz" => !settings.megalobiz_enabled,
+        "genius" => !settings.genius_enabled,
+        "lrcmux" => !settings.lrcmux_enabled,
+        "betterlyrics" => !settings.betterlyrics_enabled,
+        "amll" => !settings.amll_enabled,
+        "unison" => !settings.unison_enabled,
+        "qqmusic" => !settings.qqmusic_enabled,
+        _ => false,
+    }
+}
+
 pub(crate) fn wire_settings_and_updates(window: &MainWindow) {
     start_quota_timer(window);
     {
@@ -280,6 +491,11 @@ pub(crate) fn wire_settings_and_updates(window: &MainWindow) {
                 netease_enabled: w.get_settings_enable_netease(),
                 megalobiz_enabled: w.get_settings_enable_megalobiz(),
                 genius_enabled: w.get_settings_enable_genius(),
+                lrcmux_enabled: w.get_settings_enable_lrcmux(),
+                betterlyrics_enabled: w.get_settings_enable_betterlyrics(),
+                amll_enabled: w.get_settings_enable_amll(),
+                unison_enabled: w.get_settings_enable_unison(),
+                qqmusic_enabled: w.get_settings_enable_qqmusic(),
                 genius_api_token: w.get_settings_genius_token().to_string(),
                 lrclib_base_url: w.get_settings_lrclib_url().to_string(),
                 request_interval_secs: w.get_settings_request_interval() as f64,
@@ -299,11 +515,27 @@ pub(crate) fn wire_settings_and_updates(window: &MainWindow) {
                 embed_lyrics_in_tags: w.get_settings_embed_lyrics_in_tags(),
                 repeat_mode: w.get_repeat_mode().clamp(0, 2) as u8,
                 shuffle_enabled: w.get_shuffle_enabled(),
+                playback_speed: w.get_playback_speed(),
+                crossfade_secs: w.get_crossfade_secs(),
+                prefer_word_sync: w.get_settings_prefer_word_sync(),
+                sleep_timer_mins: w.get_sleep_timer_mins(),
             };
             let status = match save_settings(&settings) {
                 Ok(()) => "Saved".to_string(),
                 Err(e) => format!("Could not save: {e}"),
             };
+            // A platform the user just turned off (or whose key was
+            // cleared) must not stay selected: fall back to All Enabled
+            // instead of erroring on the next targeted search.
+            if platform_now_disabled(w.get_track_search_platform().as_str(), &settings) {
+                w.set_track_search_platform("all".into());
+            }
+            if platform_now_disabled(w.get_chooser_selected_platform().as_str(), &settings) {
+                w.set_chooser_selected_platform("all".into());
+            }
+            if platform_now_disabled(w.get_batch_selected_provider().as_str(), &settings) {
+                w.set_batch_selected_provider("all".into());
+            }
             w.set_settings_status(status.into());
             refresh_provider_quotas(&w);
             let weak = w.as_weak();
@@ -317,7 +549,56 @@ pub(crate) fn wire_settings_and_updates(window: &MainWindow) {
     {
         window.on_open_github(move || {
             if let Err(e) = open_in_browser(REPOSITORY_URL) {
-                eprintln!("Could not open {REPOSITORY_URL}: {e}");
+                crate::applog_warn!("Could not open {REPOSITORY_URL}: {e}");
+            }
+        });
+    }
+    {
+        window.on_open_data_folder(move || match app_data_dir() {
+            Ok(dir) => {
+                if let Err(e) = open_in_browser(&dir.to_string_lossy()) {
+                    crate::applog_warn!("Could not open data folder {}: {e}", dir.display());
+                }
+            }
+            Err(e) => crate::applog_warn!("Could not locate data folder: {e}"),
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_copy_diagnostics(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let report = build_diagnostics_report();
+            match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(report)) {
+                Ok(()) => w.set_settings_data_status(
+                    "Diagnostics copied — includes file paths and log tails, no API keys".into(),
+                ),
+                Err(error) => {
+                    crate::applog_warn!("Could not copy diagnostics: {error}");
+                    w.set_settings_data_status(
+                        "Could not copy diagnostics (clipboard unavailable)".into(),
+                    );
+                }
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_backup_library(move || {
+            let Some(w) = weak.upgrade() else { return };
+            match backup_library_now() {
+                Ok(path) => {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    w.set_settings_data_status(
+                        format!("Library backup saved to backups/{name}").into(),
+                    );
+                }
+                Err(error) => {
+                    crate::applog_error!("Library backup failed: {error}");
+                    w.set_settings_data_status(format!("Backup failed: {error}").into());
+                }
             }
         });
     }

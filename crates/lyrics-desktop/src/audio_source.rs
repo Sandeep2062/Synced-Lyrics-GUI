@@ -637,7 +637,7 @@ mod tests {
     #[test]
     fn decodes_a_real_m4a_file() {
         let Ok(path) = std::env::var("LYRICS_TEST_M4A") else {
-            eprintln!("skipping: set LYRICS_TEST_M4A=<file.m4a> to run");
+            crate::applog_warn!("skipping: set LYRICS_TEST_M4A=<file.m4a> to run");
             return;
         };
         let path = Path::new(&path);

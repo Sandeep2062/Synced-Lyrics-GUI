@@ -1,6 +1,51 @@
 import { Theme } from "theme.slint";
-import { CoverTile, IconButton, VolumeSlider } from "components.slint";
+import { CoverTile, IconButton, TooltipHost, VolumeSlider } from "components.slint";
 import { WaveformSeek } from "waveform_seek.slint";
+
+// Small text pill for the speed / crossfade cycle buttons: shows the
+// current value and highlights violet when it differs from the default.
+component CyclePill inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> active: false;
+    in property <string> tooltip: "";
+    in property <bool> tooltip-above: true;
+    callback clicked();
+    width: 48px;
+    height: 26px;
+    z: ta.has-hover ? 50 : 0;
+    border-radius: 13px;
+    background: ta.has-hover ? Theme.bg-hover : (root.active ? Theme.accent-violet-soft : transparent);
+    border-width: 1px;
+    border-color: root.active ? Theme.accent-violet : Theme.stroke-soft;
+    Text {
+        text: root.label;
+        color: root.active ? Theme.accent-violet-bright : Theme.text-muted;
+        font-size: 11px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        width: 100%;
+        height: 100%;
+    }
+    ta := TouchArea {
+        width: 100%;
+        height: 100%;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        changed has-hover => {
+            if (self.has-hover && root.tooltip != "") {
+                TooltipHost.show(
+                    root.tooltip,
+                    self.absolute-position.x + self.width / 2,
+                    root.tooltip-above ? self.absolute-position.y : self.absolute-position.y + self.height,
+                    root.tooltip-above
+                );
+            } else {
+                TooltipHost.hide();
+            }
+        }
+    }
+}
 
 export component PlayerBar inherits Rectangle {
     height: Theme.player-height;
@@ -25,6 +70,10 @@ export component PlayerBar inherits Rectangle {
     in-out property <string> next-track-preview: "";
     in-out property <int> repeat-mode: 0;
     in-out property <bool> shuffle-enabled: false;
+    in property <string> playback-speed-label: "1×";
+    in property <string> crossfade-label: "0s";
+    in property <string> sleep-timer-label: "Off";
+    in property <bool> current-is-favorite: false;
 
     callback play-pause();
     callback stop-playback();
@@ -41,6 +90,10 @@ export component PlayerBar inherits Rectangle {
     callback open-now-playing();
     callback cycle-repeat();
     callback toggle-shuffle();
+    callback cycle-playback-speed();
+    callback cycle-crossfade();
+    callback cycle-sleep-timer();
+    callback toggle-current-favorite();
 
     private property <bool> scrubbable: root.has-track;
 
@@ -57,7 +110,9 @@ export component PlayerBar inherits Rectangle {
 
         // Left Column: Track Info & Quick Now-Playing trigger
         HorizontalLayout {
-            width: 320px;
+            // Narrower track-info column on windowed sizes so the waveform
+            // keeps a usable width; titles elide instead of squeezing it.
+            width: root.width < 1400px ? 248px : 320px;
             vertical-stretch: 1;
             spacing: 12px;
 
@@ -250,6 +305,7 @@ export component PlayerBar inherits Rectangle {
                     font-weight: 600;
                     vertical-alignment: center;
                     width: 40px;
+                    height: 36px;
                     horizontal-alignment: right;
                 }
 
@@ -296,6 +352,40 @@ export component PlayerBar inherits Rectangle {
                     clicked => { root.cycle-repeat(); }
                 }
 
+                CyclePill {
+                    label: root.playback-speed-label;
+                    active: root.playback-speed-label != "1×";
+                    tooltip: "Playback speed: " + root.playback-speed-label + " — click to change";
+                    clicked => { root.cycle-playback-speed(); }
+                }
+
+                CyclePill {
+                    label: "F" + root.crossfade-label;
+                    active: root.crossfade-label != "0s";
+                    tooltip: "Crossfade: " + root.crossfade-label + " (0s = gapless) — click to change";
+                    clicked => { root.cycle-crossfade(); }
+                }
+
+                CyclePill {
+                    label: root.sleep-timer-label == "Off" ? "Sleep" : "Z " + root.sleep-timer-label;
+                    active: root.sleep-timer-label != "Off";
+                    tooltip: "Sleep timer: " + root.sleep-timer-label + " — click to change (15m / 30m / 45m / 60m / 90m / end of track)";
+                    clicked => { root.cycle-sleep-timer(); }
+                }
+
+                IconButton {
+                    icon: @image-url("../assets/heart.svg");
+                    tooltip: root.current-is-favorite ? "Remove from Favorites" : "Add to Favorites";
+                    tooltip-above: true;
+                    button-size: 26px;
+                    icon-size: 14px;
+                    icon-color: !root.has-track ? Theme.text-dim : (root.current-is-favorite ? Theme.accent-red-bright : Theme.text-muted);
+                    icon-hover-color: Theme.accent-red-bright;
+                    hover-border: Theme.accent-red-strong;
+                    idle-tint: root.current-is-favorite ? Theme.tint-red : transparent;
+                    clicked => { root.toggle-current-favorite(); }
+                }
+
                 Text {
                     text: root.duration-text;
                     color: Theme.text-dim;
@@ -303,16 +393,17 @@ export component PlayerBar inherits Rectangle {
                     font-weight: 600;
                     vertical-alignment: center;
                     width: 40px;
+                    height: 36px;
                 }
             }
         }
 
         // Right Column: Volume, Queue, Lyrics, Mini-Player & Fullscreen
         HorizontalLayout {
-            width: 320px;
+            width: root.width < 1400px ? 284px : 320px;
             vertical-stretch: 1;
             alignment: end;
-            spacing: 8px;
+            spacing: root.width < 1400px ? 6px : 8px;
 
             // Volume Mixer
             VerticalLayout {
@@ -415,8 +506,9 @@ export component PlayerBar inherits Rectangle {
                 }
             }
 
-            // Mini Player Trigger
-            if root.has-track: VerticalLayout {
+            // Mini Player Trigger (hidden on narrow windows; the queue and
+            // fullscreen buttons stay, the waveform gets the room instead)
+            if root.has-track && root.width >= 1400px: VerticalLayout {
                 alignment: center;
 
                 IconButton {

@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::settings_wiring::LATEST_RELEASE_API;
 
@@ -126,6 +127,19 @@ pub(crate) struct Asset {
     pub(crate) name: String,
     pub(crate) url: String,
     pub(crate) size: u64,
+    /// Expected SHA-256 (hex, lowercase) from the API asset `digest` field,
+    /// when GitHub provides one. Downloads are verified against it before
+    /// anything is unpacked or installed.
+    pub(crate) digest: Option<String>,
+}
+
+/// Extract the SHA-256 hex digest from a GitHub API asset object
+/// (`"sha256:abc…"`), if present and well-formed.
+fn asset_digest(asset: &Value) -> Option<String> {
+    let raw = asset.get("digest")?.as_str()?;
+    let hex = raw.strip_prefix("sha256:").unwrap_or(raw).trim();
+    (hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| hex.to_ascii_lowercase())
 }
 
 /// Fetch the latest release and pick `asset_name` out of it.
@@ -171,6 +185,7 @@ pub(crate) fn find_asset(asset_name: &str) -> Result<(String, Asset), String> {
             name: asset_name.to_string(),
             url,
             size,
+            digest: asset_digest(asset),
         },
     ))
 }
@@ -204,6 +219,7 @@ pub(crate) fn download(
     }
 
     let total = response.content_length().unwrap_or(asset.size);
+    let mut hasher = Sha256::new();
     let mut file =
         fs::File::create(&destination).map_err(|e| format!("Could not write the download: {e}"))?;
     let mut buffer = vec![0u8; 64 * 1024];
@@ -216,6 +232,7 @@ pub(crate) fn download(
         if read == 0 {
             break;
         }
+        hasher.update(&buffer[..read]);
         file.write_all(&buffer[..read])
             .map_err(|e| format!("Could not write the download: {e}"))?;
         written += read as u64;
@@ -234,6 +251,21 @@ pub(crate) fn download(
         return Err(format!(
             "Download is incomplete: got {written} of {total} bytes"
         ));
+    }
+    // Verify integrity before anything touches the filesystem install path:
+    // a corrupted or substituted asset must never be unpacked or executed.
+    if let Some(expected) = &asset.digest {
+        let actual = hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        if actual != *expected {
+            let _ = fs::remove_file(&destination);
+            return Err(format!(
+                "Downloaded file failed SHA-256 verification (expected {expected}, got {actual}) — nothing was installed"
+            ));
+        }
     }
     Ok(destination)
 }
@@ -375,6 +407,8 @@ fn replace_executable(archive: &Path, exe: &Path) -> Result<(), String> {
             }
         }
 
+        replace_sibling_cli(&unpack_dir, exe);
+
         Ok(())
     }
 }
@@ -454,6 +488,15 @@ fn run_windows_setup(_setup: &Path) -> Result<(), String> {
 /// so a `-D warnings` failure) on macOS.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 fn find_binary(root: &Path) -> Option<PathBuf> {
+    find_file_named(
+        root,
+        &["lyrics-desktop", "lyrics-desktop.exe", "synced-lyrics"],
+    )
+}
+
+/// Find the first file under `root` whose name is one of `names`.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn find_file_named(root: &Path, names: &[&str]) -> Option<PathBuf> {
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let entries = fs::read_dir(&dir).ok()?;
@@ -466,12 +509,49 @@ fn find_binary(root: &Path) -> Option<PathBuf> {
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            if name == "lyrics-desktop" || name == "lyrics-desktop.exe" || name == "synced-lyrics" {
+            if names.contains(&name) {
                 return Some(path);
             }
         }
     }
     None
+}
+
+/// Best-effort: when the update archive ships `synced-lyrics-cli` next to the
+/// GUI binary and an older CLI sits beside the running executable, swap it in
+/// too so the CLI never lags a release behind. Failures leave the old CLI in
+/// place (the GUI update itself has already succeeded by this point).
+#[cfg(not(target_os = "macos"))]
+fn replace_sibling_cli(unpack_dir: &Path, exe: &Path) {
+    let Some(dir) = exe.parent() else { return };
+    for name in ["synced-lyrics-cli.exe", "synced-lyrics-cli"] {
+        let destination = dir.join(name);
+        if !destination.exists() {
+            continue;
+        }
+        let Some(source) = find_file_named(unpack_dir, &[name]) else {
+            continue;
+        };
+        let backup = destination.with_extension("old");
+        let _ = fs::remove_file(&backup);
+        if fs::rename(&destination, &backup).is_err() {
+            continue;
+        }
+        if fs::copy(&source, &destination).is_err() {
+            let _ = fs::rename(&backup, &destination);
+            continue;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(metadata) = fs::metadata(&destination) {
+                let mut permissions = metadata.permissions();
+                permissions.set_mode(0o755);
+                let _ = fs::set_permissions(&destination, permissions);
+            }
+        }
+        return;
+    }
 }
 
 /// Unpack the Windows portable `.zip` with PowerShell's `Expand-Archive`, which
@@ -509,6 +589,21 @@ fn extract_tar_gz(archive: &Path, destination: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn asset_digest_parses_sha256_prefixed_hex() {
+        let hex = "a".repeat(64);
+        let asset = json!({"digest": format!("sha256:{hex}")});
+        assert_eq!(asset_digest(&asset).as_deref(), Some(hex.as_str()));
+        let upper = json!({"digest": format!("sha256:{}", "AB".repeat(32))});
+        assert_eq!(
+            asset_digest(&upper).as_deref(),
+            Some("ab".repeat(32).as_str())
+        );
+        assert_eq!(asset_digest(&json!({"digest": "sha256:short"})), None);
+        assert_eq!(asset_digest(&json!({})), None);
+    }
 
     #[test]
     fn release_assets_match_the_platform() {

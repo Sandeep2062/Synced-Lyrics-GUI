@@ -8,6 +8,9 @@ on:
   push:
     tags:
       - 'v*'
+    branches:
+      - main
+  pull_request:
 
 # Re-pushing a tag replaces the run instead of stacking a second release build on
 # top of the one still running for the same version.
@@ -23,8 +26,45 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  check:
+    name: Check (${{ matrix.os }})
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+          - os: macos-latest
+          - os: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install --yes libasound2-dev libfontconfig1-dev pkg-config libxkbcommon-dev
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy check
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test workspace
+        run: cargo test --workspace
+
   build:
     name: Build & Package (${{ matrix.os }})
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -64,8 +104,8 @@ jobs:
       - name: Evaluate Golden Benchmark (Precision & Recall Gate)
         run: cargo test -p lyrics-core --test golden_evaluation -- --nocapture
 
-      - name: Build release binary
-        run: cargo build --release -p lyrics-desktop
+      - name: Build release binaries
+        run: cargo build --release -p lyrics-desktop -p lyrics-cli
 
       # ---------------------------------------------------------------------
       # Windows packaging: Inno Setup Installer + Portable Zip
@@ -74,7 +114,7 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         run: |
-          $ver = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME -replace '^v','' } else { '1.5.0' }
+          $ver = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME -replace '^v','' } else { '1.6.0' }
           New-Item -ItemType Directory -Force -Path dist
           
           # 1. Build Inno Setup Installer
@@ -94,6 +134,7 @@ jobs:
           $portableDir = "build/windows/portable"
           New-Item -ItemType Directory -Force -Path $portableDir
           Copy-Item target/release/lyrics-desktop.exe $portableDir/
+          Copy-Item target/release/synced-lyrics-cli.exe $portableDir/
           Copy-Item LICENSE $portableDir/
           Copy-Item README.md $portableDir/
           New-Item -ItemType File -Force -Path "$portableDir/portable.dat"
@@ -105,7 +146,7 @@ jobs:
       - name: Package macOS artifacts
         if: matrix.platform == 'macos'
         run: |
-          ver="${GITHUB_REF_NAME:-1.5.0}"
+          ver="${GITHUB_REF_NAME:-1.6.0}"
           ver="${ver#v}"
           chmod +x packaging/macos/build-macos.sh
           ./packaging/macos/build-macos.sh "$ver"
@@ -116,7 +157,7 @@ jobs:
       - name: Package Linux artifacts
         if: matrix.platform == 'linux'
         run: |
-          ver="${GITHUB_REF_NAME:-1.5.0}"
+          ver="${GITHUB_REF_NAME:-1.6.0}"
           ver="${ver#v}"
           chmod +x packaging/linux/build-linux.sh
           ./packaging/linux/build-linux.sh "$ver"
@@ -152,6 +193,22 @@ jobs:
               dist/Synced-Lyrics-linux-x86_64-portable.tar.gz; do
               [[ -s "$file" ]] || { echo "Missing or empty artifact: $file" >&2; exit 1; }
           done
+
+      - name: Generate SHA256SUMS (Windows)
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $files = @('Synced-Lyrics-windows-x86_64-setup.exe', 'Synced-Lyrics-windows-x86_64-portable.zip')
+          $lines = foreach ($f in $files) { $h = (Get-FileHash "dist/$f" -Algorithm SHA256).Hash.ToLower(); "$h  $f" }
+          $lines | Set-Content -Encoding ascii dist/SHA256SUMS
+
+      - name: Generate SHA256SUMS (macOS)
+        if: matrix.platform == 'macos'
+        run: cd dist && shasum -a 256 Synced-Lyrics-macos.dmg Synced-Lyrics-macos-portable.tar.gz > SHA256SUMS
+
+      - name: Generate SHA256SUMS (Linux)
+        if: matrix.platform == 'linux'
+        run: cd dist && sha256sum Synced-Lyrics-linux-amd64.deb Synced-Lyrics-linux-x86_64.rpm Synced-Lyrics-linux-x86_64.AppImage Synced-Lyrics-linux-x86_64-portable.tar.gz > SHA256SUMS
 
       - name: Upload platform packages
         uses: actions/upload-artifact@v4

@@ -1,6 +1,8 @@
 use crate::art_loader::{album_cover_image, track_cover_now, ArtLoader};
 use crate::audio_source;
-use crate::library_model::{format_time, AppState};
+use crate::library_model::{
+    format_time, note_track_played, open_database, same_audio_path, AppState,
+};
 use crate::lyrics_sync::*;
 use crate::MainWindow;
 use lofty::prelude::AudioFile;
@@ -29,6 +31,27 @@ pub(crate) struct RodioAudioEngine {
     pub(crate) speed: f32,
     /// Live RMS amplitude from the audio stream, updated ~every 2048 samples.
     pub(crate) live_level: audio_source::LiveLevel,
+    /// Preloaded next track for gapless/crossfade playback. The sink is
+    /// created and its source appended while the current track is still
+    /// playing, so activating it has no sink/decode-start gap.
+    next_sink: Option<rodio::Sink>,
+    next_path: Option<String>,
+    next_duration: Option<f64>,
+    next_live_level: Option<audio_source::LiveLevel>,
+    /// Wall-clock start of the current crossfade, while `fading` is set.
+    fade_started: Option<std::time::Instant>,
+    fading: bool,
+    /// Set when `adopt_next` promoted the prepared sink; the next `play()`
+    /// for that same path is the UI catching up, not a restart.
+    just_adopted: bool,
+}
+
+/// Equal-power crossfade gains for progress `p` in 0..1: the outgoing track
+/// follows cos, the incoming sin, so total power stays roughly constant.
+pub(crate) fn fade_gains(progress: f32) -> (f32, f32) {
+    let p = progress.clamp(0.0, 1.0);
+    let angle = p * std::f32::consts::FRAC_PI_2;
+    (angle.cos(), angle.sin())
 }
 
 impl RodioAudioEngine {
@@ -36,7 +59,7 @@ impl RodioAudioEngine {
         let (_stream, stream_handle) = match rodio::OutputStream::try_default() {
             Ok((s, h)) => (Some(s), Some(h)),
             Err(e) => {
-                eprintln!("Audio output device notice: {e}");
+                crate::applog_warn!("Audio output device notice: {e}");
                 (None, None)
             }
         };
@@ -49,6 +72,13 @@ impl RodioAudioEngine {
             volume: 0.7,
             speed: 1.0,
             live_level: audio_source::LiveLevel::new(),
+            next_sink: None,
+            next_path: None,
+            next_duration: None,
+            next_live_level: None,
+            fade_started: None,
+            fading: false,
+            just_adopted: false,
         }
     }
 
@@ -68,10 +98,133 @@ impl RodioAudioEngine {
         let dur = tagged.properties().duration().as_secs_f64();
         (dur > 0.0).then_some(dur)
     }
+
+    /// Drop the preloaded next track (explicit track change, seek, stop).
+    pub(crate) fn clear_next(&mut self) {
+        if let Some(sink) = self.next_sink.take() {
+            sink.stop();
+        }
+        self.next_path = None;
+        self.next_duration = None;
+        self.next_live_level = None;
+        self.fade_started = None;
+        self.fading = false;
+        self.just_adopted = false;
+    }
+
+    /// Open `path` into a paused sink ready to take over. With a crossfade
+    /// configured the incoming sink starts silent and `update_fade` raises
+    /// it; gapless mode starts it at full volume. Returns false when the
+    /// file cannot be decoded — the caller then falls back to the normal
+    /// end-of-track advance.
+    pub(crate) fn prepare_next(&mut self, path: &str, crossfade_secs: f32) -> bool {
+        if self.next_path.as_deref() == Some(path) && self.next_sink.is_some() {
+            return true;
+        }
+        if self.sink.is_none() {
+            return false;
+        }
+        let handle = match self.ensure_handle() {
+            Ok(handle) => handle,
+            Err(_) => return false,
+        };
+        self.clear_next();
+        let Ok(source) = audio_source::FileSource::open(std::path::Path::new(path)) else {
+            return false;
+        };
+        let decoded_duration = source.total_duration().map(|d| d.as_secs_f64());
+        let live = audio_source::LiveLevel::new();
+        let captured = audio_source::LevelCapture::new(source, live.clone());
+        let Ok(sink) = rodio::Sink::try_new(&handle) else {
+            return false;
+        };
+        sink.set_volume(if crossfade_secs > 0.0 {
+            0.0
+        } else {
+            self.volume
+        });
+        sink.set_speed(self.speed);
+        sink.append(captured);
+        sink.pause();
+        self.next_duration = Self::read_duration(path).or(decoded_duration);
+        self.next_live_level = Some(live);
+        self.next_sink = Some(sink);
+        self.next_path = Some(path.to_string());
+        true
+    }
+
+    /// Start the prepared sink (crossfade ramp-up begins on the next tick).
+    pub(crate) fn begin_crossfade(&mut self) {
+        if self.next_sink.is_some() && !self.fading {
+            self.fading = true;
+            self.fade_started = Some(std::time::Instant::now());
+            if let Some(sink) = &self.next_sink {
+                sink.play();
+            }
+        }
+    }
+
+    /// Advance an in-flight crossfade by wall clock. Returns true when the
+    /// fade finished and the prepared sink was adopted as the main sink.
+    pub(crate) fn update_fade(&mut self, crossfade_secs: f32) -> bool {
+        if !self.fading {
+            return false;
+        }
+        let Some(started) = self.fade_started else {
+            return false;
+        };
+        let progress = if crossfade_secs > 0.0 {
+            (started.elapsed().as_secs_f32() / crossfade_secs).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let (out_gain, in_gain) = fade_gains(progress);
+        if let Some(sink) = &self.sink {
+            sink.set_volume(self.volume * out_gain);
+        }
+        if let Some(sink) = &self.next_sink {
+            sink.set_volume(self.volume * in_gain);
+        }
+        if progress >= 1.0 {
+            return self.adopt_next();
+        }
+        false
+    }
+
+    /// Promote the prepared sink to the main sink (starting it first when
+    /// gapless mode reaches the boundary without a crossfade).
+    pub(crate) fn adopt_next(&mut self) -> bool {
+        let Some(next) = self.next_sink.take() else {
+            return false;
+        };
+        if let Some(old) = self.sink.take() {
+            old.stop();
+        }
+        next.set_volume(self.volume);
+        next.set_speed(self.speed);
+        next.play();
+        self.sink = Some(next);
+        self.current_path = self.next_path.take();
+        self.duration = self.next_duration.take();
+        if let Some(live) = self.next_live_level.take() {
+            self.live_level = live;
+        }
+        self.fade_started = None;
+        self.fading = false;
+        self.just_adopted = true;
+        true
+    }
 }
 
 impl AudioEngine for RodioAudioEngine {
     fn play(&mut self, path: &str) -> Result<(), String> {
+        // Gapless handoff: the prepared sink was already adopted for this
+        // path and the UI is now switching to it. Playing it again would
+        // restart the track part-way through the crossfade.
+        if self.just_adopted && self.current_path.as_deref() == Some(path) {
+            self.just_adopted = false;
+            return Ok(());
+        }
         self.stop();
         let handle = self.ensure_handle()?;
         // Our own symphonia source, not `rodio::Decoder`: the latter panics on
@@ -95,11 +248,22 @@ impl AudioEngine for RodioAudioEngine {
 
     fn toggle_pause(&mut self) -> Result<bool, String> {
         if let Some(ref sink) = self.sink {
+            // During a crossfade both sinks take the same pause state; the
+            // fade clock restarts on resume so gains do not jump.
             if sink.is_paused() {
                 sink.play();
+                if let Some(next) = &self.next_sink {
+                    next.play();
+                }
+                if self.fading {
+                    self.fade_started = Some(std::time::Instant::now());
+                }
                 Ok(false)
             } else {
                 sink.pause();
+                if let Some(next) = &self.next_sink {
+                    next.pause();
+                }
                 Ok(true)
             }
         } else if let Some(path) = self.current_path.clone() {
@@ -115,12 +279,16 @@ impl AudioEngine for RodioAudioEngine {
     }
 
     fn stop(&mut self) {
+        self.clear_next();
         if let Some(sink) = self.sink.take() {
             sink.stop();
         }
     }
 
     fn seek(&mut self, position_secs: f64) -> Result<(), String> {
+        // Seeking invalidates the boundary the prepared track was lined up
+        // against; the timer will prepare again near the new end.
+        self.clear_next();
         let sink = self.sink.as_ref().ok_or("no track loaded")?;
         sink.try_seek(Duration::from_secs_f64(position_secs))
             .map_err(|e| e.to_string())
@@ -128,14 +296,20 @@ impl AudioEngine for RodioAudioEngine {
 
     fn set_volume(&mut self, volume: f32) {
         self.volume = volume;
-        if let Some(sink) = &self.sink {
-            sink.set_volume(volume);
+        // Mid-crossfade the ramp owns both gains (see update_fade).
+        if !self.fading {
+            if let Some(sink) = &self.sink {
+                sink.set_volume(volume);
+            }
         }
     }
 
     fn set_speed(&mut self, speed: f32) {
         self.speed = speed;
         if let Some(sink) = &self.sink {
+            sink.set_speed(speed);
+        }
+        if let Some(sink) = &self.next_sink {
             sink.set_speed(speed);
         }
     }
@@ -261,9 +435,11 @@ pub(crate) fn compute_audio_waveform(audio_path: &str) -> Vec<f32> {
 // Track setup & waveform loading
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn setup_track_for_playback(
     track: &Track,
     window: &MainWindow,
+    app_state: &Arc<Mutex<AppState>>,
     engine: &Arc<Mutex<RodioAudioEngine>>,
     lyric_state: &Arc<Mutex<Vec<LrcLine>>>,
     art_loader: &ArtLoader,
@@ -337,16 +513,39 @@ pub(crate) fn setup_track_for_playback(
 
     setup_lyrics_for_track(track, window, lyric_state);
 
+    let is_favorite = app_state
+        .lock()
+        .map(|state| state.favorite_paths.contains(&track.audio_path))
+        .unwrap_or(false);
+    window.set_current_is_favorite(is_favorite);
+
+    let mut played_ok = false;
     if let Ok(mut eng) = engine.lock() {
         eng.current_path = Some(track.audio_path.clone());
         if auto_play {
             if let Err(e) = eng.play(&track.audio_path) {
-                eprintln!("Audio playback error: {e}");
+                crate::applog_error!("Audio playback error: {e}");
             } else {
+                played_ok = true;
                 window.set_is_playing(true);
                 window.set_playback_icon("⏸".into());
             }
         }
+    }
+
+    if auto_play && played_ok {
+        // Recently Played: remember in memory at once (the filter reads it
+        // immediately) and persist on a worker thread so the UI thread
+        // never waits on SQLite.
+        if let Ok(mut state) = app_state.lock() {
+            note_track_played(&mut state, &track.audio_path);
+        }
+        let path = track.audio_path.clone();
+        thread::spawn(move || {
+            if let Ok(db) = open_database() {
+                let _ = db.record_play(&path);
+            }
+        });
     }
 }
 
@@ -527,14 +726,25 @@ pub(crate) fn play_next_track(
             Err(_) => return,
         };
         let total = s.filtered_tracks.len();
-        let Some(next_row) = next_queue_index(
-            s.current_filtered_row,
-            total,
-            repeat_mode,
-            shuffle_enabled,
-            is_auto_advance,
-            shuffle_seed(),
-        ) else {
+        // Gapless: an auto-advance lands on the row that was prepared near
+        // the end of the previous track. An explicit Next ignores (and
+        // discards) the preparation and resolves fresh.
+        let prepared_row = if is_auto_advance {
+            s.prepared_next_row.take().filter(|&row| row < total)
+        } else {
+            s.prepared_next_row = None;
+            None
+        };
+        let Some(next_row) = prepared_row.or_else(|| {
+            next_queue_index(
+                s.current_filtered_row,
+                total,
+                repeat_mode,
+                shuffle_enabled,
+                is_auto_advance,
+                shuffle_seed(),
+            )
+        }) else {
             return;
         };
         s.current_filtered_row = Some(next_row);
@@ -544,10 +754,17 @@ pub(crate) fn play_next_track(
             .cloned()
     };
 
+    if !is_auto_advance {
+        if let Ok(mut eng) = engine.lock() {
+            eng.clear_next();
+        }
+    }
+
     if let Some(track) = next_track_opt {
         setup_track_for_playback(
             &track,
             window,
+            app_state,
             engine,
             lyric_state,
             art_loader,
@@ -555,6 +772,21 @@ pub(crate) fn play_next_track(
             true,
         );
         prefetch_next_track(app_state, waveform_cache);
+    }
+}
+
+/// Forget any gapless preparation. Called on every explicit track change
+/// (row click, queue jump, previous) so a stale prepared sink can never be
+/// adopted for a track the user did not choose.
+pub(crate) fn clear_prepared(
+    app_state: &Arc<Mutex<AppState>>,
+    engine: &Arc<Mutex<RodioAudioEngine>>,
+) {
+    if let Ok(mut state) = app_state.lock() {
+        state.prepared_next_row = None;
+    }
+    if let Ok(mut eng) = engine.lock() {
+        eng.clear_next();
     }
 }
 
@@ -592,9 +824,11 @@ pub(crate) fn play_prev_track(
     };
 
     if let Some(track) = prev_track_opt {
+        clear_prepared(app_state, engine);
         setup_track_for_playback(
             &track,
             window,
+            app_state,
             engine,
             lyric_state,
             art_loader,
@@ -643,9 +877,11 @@ pub(crate) fn play_detail_row(
         track
     };
     if let Some(track) = track {
+        clear_prepared(state, engine);
         setup_track_for_playback(
             &track,
             &w,
+            state,
             engine,
             lyric_state,
             art_loader,
@@ -668,14 +904,14 @@ fn persist_playback_modes(repeat_mode: i32, shuffle_enabled: bool) {
         let mut settings = match lyrics_core::load_settings() {
             Ok(settings) => settings,
             Err(error) => {
-                eprintln!("Could not load settings for playback mode: {error}");
+                crate::applog_error!("Could not load settings for playback mode: {error}");
                 return;
             }
         };
         settings.repeat_mode = repeat_mode;
         settings.shuffle_enabled = shuffle_enabled;
         if let Err(error) = lyrics_core::save_settings(&settings) {
-            eprintln!("Could not save playback mode: {error}");
+            crate::applog_error!("Could not save playback mode: {error}");
         }
     });
 }
@@ -697,6 +933,160 @@ pub(crate) fn wire_playback_modes(window: &MainWindow) {
             let next = !w.get_shuffle_enabled();
             w.set_shuffle_enabled(next);
             persist_playback_modes(w.get_repeat_mode(), next);
+        });
+    }
+}
+
+/// Speed steps offered by the player-bar speed button.
+pub(crate) const SPEED_STEPS: [f32; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+/// Crossfade lengths offered by the player-bar fade button. `0` is gapless
+/// only (preloaded, no overlap).
+pub(crate) const CROSSFADE_STEPS: [f32; 6] = [0.0, 2.0, 3.0, 5.0, 8.0, 12.0];
+
+pub(crate) fn speed_label(speed: f32) -> String {
+    if (speed - speed.round()).abs() < 0.001 {
+        format!("{}×", speed.round() as i32)
+    } else {
+        format!("{speed}×")
+    }
+}
+
+pub(crate) fn crossfade_label(secs: f32) -> String {
+    format!("{}s", secs.round() as i32)
+}
+
+/// Sleep-timer steps offered by the player-bar sleep button: minutes of
+/// playback before pausing, with `-1` meaning "end of current track".
+pub(crate) const SLEEP_TIMER_STEPS: [i32; 7] = [0, 15, 30, 45, 60, 90, -1];
+
+pub(crate) fn sleep_timer_label(mins: i32) -> String {
+    match mins {
+        0 => "Off".to_string(),
+        -1 => "End".to_string(),
+        m => format!("{m}m"),
+    }
+}
+
+pub(crate) fn sleep_timer_index(mins: i32) -> i32 {
+    SLEEP_TIMER_STEPS
+        .iter()
+        .position(|step| *step == mins)
+        .map(|index| index as i32)
+        .unwrap_or(0)
+}
+
+/// Persists the sleep-timer choice off the UI thread (settings load reaches
+/// the OS credential store), like speed/crossfade persistence.
+fn persist_sleep_timer(mins: i32) {
+    thread::spawn(move || {
+        let mut settings = match lyrics_core::load_settings() {
+            Ok(settings) => settings,
+            Err(error) => {
+                crate::applog_error!("Could not load settings for sleep timer: {error}");
+                return;
+            }
+        };
+        settings.sleep_timer_mins = mins;
+        if let Err(error) = lyrics_core::save_settings(&settings) {
+            crate::applog_error!("Could not save sleep timer: {error}");
+        }
+    });
+}
+
+pub(crate) fn nearest_step_index(steps: &[f32], value: f32) -> i32 {
+    steps
+        .iter()
+        .enumerate()
+        .max_by(|(_, a), (_, b)| {
+            (value - **b)
+                .abs()
+                .partial_cmp(&(value - **a).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
+        .map(|(index, _)| index as i32)
+        .unwrap_or(0)
+}
+
+/// Persists speed + crossfade without blocking the UI thread (settings load
+/// reaches the OS credential store).
+fn persist_speed_crossfade(speed: f32, crossfade_secs: f32) {
+    thread::spawn(move || {
+        let mut settings = match lyrics_core::load_settings() {
+            Ok(settings) => settings,
+            Err(error) => {
+                crate::applog_error!("Could not load settings for speed/crossfade: {error}");
+                return;
+            }
+        };
+        settings.playback_speed = speed;
+        settings.crossfade_secs = crossfade_secs;
+        if let Err(error) = lyrics_core::save_settings(&settings) {
+            crate::applog_error!("Could not save speed/crossfade: {error}");
+        }
+    });
+}
+
+pub(crate) fn wire_speed_and_crossfade(
+    window: &MainWindow,
+    app_state: &Arc<Mutex<AppState>>,
+    audio: &Arc<Mutex<RodioAudioEngine>>,
+) {
+    {
+        let weak = window.as_weak();
+        let engine = Arc::clone(audio);
+        window.on_cycle_playback_speed(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let next = (w
+                .get_playback_speed_index()
+                .clamp(0, SPEED_STEPS.len() as i32 - 1)
+                + 1)
+                % SPEED_STEPS.len() as i32;
+            let speed = SPEED_STEPS[next as usize];
+            w.set_playback_speed(speed);
+            w.set_playback_speed_index(next);
+            w.set_playback_speed_label(speed_label(speed).into());
+            if let Ok(mut eng) = engine.lock() {
+                eng.set_speed(speed);
+            }
+            persist_speed_crossfade(speed, w.get_crossfade_secs());
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_cycle_crossfade(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let next = (w
+                .get_crossfade_index()
+                .clamp(0, CROSSFADE_STEPS.len() as i32 - 1)
+                + 1)
+                % CROSSFADE_STEPS.len() as i32;
+            let secs = CROSSFADE_STEPS[next as usize];
+            w.set_crossfade_index(next);
+            w.set_crossfade_label(crossfade_label(secs).into());
+            w.set_crossfade_secs(secs);
+            persist_speed_crossfade(w.get_playback_speed(), secs);
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        window.on_cycle_sleep_timer(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let next = (w
+                .get_sleep_timer_index()
+                .clamp(0, SLEEP_TIMER_STEPS.len() as i32 - 1)
+                + 1)
+                % SLEEP_TIMER_STEPS.len() as i32;
+            let mins = SLEEP_TIMER_STEPS[next as usize];
+            w.set_sleep_timer_index(next);
+            w.set_sleep_timer_mins(mins);
+            w.set_sleep_timer_label(sleep_timer_label(mins).into());
+            if let Ok(mut s) = state.lock() {
+                s.sleep_deadline = (mins > 0)
+                    .then(|| std::time::Instant::now() + Duration::from_secs(mins as u64 * 60));
+                s.sleep_end_of_track = mins < 0;
+            }
+            persist_sleep_timer(mins);
         });
     }
 }
@@ -728,7 +1118,10 @@ pub(crate) fn wire_track_triggers(
                 return;
             };
             drop(s);
-            setup_track_for_playback(&track, &w, &engine, &lyrics, &cache, &wf_cache, true);
+            clear_prepared(&state, &engine);
+            setup_track_for_playback(
+                &track, &w, &state, &engine, &lyrics, &cache, &wf_cache, true,
+            );
             prefetch_next_track(&state, &wf_cache);
         });
     }
@@ -751,7 +1144,10 @@ pub(crate) fn wire_track_triggers(
                 return;
             };
             drop(s);
-            setup_track_for_playback(&track, &w, &engine, &lyrics, &cache, &wf_cache, true);
+            clear_prepared(&state, &engine);
+            setup_track_for_playback(
+                &track, &w, &state, &engine, &lyrics, &cache, &wf_cache, true,
+            );
             prefetch_next_track(&state, &wf_cache);
         });
     }
@@ -774,7 +1170,10 @@ pub(crate) fn wire_track_triggers(
                 return;
             };
             drop(s);
-            setup_track_for_playback(&track, &w, &engine, &lyrics, &cache, &wf_cache, true);
+            clear_prepared(&state, &engine);
+            setup_track_for_playback(
+                &track, &w, &state, &engine, &lyrics, &cache, &wf_cache, true,
+            );
             prefetch_next_track(&state, &wf_cache);
         });
     }
@@ -829,15 +1228,19 @@ pub(crate) fn wire_transport_controls(
                             }
                         }
                     }
-                    Err(e) => eprintln!("Play/Pause toggle error: {e}"),
+                    Err(e) => crate::applog_error!("Play/Pause toggle error: {e}"),
                 }
             }
         });
     }
     {
         let engine = Arc::clone(audio);
+        let state = Arc::clone(app_state);
         let weak = window.as_weak();
         window.on_stop_playback(move || {
+            if let Ok(mut guard) = state.lock() {
+                guard.prepared_next_row = None;
+            }
             if let Ok(mut eng) = engine.lock() {
                 eng.stop();
             }
@@ -857,8 +1260,12 @@ pub(crate) fn wire_transport_controls(
     {
         let engine = Arc::clone(audio);
         let lyrics = Arc::clone(lyric_state);
+        let state = Arc::clone(app_state);
         let weak = window.as_weak();
         window.on_seek(move |fraction| {
+            if let Ok(mut guard) = state.lock() {
+                guard.prepared_next_row = None;
+            }
             let target_opt = if let Ok(mut eng) = engine.lock() {
                 if let Some(dur) = eng.duration_seconds() {
                     let target_pos = fraction as f64 * dur;
@@ -1019,15 +1426,162 @@ pub(crate) fn start_playback_timer(
         let Some(window) = timer_window.upgrade() else {
             return;
         };
+
+        // Command-line launch request ("Open with … song.mp3"): start the
+        // requested track once its launch scan has landed in the library.
+        let pending_play = timer_app_state
+            .lock()
+            .map(|mut state| state.pending_play_path.take())
+            .ok()
+            .flatten();
+        if let Some(wanted) = pending_play {
+            let track = {
+                let found = timer_app_state.lock().map(|mut state| {
+                    let track_idx = state
+                        .all_tracks
+                        .iter()
+                        .position(|track| same_audio_path(&track.audio_path, &wanted));
+                    if let Some(idx) = track_idx {
+                        if let Some(row) = state
+                            .filtered_tracks
+                            .iter()
+                            .position(|&filtered_idx| filtered_idx == idx)
+                        {
+                            state.current_filtered_row = Some(row);
+                        }
+                    }
+                    track_idx.and_then(|idx| state.all_tracks.get(idx).cloned())
+                });
+                found.ok().flatten()
+            };
+            if let Some(track) = track {
+                clear_prepared(&timer_app_state, &timer_audio);
+                setup_track_for_playback(
+                    &track,
+                    &window,
+                    &timer_app_state,
+                    &timer_audio,
+                    &timer_lyrics,
+                    &timer_art_loader,
+                    &timer_wf_cache,
+                    true,
+                );
+            }
+        }
+
         let Ok(engine) = timer_audio.lock() else {
             return;
         };
-        let position_opt = engine.position_seconds();
-        let duration = engine.duration_seconds().unwrap_or(0.0);
-        let playing = engine.is_playing();
-        let current_path = engine.current_path.clone();
-        let raw_live_level = engine.live_level.get();
+        let mut position_opt = engine.position_seconds();
+        let mut duration = engine.duration_seconds().unwrap_or(0.0);
+        let mut playing = engine.is_playing();
+        let mut current_path = engine.current_path.clone();
+        let mut raw_live_level = engine.live_level.get();
         drop(engine);
+
+        // Sleep timer: a timed sleep pauses playback once its deadline
+        // passes; an end-of-track sleep suppresses the gapless advance
+        // below and stops via the normal finish path.
+        let (sleep_expired, sleep_end_of_track) = timer_app_state
+            .lock()
+            .map(|mut state| {
+                let expired = state
+                    .sleep_deadline
+                    .is_some_and(|deadline| std::time::Instant::now() >= deadline);
+                if expired {
+                    state.sleep_deadline = None;
+                }
+                (expired, state.sleep_end_of_track)
+            })
+            .unwrap_or((false, false));
+        if sleep_expired && playing {
+            if let Ok(mut eng) = timer_audio.lock() {
+                if eng.is_playing() {
+                    let _ = eng.toggle_pause();
+                }
+            }
+            window.set_sleep_timer_index(0);
+            window.set_sleep_timer_mins(0);
+            window.set_sleep_timer_label("Off".into());
+            persist_sleep_timer(0);
+            playing = false;
+        }
+
+        // Gapless preload + crossfade, managed before the UI sync below so
+        // an adoption in this tick is reflected in the same frame.
+        let fade_secs = window.get_crossfade_secs().max(0.0);
+        if let Some(position) = position_opt {
+            if playing && duration > 0.0 && !sleep_end_of_track {
+                let remaining = duration - position;
+                let prep_window = (fade_secs + 2.0).max(7.0);
+                if remaining < prep_window as f64 {
+                    // Resolve and preload the auto-advance track exactly
+                    // once; a failed decode leaves prepared_next_row set
+                    // (attempted) and the normal end-of-track path applies.
+                    let prepared_path = {
+                        let resolved = timer_app_state.lock().map(|mut state| {
+                            if state.prepared_next_row.is_none() {
+                                let row = next_queue_index(
+                                    state.current_filtered_row,
+                                    state.filtered_tracks.len(),
+                                    window.get_repeat_mode(),
+                                    window.get_shuffle_enabled(),
+                                    true,
+                                    shuffle_seed(),
+                                );
+                                state.prepared_next_row = row;
+                                row.and_then(|row| {
+                                    state
+                                        .filtered_tracks
+                                        .get(row)
+                                        .and_then(|&idx| state.all_tracks.get(idx))
+                                        .map(|track| track.audio_path.clone())
+                                })
+                            } else {
+                                None
+                            }
+                        });
+                        resolved.ok().flatten()
+                    };
+                    if let Some(path) = prepared_path {
+                        if let Ok(mut eng) = timer_audio.lock() {
+                            eng.prepare_next(&path, fade_secs);
+                        }
+                    }
+                }
+
+                let mut adopted_now = false;
+                if let Ok(mut eng) = timer_audio.lock() {
+                    adopted_now = eng.update_fade(fade_secs);
+                    if fade_secs > 0.0 && remaining <= fade_secs as f64 {
+                        eng.begin_crossfade();
+                    } else if fade_secs <= 0.0 && remaining <= 0.08 {
+                        adopted_now |= eng.adopt_next();
+                    }
+                }
+                if adopted_now {
+                    // The audio already switched; move the UI (title,
+                    // lyrics, cover) to the prepared track. setup_track's
+                    // play() short-circuits on the just-adopted sink.
+                    play_next_track(
+                        &window,
+                        &timer_app_state,
+                        &timer_audio,
+                        &timer_lyrics,
+                        &timer_art_loader,
+                        &timer_wf_cache,
+                        true,
+                    );
+                    if let Ok(engine) = timer_audio.lock() {
+                        position_opt = engine.position_seconds();
+                        duration = engine.duration_seconds().unwrap_or(0.0);
+                        playing = engine.is_playing();
+                        current_path = engine.current_path.clone();
+                        raw_live_level = engine.live_level.get();
+                    }
+                }
+            }
+        }
 
         // Publish the player bar to the desktop media widget even when no track
         // is loaded yet: `PlaybackStatus = Stopped` is what removes the app from
@@ -1085,11 +1639,17 @@ pub(crate) fn start_playback_timer(
             sync_lyrics_to_position(&window, &lines, position);
         }
 
+        let mut sleep_stop_at_end = false;
         let should_advance = {
             if let Ok(mut s) = timer_app_state.lock() {
                 let finished = s.was_playing
                     && !playing
                     && (duration > 0.0 && position >= duration - 1.2 || position < 0.05);
+                if finished && s.sleep_end_of_track {
+                    s.sleep_end_of_track = false;
+                    s.sleep_deadline = None;
+                    sleep_stop_at_end = true;
+                }
                 s.was_playing = playing;
                 finished
             } else {
@@ -1097,7 +1657,12 @@ pub(crate) fn start_playback_timer(
             }
         };
 
-        if should_advance {
+        if sleep_stop_at_end {
+            window.set_sleep_timer_index(0);
+            window.set_sleep_timer_mins(0);
+            window.set_sleep_timer_label("Off".into());
+            persist_sleep_timer(0);
+        } else if should_advance {
             play_next_track(
                 &window,
                 &timer_app_state,
@@ -1122,6 +1687,7 @@ pub(crate) fn wire_playback(
     waveform_cache: &WaveformCacheMap,
 ) -> Timer {
     wire_playback_modes(window);
+    wire_speed_and_crossfade(window, app_state, audio);
     wire_track_triggers(
         window,
         app_state,
@@ -1222,6 +1788,40 @@ pub(crate) mod tests {
         assert_eq!(prev_queue_index(Some(1), 3, 2, false, false, 0), Some(0));
         assert_eq!(prev_queue_index(Some(1), 3, 0, false, true, 0), Some(0));
         assert_eq!(prev_queue_index(None, 0, 0, false, true, 0), None);
+    }
+
+    #[test]
+    fn crossfade_gains_are_equal_power_and_bounded() {
+        assert_eq!(fade_gains(0.0), (1.0, 0.0));
+        let (out, into) = fade_gains(1.0);
+        assert!(out.abs() < 1e-6 && (into - 1.0).abs() < 1e-6);
+        // Equal power: out² + in² stays 1 across the whole fade.
+        for step in 0..=10 {
+            let p = step as f32 / 10.0;
+            let (out, into) = fade_gains(p);
+            assert!((out * out + into * into - 1.0).abs() < 1e-5, "p={p}");
+        }
+        // Out-of-range progress clamps instead of inverting a gain.
+        assert_eq!(fade_gains(-1.0), (1.0, 0.0));
+        let (out, into) = fade_gains(2.0);
+        assert!(out.abs() < 1e-6 && (into - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn speed_and_crossfade_steps_label_and_match() {
+        assert_eq!(speed_label(1.0), "1×");
+        assert_eq!(speed_label(0.5), "0.5×");
+        assert_eq!(speed_label(0.75), "0.75×");
+        assert_eq!(speed_label(2.0), "2×");
+        assert_eq!(crossfade_label(0.0), "0s");
+        assert_eq!(crossfade_label(3.0), "3s");
+
+        assert_eq!(nearest_step_index(&SPEED_STEPS, 1.0), 2);
+        assert_eq!(nearest_step_index(&SPEED_STEPS, 1.1), 2);
+        assert_eq!(nearest_step_index(&SPEED_STEPS, 1.3), 3);
+        assert_eq!(nearest_step_index(&CROSSFADE_STEPS, 0.0), 0);
+        assert_eq!(nearest_step_index(&CROSSFADE_STEPS, 4.0), 3);
+        assert_eq!(nearest_step_index(&CROSSFADE_STEPS, 99.0), 5);
     }
 
     #[test]

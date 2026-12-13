@@ -258,7 +258,7 @@ mod mpris {
             "PropertiesChanged",
             &(PLAYER_INTERFACE, changed, Vec::<&str>::new()),
         ) {
-            eprintln!("media keys: could not announce playback state: {error}");
+            crate::applog_error!("media keys: could not announce playback state: {error}");
         }
     }
 
@@ -560,7 +560,7 @@ mod mpris {
             .name("mpris media keys".into())
             .spawn(move || {
                 if let Err(error) = serve(&window) {
-                    eprintln!("media keys: MPRIS listener unavailable: {error}");
+                    crate::applog_error!("media keys: MPRIS listener unavailable: {error}");
                 }
             })
             .ok();
@@ -606,7 +606,9 @@ mod macos {
                 }) {
                     Ok(controls) => controls,
                     Err(error) => {
-                        eprintln!("media keys: macOS media controls unavailable: {error:?}");
+                        crate::applog_error!(
+                            "media keys: macOS media controls unavailable: {error:?}"
+                        );
                         return;
                     }
                 };
@@ -623,7 +625,9 @@ mod macos {
                     };
                     send_to_ui(&window, action);
                 }) {
-                    eprintln!("media keys: could not attach macOS media controls: {error:?}");
+                    crate::applog_error!(
+                        "media keys: could not attach macOS media controls: {error:?}"
+                    );
                     return;
                 }
 

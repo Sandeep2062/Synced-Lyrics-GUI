@@ -1,10 +1,15 @@
 use crate::matching::Candidate;
 use crate::model::Track;
+pub mod amll;
+pub mod betterlyrics;
 pub mod genius;
 pub mod lrclib;
+pub mod lrcmux;
 pub mod megalobiz;
 pub mod musixmatch;
 pub mod netease;
+pub mod qqmusic;
+pub mod unison;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -16,15 +21,30 @@ pub enum ProviderName {
     Netease,
     Megalobiz,
     Genius,
+    /// Aggregator (Deezer/KuGou/YouTube Music) via api.lrcmux.dev.
+    Lrcmux,
+    /// TTML word-sync via api.betterlyrics.org.
+    BetterLyrics,
+    /// Hand-timed TTML database via api.amll.dev.
+    Amll,
+    /// Community TTML/LRC uploads via unison.betterlyrics.org.
+    Unison,
+    /// QQ Music direct (QRC/LRC via c.y.qq.com).
+    QqMusic,
 }
 
 impl ProviderName {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 10] = [
         Self::Lrclib,
         Self::Musixmatch,
         Self::Netease,
         Self::Megalobiz,
         Self::Genius,
+        Self::Lrcmux,
+        Self::BetterLyrics,
+        Self::Amll,
+        Self::Unison,
+        Self::QqMusic,
     ];
 
     pub fn label(self) -> &'static str {
@@ -34,6 +54,11 @@ impl ProviderName {
             Self::Netease => "NetEase",
             Self::Megalobiz => "Megalobiz",
             Self::Genius => "Genius",
+            Self::Lrcmux => "LRCmux",
+            Self::BetterLyrics => "BetterLyrics",
+            Self::Amll => "AMLL",
+            Self::Unison => "Unison",
+            Self::QqMusic => "QQ Music",
         }
     }
 }
@@ -71,6 +96,36 @@ pub enum ProviderError {
     },
     #[error("provider has no matching lyrics")]
     NotFound,
+}
+
+/// `Retry-After` seconds from a response, when present (shared by providers
+/// that surface 429s instead of silently swallowing them).
+pub(crate) fn retry_after_seconds(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    headers
+        .get("retry-after")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok())
+}
+
+/// Plain-text form of a synced LRC document: the timestamp tags stripped,
+/// one lyric line per line. Providers that only return synced/word-timed
+/// text (TTML converters, QRC, aggregators) use this for their `plain`
+/// candidate field; `None` when nothing readable remains.
+pub(crate) fn plain_from_synced(synced: &str) -> Option<String> {
+    let texts: Vec<String> = crate::lrc::parse_lines(synced)
+        .into_iter()
+        .map(|line| line.text)
+        .filter(|text| !text.trim().is_empty())
+        .collect();
+    if texts.is_empty() {
+        None
+    } else {
+        Some(texts.join("\n"))
+    }
+}
+
+pub(crate) fn non_empty_text(value: Option<String>) -> Option<String> {
+    value.filter(|value| !value.trim().is_empty())
 }
 
 pub trait LyricsProvider: Send + Sync {

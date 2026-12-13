@@ -1,0 +1,394 @@
+# Synced Lyrics GUI — User Guide
+
+A complete guide to the desktop app and the bundled `synced-lyrics-cli`
+headless tool. Everything below applies to v1.6.0+.
+
+- [Installing](#installing)
+- [First run: adding music](#first-run-adding-music)
+- [How scanning understands your folders](#how-scanning-understands-your-folders)
+- [Finding tracks](#finding-tracks)
+- [Downloading lyrics](#downloading-lyrics)
+- [Providers reference](#providers-reference)
+- [Comparing candidates (chooser)](#comparing-candidates-chooser)
+- [Editing lyrics and timing offsets](#editing-lyrics-and-timing-offsets)
+- [Health dashboard](#health-dashboard)
+- [Player](#player)
+- [Keyboard shortcuts](#keyboard-shortcuts)
+- [Headless CLI](#headless-cli)
+- [Your data, backups, and privacy](#your-data-backups-and-privacy)
+- [Troubleshooting](#troubleshooting)
+
+---
+
+## Installing
+
+Download the package for your platform from the
+[GitHub Releases](https://github.com/Sandeep2062/Synced-Lyrics-GUI/releases) page:
+
+| Platform | Installer | Portable |
+| :--- | :--- | :--- |
+| Windows | `Synced-Lyrics-windows-x86_64-setup.exe` | `Synced-Lyrics-windows-x86_64-portable.zip` |
+| macOS | `Synced-Lyrics-macos.dmg` | `Synced-Lyrics-macos-portable.tar.gz` |
+| Linux | `.deb`, `.rpm`, or `.AppImage` | `Synced-Lyrics-linux-x86_64-portable.tar.gz` |
+
+Every package also contains **`synced-lyrics-cli`** next to the GUI binary
+(use it for scripting/cron — see [Headless CLI](#headless-cli)).
+
+**Portable mode:** put a `portable.dat` file (or a `data/` folder) next to the
+executable, or set `SYNCED_LYRICS_PORTABLE=1`. All settings, the library
+database, and logs then live beside the app — handy for a USB drive.
+
+Upgrading installs in place: your settings, library database, favorites, and
+play history are kept. The in-app updater (Settings → Check for Updates)
+verifies the SHA-256 digest of downloads before installing anything.
+
+---
+
+## First run: adding music
+
+1. On first launch the **Manage Directories** dialog opens by itself.
+2. Add each music root folder (for example `D:\Music`, `~/Music`, or a shared
+   disk's `Music` folder). Sub-folders are scanned recursively — organise your
+   library however you like (see below).
+3. Click **Done**. Tracks appear in the **Tracks** tab. Covers are extracted
+   from tags or folder art (`cover.jpg`, `folder.jpg`, …) in the background.
+4. After that, new files copied into a watched folder are picked up
+   automatically (live folder watcher, ~1.5 s debounce) — no manual refresh.
+
+**Open with:** you can also launch the app with files/folders on the command
+line — `lyrics-desktop ~/Music/song.flac` or a folder path. Folders join the
+library and the first audio file starts playing. In a file manager, use
+*Open with Synced Lyrics* on audio files.
+
+Optional: turn on **Scan library on startup** in Settings to re-check folders
+every launch (incremental: unchanged files are skipped by modification time).
+
+---
+
+## How scanning understands your folders
+
+The scanner is built for real-world local libraries, not one blessed layout:
+
+- **Any depth/shape works:** `Artist/Album/01. Artist - Title.flac`,
+  `Album/01 Title.mp3`, flat dumps of singles, `Artist/Album/CD2/…`, etc.
+- **Metadata priority:** embedded tags first; if a tag field is missing, the
+  filename is parsed (`Artist - Title`, `01. Artist - Title`, `Title (Artist)`,
+  underscores, `–`/`—` dashes all work), then folder names fill the gaps
+  (`Artist/Album/` → artist + album) for untagged files.
+- **Lyrics found next to the audio:** a same-stem `.lrc` sidecar in any letter
+  case (`Song.LRC`), a same-stem `.txt` whose contents look like lyrics
+  (counted as plain), or lyrics embedded in the audio tags themselves
+  (USLT / Vorbis `LYRICS` / MP4 `©lyr`). `.lrc.bak` backups are ignored.
+- **Symlinked folders are followed** (each real folder is walked once, so
+  link cycles can't hang a scan). Hidden folders (`.thumbnails`, trash/OS
+  junk) are skipped.
+- **Formats:** MP3, FLAC, M4A/AAC/MP4/M4B, OGG/Opus, WAV, WMA, AIFF, APE,
+  WavPack, ALAC, WebM.
+- Unchanged files are not re-read: rescans diff by `mtime`, so adding a few
+  songs to a 50,000-track library is near-instant.
+
+Tips for best matches:
+
+- Accurate **Title/Artist tags** help most. If they're absent, filenames like
+  `Artist - Title.ext` or `01. Artist - Title.ext` inside `Artist/Album/`
+  folders work very well.
+- Production noise (`(Prod. by …)`, `(feat. …)`, `[Official Video]`,
+  `(Remastered 2011)`) is stripped from search queries automatically.
+- Mistagged files can be fixed later with **Identify** (row action or in the
+  lyrics panel) — it suggests corrected tags from the filename/LRCLib and
+  only writes on your approval.
+
+---
+
+## Finding tracks
+
+- **Search** (`Ctrl+F` focuses it): fuzzy and Unicode-aware — diacritics are
+  folded (`beyonce` finds *Beyoncé*), token order doesn't matter, small typos
+  still match.
+- **Filter chips:** All · Missing · Plain · Synced · Audit (suspicious) ·
+  Favorites · Recent · Duplicates (same normalized artist+title more than
+  once — e.g. FLAC + MP3 copies).
+- **Sort** by title/artist/album/duration/status, ascending/descending.
+- **Source menu** (next to search): restrict fetches to one provider or
+  *All Enabled*. Providers you turned off in Settings appear greyed out with
+  `(off)` and cannot be selected.
+- **Favorites:** hover a row (or the player-bar heart) to heart a track.
+  The Favorites filter shows only those.
+- **Row actions** (hover): play, fetch lyrics, compare providers, edit,
+  delete lyrics, favorite.
+
+---
+
+## Downloading lyrics
+
+The header **Download** button opens the batch dialog for the current scope
+(whole library, or one album/artist when started from those pages).
+
+Download modes:
+
+| Mode | What it does |
+| :--- | :--- |
+| **Missing Only** | Only tracks with no lyrics at all. |
+| **Smart Update** | Missing + plain + suspicious in one pass (fills, upgrades, repairs). |
+| **Upgrade Plain → Synced** | Plain tracks only; keeps the plain file if no synced version exists (`KEPT PLAIN`). |
+| **Fix Suspicious** | Only audit-flagged tracks. |
+| **Replace All** | Re-downloads everything (bypasses the cache). |
+
+During a run you get live per-provider status, rejection reasons
+(`artist mismatch`, `score 62% < 75%`, `bad timing audit`), elapsed/ETA
+timers, pause/resume/cancel, and a desktop notification when it finishes.
+Clicking a `NOT FOUND`/`KEPT PLAIN`/`ERROR` row opens the chooser for manual
+picking. A run can be resumed after a crash (jobs persist in the database).
+
+Safety & quota behaviour:
+
+- **Backups:** with *Backup lyrics before overwrite* on (default), every
+  replaced `.lrc` is first saved as `.lrc.bak`.
+- **Cache:** positive answers and clean "nobody has this" answers are cached
+  per provider for the Settings *Cache period* (7/14/30 days or Always), so
+  re-running a batch doesn't re-spend provider quota. Network failures are
+  never cached. *Replace* actions always ask live.
+- **Rate limits are respected, not bypassed:** per-provider limiters pause a
+  provider when upstream says `429`/`Retry-After` (including daily quotas) and
+  the batch continues with the others. Remaining quota is shown live in
+  Settings, the batch dialog, and the chooser.
+- **Fast path:** in bulk runs, once a fast synced provider returns a
+  high-confidence synced match, slower fallbacks are skipped for that track.
+
+---
+
+## Providers reference
+
+Three synced-first chains run in parallel; synced always beats plain, then
+candidates are ranked by match score, timing agreement between providers,
+audit quality, and duration fit.
+
+| Provider | Lyrics | Auth | Notes |
+| :--- | :--- | :--- | :--- |
+| **LRCLib** | Synced + plain, some word-timed | None | Can point at a **self-hosted instance** (Settings → LRCLib Instance URL) to remove public-instance limits entirely. |
+| **LRCmux** | Synced, word-timed | None | Aggregator (Deezer/KuGou/YouTube Music sources). ~60 req/min. |
+| **BetterLyrics** | Synced, word-timed (TTML) | None | ~60 req/min. |
+| **AMLL** | Synced, word-timed (TTML) | None | Hand-timed database. ~60 req/min. |
+| **Unison** | Synced (TTML/LRC) + plain | None | Community uploads. ~60 req/min. |
+| **QQ Music** | Synced, word-timed (QRC) | None | Strong CJK catalogue. ~60 req/min. |
+| **Musixmatch** | Synced + plain | **API key required** | Only queried when enabled *and* a key is set. ~40 req/min. |
+| **NetEase** | Synced + plain | None | Strong international/Asian catalogue. ~90 req/min. |
+| **Megalobiz** | Synced | None | Community LRC; **1,000/day** cap — pauses automatically at the cap. |
+| **Genius** | Plain only | Optional token | Fallback plain text; improves with a free Client Access Token. |
+
+Settings toggles are authoritative everywhere: disable a provider and it is
+excluded from batch runs, the chooser, the Tracks source menu (greyed
+`(off)`), the CLI, and the provider pills — and any menu currently selecting
+it falls back to *All Enabled* when you save.
+
+**Prefer word-synced lyrics** (Settings, on by default): karaoke/word-timed
+candidates win near-ties against plain line-timed ones of comparable match
+quality, in both automatic picks and the chooser's default selection.
+
+API keys/tokens are stored in your **OS keyring**, never in `settings.json`.
+
+---
+
+## Comparing candidates (chooser)
+
+**Search lyrics / Compare providers** on any track queries every enabled
+provider live and shows per-provider progress (searching → found / not
+found / rate-limited / error), match score, duration, and a preview.
+You can audition a candidate against the audio (Space) before committing.
+Picking **Use These Lyrics** writes only that candidate (with optional tag
+embedding and `.lrc.bak` backup). Word-timed candidates are badged
+`word-synced`.
+
+---
+
+## Editing lyrics and timing offsets
+
+- **Editor** (row action): line-by-line timestamping with playhead stamping
+  while scrubbing the audio, per-line nudges, and bulk shifts; freeform
+  plain-text editing too.
+- **Offset toolbar** (under the lyrics / Now Playing, appears when a track's
+  offset is non-zero): `[` −100 ms, `]` +100 ms, `{`/`}` ∓500 ms, `0` reset.
+  **Shift+S** writes the offset into the `.lrc`
+  file. Offsets persist per track in the database.
+
+---
+
+## Health dashboard
+
+The **Health** tab audits the whole library:
+
+- Metric cards (Synced/Plain/Missing/Suspicious/Wrong song/Offset/Length) act
+  as filters.
+- **Review safe fixes** previews a unified diff for every proposed repair
+  before anything touches disk; apply all, or a single row. Repairs are
+  resumable after a crash.
+- Suspicious reasons are spelled out (wrong song, offset, ends too early,
+  out-of-order lines…). If a warning is a false positive, **approve** the
+  track's audit — it stays approved across rescans.
+
+---
+
+## Player
+
+- Playback via the built-in engine (Rodio/Symphonia): queue drawer (`Q`),
+  shuffle/repeat (Off/All/One), click-to-seek waveform, click a lyric line to
+  jump, media keys / MPRIS / SMTC integration, mini-player (`P`), fullscreen
+  Now Playing stage (`F`).
+- **Speed pill:** 0.5×–2×, remembered across sessions.
+- **Crossfade pill (`F…`):** 0 s = gapless (next track is preloaded so there
+  is no gap); 2–12 s equal-power crossfades.
+- **Sleep pill (`Sleep`/`Z 15m`…):** cycles Off → 15/30/45/60/90 minutes of
+  playback, then pauses → End of track. Remembered across sessions.
+- Volume/mute, repeat and shuffle persist across sessions.
+
+---
+
+## Keyboard shortcuts
+
+Press **`?`** (or the header `?` button) in the app for this list anytime.
+
+| Key | Action |
+| :--- | :--- |
+| `Space` | Play / pause |
+| `S` | Stop |
+| `N` / `.` / `Ctrl+Right` | Next track |
+| `B` / `,` / `Ctrl+Left` | Previous track |
+| `Left` / `Right` | Back / forward 10 s |
+| `Up` / `Down` | Volume up / down |
+| `M` | Mute |
+| `L` | Lyrics drawer |
+| `Q` | Queue drawer |
+| `P` | Mini-player |
+| `F` | Fullscreen Now Playing |
+| `Ctrl+F` | Focus track search |
+| `1`–`6` | Switch tabs: Tracks, Albums, Artists, Health, Settings, Logs |
+| `?` | This shortcuts list |
+| `[` / `]` | Lyrics offset −100 ms / +100 ms |
+| `{` / `}` | Lyrics offset −500 ms / +500 ms |
+| `0` | Reset lyrics offset |
+| `Shift+S` | Write offset to the `.lrc` file |
+| `Esc` | Close panel / overlay / exit fullscreen |
+
+---
+
+## Headless CLI
+
+`synced-lyrics-cli` shares the GUI's library, settings (incl. keyring), cache
+and quotas. Run `synced-lyrics-cli --help` for the full option list.
+
+```bash
+# Scan + fill missing lyrics for a folder tree
+synced-lyrics-cli download --mode missing ~/Music
+
+# One provider only, more parallelism, machine-readable summary
+synced-lyrics-cli download --provider lrclib --workers 8 --json ~/Music
+
+# Status counts without a GUI
+synced-lyrics-cli status ~/Music
+
+# Diagnostics: DB integrity, counts, quotas, log locations
+synced-lyrics-cli doctor --json
+
+# Providers + live quota/cooldown state
+synced-lyrics-cli providers
+
+# Chooser-style search for one song (prints the best lyrics with --text best)
+synced-lyrics-cli search --artist "Cold Hart" --title Anxiety --text best
+
+# Library search: filters incl. favorite / recent / duplicate
+synced-lyrics-cli find cold hart --status missing
+synced-lyrics-cli find --status duplicate --limit 20
+
+# Suggest corrected tags for mistagged files (no writes)
+synced-lyrics-cli identify "~/Music/song (1).mp3"
+
+# Health audit without the GUI
+synced-lyrics-cli health ~/Music
+
+# Print a track's current lyrics (sidecar or embedded tags)
+synced-lyrics-cli show "~/Music/Artist/Album/01. Song.flac"
+
+# Library database backup / restore
+synced-lyrics-cli backup ~/backups/
+synced-lyrics-cli restore ~/backups/library-1734000000.sqlite3 --yes
+```
+
+Exit codes: `0` ok · `1` failures (downloads with errors, unreadable files,
+fatal errors) · `2` bad command line. Most commands accept `--json` for
+scripts. Example cron line (nightly top-up of missing lyrics):
+
+```
+17 3 * * * /usr/bin/synced-lyrics-cli download --mode missing /mnt/data/Music >> ~/.local/share/synced-lyrics/cli.log 2>&1
+```
+
+---
+
+## Your data, backups, and privacy
+
+Data directory (override with `SYNCED_LYRICS_DATA_DIR`):
+
+| OS | Location |
+| :--- | :--- |
+| Linux | `$XDG_DATA_HOME/synced-lyrics` (default `~/.local/share/synced-lyrics`) |
+| Windows | `%APPDATA%\SyncedLyrics` |
+| macOS | `~/Library/Application Support/SyncedLyrics` |
+
+Contents:
+
+| File | What it is |
+| :--- | :--- |
+| `library.sqlite3` (+ `-wal`/`-shm`) | Tracks, statuses, offsets, favorites, history, caches, resumable jobs. |
+| `settings.json` | Preferences. API keys are **not** in here (OS keyring). |
+| `provider_limits.json` | Persisted per-provider quota/cooldown state. |
+| `app.log` / `app.log.bak` | Timestamped diagnostics (rotates at 10 MB). Level via `RUST_LOG=error|warn|info|debug`. |
+| `panic.log` / `.bak` | Crash reports with backtraces (rotates at 10 MB). |
+| `backups/` | Created by **Settings → Backup Library** and `synced-lyrics-cli backup`. |
+
+Backing up: click **Backup Library** (Settings → About) or run
+`synced-lyrics-cli backup`. This writes one consistent `library-<timestamp>.sqlite3`
+(use `VACUUM INTO`, so it's safe while the app runs — don't copy the live
+`.sqlite3`/`-wal` files by hand). Restore with `synced-lyrics-cli restore
+<file> --yes` (it saves the current DB next to it as `library-pre-restore-…`
+first). Your `.lrc` files and audio are never part of the database backup —
+back those up with your normal file backup.
+
+Support: **Settings → Copy Diagnostics** puts a report on the clipboard
+(version, DB integrity, counts, provider toggles/quotas, log tails). It
+contains paths and log lines, but **no API keys** — safe to paste into an
+issue. **Open Data Folder** jumps straight to the files above. The **Logs**
+tab shows Missing/Suspicious lists, play/download history, and rejected
+batch results, and **Export** writes them (plus the `app.log` tail) to
+`logs-export-<timestamp>.txt` in the data dir.
+
+---
+
+## Troubleshooting
+
+- **"No matching lyrics found"** — Check tags/filenames (see scanning tips),
+  try **Identify** on the row, then search manually in the chooser with
+  corrected title/artist fields. Remote-only tracks (live/bootleg/cover
+  versions) may genuinely have no synced lyrics; plain is kept as-is.
+- **A provider shows `(off)` / is missing from menus** — you disabled it (or,
+  for Musixmatch, no API key is set) in Settings. Re-enable it there; menus
+  update immediately.
+- **Daily limit reached** — that provider is paused until its reset
+  countdown (shown in Settings/batch). Other providers keep working. Use the
+  cache period + self-hosted LRCLib to avoid public caps on huge libraries.
+- **Startup log says `Audio playback error: Cannot open file (os error 2)`** —
+  the restored previous track was moved/deleted since last session. Harmless;
+  press play on any track.
+- **Something looks wrong in the library** — run
+  `synced-lyrics-cli doctor --json` (checks DB integrity), then rescan the
+  folder (Refresh). If integrity fails, restore the newest backup with
+  `synced-lyrics-cli restore … --yes`.
+- **Where are the logs?** `app.log` next to the database (see table above),
+  or **Settings → Open Data Folder**. For verbose provider/audio traces:
+  `RUST_LOG=debug lyrics-desktop`.
+- **Lyrics exist but show as Missing** — make sure the sidecar shares the
+  audio file's exact stem (`Song.flac` ↔ `Song.lrc`), or embed lyrics in the
+  audio tags (Settings → *Embed Lyrics in Audio Tags* for future downloads).
+
+---
+
+*Building from source, packaging, and development: see the
+[README](https://github.com/Sandeep2062/Synced-Lyrics-GUI#readme).*

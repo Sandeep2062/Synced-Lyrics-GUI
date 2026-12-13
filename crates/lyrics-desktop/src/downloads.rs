@@ -5,10 +5,11 @@ use crate::settings_wiring::format_thousands;
 use crate::{BatchLogEntry, BatchStats, MainWindow};
 use lyrics_core::{
     download_track_with_options, load_settings, provider_cooldown_summary,
-    provider_quota_snapshots, AppSettings, DownloadEvent, DownloadMode, DownloadOptions,
-    DownloadOutcome, GeniusProvider, IdentificationSuggestion, LibraryDb, LrcLine, LrclibProvider,
-    LyricsProvider, LyricsStatus, MegalobizProvider, MusixmatchProvider, NeteaseProvider,
-    ProviderLyrics, ProviderName, ProviderQuotaSnapshot, Track,
+    provider_quota_snapshots, AmllProvider, AppSettings, BetterLyricsProvider, DownloadEvent,
+    DownloadMode, DownloadOptions, DownloadOutcome, GeniusProvider, IdentificationSuggestion,
+    LibraryDb, LrcLine, LrclibProvider, LrcmuxProvider, LyricsProvider, LyricsStatus,
+    MegalobizProvider, MusixmatchProvider, NeteaseProvider, ProviderLyrics, ProviderName,
+    ProviderQuotaSnapshot, QqMusicProvider, ScoredCandidate, Track, UnisonProvider,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::collections::HashSet;
@@ -47,6 +48,102 @@ impl LyricsProvider for CachedLyricsProvider {
             plain: self.lyrics.plain.clone(),
             provider: self.lyrics.provider,
         }])
+    }
+}
+
+/// Cache TTLs from the Settings cache period (`retry_days`): `(positive,
+/// negative)`. `0` in settings is the UI's "Always" choice — positive entries
+/// then live for a decade, while negative entries are still capped at 30 days
+/// so a provider adding a song cannot stay invisible forever. A TTL of 0
+/// passed to the writers below disables caching entirely.
+pub(crate) fn lyrics_cache_ttls(settings: &AppSettings) -> (u64, u64) {
+    settings.cache_ttls()
+}
+
+/// Cache the lyrics that were just written to disk for `provider`, so the next
+/// batch/chooser pass for this track is answered locally instead of spending
+/// provider quota again. Best-effort: cache failures are logged, never fatal.
+pub(crate) fn cache_winner_lyrics(
+    db: &LibraryDb,
+    track: &Track,
+    provider: ProviderName,
+    synced: bool,
+    ttl_secs: u64,
+) {
+    if ttl_secs == 0 {
+        return;
+    }
+    let Ok(text) = std::fs::read_to_string(&track.lrc_path) else {
+        return;
+    };
+    let lyrics = ProviderLyrics {
+        provider,
+        synced: synced.then_some(text.clone()),
+        plain: (!synced).then_some(text),
+        confidence: 1.0,
+    };
+    if let Err(error) = db.cache_lyrics(&track.audio_path, &lyrics, ttl_secs) {
+        crate::applog_warn!("Could not cache lyrics for {}: {error}", track.audio_path);
+    }
+}
+
+/// Record "these providers had nothing for this track" so repeated batch runs
+/// over the missing set do not re-query every provider until the TTL expires.
+pub(crate) fn cache_negative_lyrics(
+    db: &LibraryDb,
+    track: &Track,
+    providers: &[ProviderName],
+    ttl_secs: u64,
+) {
+    if ttl_secs == 0 {
+        return;
+    }
+    let mut seen = HashSet::new();
+    for provider in providers {
+        if !seen.insert(*provider) {
+            continue;
+        }
+        let lyrics = ProviderLyrics {
+            provider: *provider,
+            synced: None,
+            plain: None,
+            confidence: 0.0,
+        };
+        if let Err(error) = db.cache_lyrics(&track.audio_path, &lyrics, ttl_secs) {
+            crate::applog_warn!(
+                "Could not cache negative result for {}: {error}",
+                track.audio_path
+            );
+        }
+    }
+}
+
+/// Cache the best candidate per provider from a chooser search (candidates
+/// arrive ranked, so the first occurrence per provider wins).
+pub(crate) fn cache_scored_candidates(
+    db: &LibraryDb,
+    track: &Track,
+    candidates: &[ScoredCandidate],
+    ttl_secs: u64,
+) {
+    if ttl_secs == 0 {
+        return;
+    }
+    let mut seen = HashSet::new();
+    for scored in candidates {
+        let provider = scored.candidate.provider;
+        if !seen.insert(provider) {
+            continue;
+        }
+        let lyrics = ProviderLyrics {
+            provider,
+            synced: scored.candidate.synced.clone(),
+            plain: scored.candidate.plain.clone(),
+            confidence: scored.match_score as f32,
+        };
+        if let Err(error) = db.cache_lyrics(&track.audio_path, &lyrics, ttl_secs) {
+            crate::applog_warn!("Could not cache lyrics for {}: {error}", track.audio_path);
+        }
     }
 }
 
@@ -103,6 +200,11 @@ pub(crate) fn parse_target_provider(value: &str) -> Option<ProviderName> {
         "netease" => Some(ProviderName::Netease),
         "megalobiz" => Some(ProviderName::Megalobiz),
         "genius" => Some(ProviderName::Genius),
+        "lrcmux" => Some(ProviderName::Lrcmux),
+        "betterlyrics" => Some(ProviderName::BetterLyrics),
+        "amll" => Some(ProviderName::Amll),
+        "unison" => Some(ProviderName::Unison),
+        "qqmusic" | "qq" => Some(ProviderName::QqMusic),
         _ => None,
     }
 }
@@ -198,6 +300,26 @@ pub(crate) fn build_shared_providers(
         let provider = LrclibProvider::new(&settings.lrclib_base_url).map_err(|e| e.to_string())?;
         providers.push((ProviderName::Lrclib, Arc::new(provider)));
     }
+    if settings.lrcmux_enabled {
+        let provider = LrcmuxProvider::new().map_err(|e| e.to_string())?;
+        providers.push((ProviderName::Lrcmux, Arc::new(provider)));
+    }
+    if settings.betterlyrics_enabled {
+        let provider = BetterLyricsProvider::new().map_err(|e| e.to_string())?;
+        providers.push((ProviderName::BetterLyrics, Arc::new(provider)));
+    }
+    if settings.amll_enabled {
+        let provider = AmllProvider::new().map_err(|e| e.to_string())?;
+        providers.push((ProviderName::Amll, Arc::new(provider)));
+    }
+    if settings.unison_enabled {
+        let provider = UnisonProvider::new().map_err(|e| e.to_string())?;
+        providers.push((ProviderName::Unison, Arc::new(provider)));
+    }
+    if settings.qqmusic_enabled {
+        let provider = QqMusicProvider::new().map_err(|e| e.to_string())?;
+        providers.push((ProviderName::QqMusic, Arc::new(provider)));
+    }
     // Musixmatch: upstream retired anonymous desktop tokens; only query it if
     // enabled AND a personal API key has been configured in Settings.
     if settings.musixmatch_enabled && !settings.musixmatch_api_key.trim().is_empty() {
@@ -236,11 +358,20 @@ pub(crate) fn build_shared_providers_for_target(
         return build_shared_providers(settings, include_plain_only);
     };
 
+    // A targeted run must still honor the Settings toggles: picking a
+    // provider in the source menus never re-enables one the user turned
+    // off. (Musixmatch additionally needs its API key, as before.)
     let provider: Arc<dyn LyricsProvider> = match target {
         ProviderName::Lrclib => {
+            if !settings.lrclib_enabled {
+                return Err("LRCLib is disabled in Settings.".to_string());
+            }
             Arc::new(LrclibProvider::new(&settings.lrclib_base_url).map_err(|e| e.to_string())?)
         }
         ProviderName::Musixmatch => {
+            if !settings.musixmatch_enabled {
+                return Err("Musixmatch is disabled in Settings.".to_string());
+            }
             if settings.musixmatch_api_key.trim().is_empty() {
                 return Err("Musixmatch requires an API key in Settings.".to_string());
             }
@@ -249,11 +380,57 @@ pub(crate) fn build_shared_providers_for_target(
                     .map_err(|e| e.to_string())?,
             )
         }
-        ProviderName::Netease => Arc::new(NeteaseProvider::new().map_err(|e| e.to_string())?),
-        ProviderName::Megalobiz => Arc::new(MegalobizProvider::new().map_err(|e| e.to_string())?),
-        ProviderName::Genius => Arc::new(
-            GeniusProvider::new(settings.genius_api_token.clone()).map_err(|e| e.to_string())?,
-        ),
+        ProviderName::Netease => {
+            if !settings.netease_enabled {
+                return Err("NetEase is disabled in Settings.".to_string());
+            }
+            Arc::new(NeteaseProvider::new().map_err(|e| e.to_string())?)
+        }
+        ProviderName::Megalobiz => {
+            if !settings.megalobiz_enabled {
+                return Err("Megalobiz is disabled in Settings.".to_string());
+            }
+            Arc::new(MegalobizProvider::new().map_err(|e| e.to_string())?)
+        }
+        ProviderName::Genius => {
+            if !settings.genius_enabled {
+                return Err("Genius is disabled in Settings.".to_string());
+            }
+            Arc::new(
+                GeniusProvider::new(settings.genius_api_token.clone())
+                    .map_err(|e| e.to_string())?,
+            )
+        }
+        ProviderName::Lrcmux => {
+            if !settings.lrcmux_enabled {
+                return Err("LRCmux is disabled in Settings.".to_string());
+            }
+            Arc::new(LrcmuxProvider::new().map_err(|e| e.to_string())?)
+        }
+        ProviderName::BetterLyrics => {
+            if !settings.betterlyrics_enabled {
+                return Err("BetterLyrics is disabled in Settings.".to_string());
+            }
+            Arc::new(BetterLyricsProvider::new().map_err(|e| e.to_string())?)
+        }
+        ProviderName::Amll => {
+            if !settings.amll_enabled {
+                return Err("AMLL is disabled in Settings.".to_string());
+            }
+            Arc::new(AmllProvider::new().map_err(|e| e.to_string())?)
+        }
+        ProviderName::Unison => {
+            if !settings.unison_enabled {
+                return Err("Unison is disabled in Settings.".to_string());
+            }
+            Arc::new(UnisonProvider::new().map_err(|e| e.to_string())?)
+        }
+        ProviderName::QqMusic => {
+            if !settings.qqmusic_enabled {
+                return Err("QQ Music is disabled in Settings.".to_string());
+            }
+            Arc::new(QqMusicProvider::new().map_err(|e| e.to_string())?)
+        }
     };
 
     Ok(SharedProviderSet {
@@ -383,6 +560,36 @@ pub(crate) fn providers_for_settings_with_cache(
         "Genius",
         ProviderName::Genius,
         GeniusProvider::new(settings.genius_api_token.clone())
+    );
+    add_provider!(
+        settings.lrcmux_enabled,
+        "LRCmux",
+        ProviderName::Lrcmux,
+        LrcmuxProvider::new()
+    );
+    add_provider!(
+        settings.betterlyrics_enabled,
+        "BetterLyrics",
+        ProviderName::BetterLyrics,
+        BetterLyricsProvider::new()
+    );
+    add_provider!(
+        settings.amll_enabled,
+        "AMLL",
+        ProviderName::Amll,
+        AmllProvider::new()
+    );
+    add_provider!(
+        settings.unison_enabled,
+        "Unison",
+        ProviderName::Unison,
+        UnisonProvider::new()
+    );
+    add_provider!(
+        settings.qqmusic_enabled,
+        "QQ Music",
+        ProviderName::QqMusic,
+        QqMusicProvider::new()
     );
 
     let _ = ttl_seconds;
@@ -570,27 +777,40 @@ fn fetch_and_save_inner(
     let settings = load_settings().map_err(|e| e.to_string())?;
     let providers = providers_for_track_target(&db, track, &settings, allow_cache, platform)?;
     let cancelled = AtomicBool::new(false);
+    let (cache_ttl, negative_ttl) = lyrics_cache_ttls(&settings);
     // The user's tag-embedding and backup choices apply to every write path, not
     // just the batch runner.
     let options = DownloadOptions {
         embed_lyrics_in_tags: settings.embed_lyrics_in_tags,
         backup_before_overwrite: settings.backup_lyrics_before_overwrite,
+        prefer_word_sync: settings.prefer_word_sync,
+        cache_ttl_secs: cache_ttl,
+        negative_cache_ttl_secs: negative_ttl,
         ..Default::default()
     };
     let outcome = download_track_with_options(track, mode, &providers, &cancelled, options, emit)
         .map_err(|e| e.to_string())?;
 
-    if let DownloadOutcome::Downloaded { provider, synced } = outcome {
-        let new_status = if synced {
-            LyricsStatus::Synced
-        } else {
-            LyricsStatus::Plain
-        };
-        db.update_lyrics_status(&track.audio_path, new_status, Some(provider.label()))
-            .map_err(|e| e.to_string())?;
-        Ok(Some((new_status, provider)))
-    } else {
-        Ok(None)
+    match outcome {
+        DownloadOutcome::Downloaded { provider, synced } => {
+            let new_status = if synced {
+                LyricsStatus::Synced
+            } else {
+                LyricsStatus::Plain
+            };
+            db.update_lyrics_status(&track.audio_path, new_status, Some(provider.label()))
+                .map_err(|e| e.to_string())?;
+            // Always refresh the cache entry on a successful write, even on
+            // the cache-bypassing Replace path: leaving the old entry behind
+            // would serve the replaced lyrics again on the next cached run.
+            cache_winner_lyrics(&db, track, provider, synced, cache_ttl);
+            Ok(Some((new_status, provider)))
+        }
+        DownloadOutcome::NotFound => {
+            let _ = negative_ttl;
+            Ok(None)
+        }
+        _ => Ok(None),
     }
 }
 
@@ -931,8 +1151,10 @@ fn download_single_batch_track(
         Ok(guard) => providers_from_shared(&guard, track, shared, allow_cache),
         Err(_) => Err("Library database lock was poisoned".to_string()),
     };
+    let mut searched_providers: Vec<ProviderName> = Vec::new();
     let outcome_res = match providers {
         Ok(providers) => {
+            searched_providers = providers.iter().map(|p| p.name()).collect();
             let pr_cb = Arc::clone(&provider_results);
             // Fast short-circuit only makes sense for a bulk run; the caller's
             // settings-derived options carry the tag/backup choices and whether
@@ -1021,6 +1243,7 @@ fn download_single_batch_track(
             if let Ok(guard) = db.lock() {
                 let _ =
                     guard.update_lyrics_status(&track.audio_path, status, Some(provider.label()));
+                cache_winner_lyrics(&guard, track, provider, synced, options.cache_ttl_secs);
             }
             if synced {
                 synced_count += 1;
@@ -1052,6 +1275,26 @@ fn download_single_batch_track(
                     ),
                 )
             } else {
+                // Negative-cache a clean "nobody has this" answer (every
+                // searched provider actually responded) so the next batch
+                // over the missing set does not spend quota re-asking.
+                // Failures/limits are not answers and are never cached; a
+                // Replace All run always re-asks live.
+                let clean_not_found = allow_cache
+                    && !pr_list.is_empty()
+                    && pr_list.iter().all(|(_, entry)| {
+                        !matches!(entry, ProviderEntry::Failed | ProviderEntry::DailyLimit)
+                    });
+                if clean_not_found {
+                    if let Ok(guard) = db.lock() {
+                        cache_negative_lyrics(
+                            &guard,
+                            track,
+                            &searched_providers,
+                            options.negative_cache_ttl_secs,
+                        );
+                    }
+                }
                 not_found_count += 1;
                 if mode == DownloadMode::UpgradePlain {
                     (
@@ -1256,10 +1499,14 @@ fn execute_batch_download_loop(
     // each of the 1,000+ iterations. Shared behind an Arc because every worker
     // thread reads it. A single-provider run must not short-circuit its own
     // fallback, so the fast path is disabled when a target is chosen.
+    let (cache_ttl, negative_ttl) = lyrics_cache_ttls(settings);
     let download_options = Arc::new(DownloadOptions {
         embed_lyrics_in_tags: settings.embed_lyrics_in_tags,
         backup_before_overwrite: settings.backup_lyrics_before_overwrite,
         fast_synced_short_circuit: target.is_none(),
+        prefer_word_sync: settings.prefer_word_sync,
+        cache_ttl_secs: cache_ttl,
+        negative_cache_ttl_secs: negative_ttl,
         ..Default::default()
     });
 
@@ -1658,6 +1905,13 @@ fn finish_batch_worker(
             w.set_lyrics_action_sticky(true);
             w.set_lyrics_action_is_busy(false);
             w.set_lyrics_action_is_error(stopped_for_limit);
+            crate::applog_info!(
+                "batch finished: {summary} (found synced={} plain={} not_found={} errors={})",
+                stats.synced,
+                stats.plain,
+                stats.not_found,
+                stats.errors
+            );
             w.set_lyrics_action_status(summary.clone().into());
             load_library_into_ui(&w, &st, &ac);
             // Settings shows the same live quotas, so refresh it now that this
@@ -1785,6 +2039,7 @@ fn run_batch_download_worker(
                 w.set_lyrics_action_is_error(false);
                 let summary = "Batch download complete: no matching tracks found.";
                 w.set_lyrics_action_status(summary.into());
+                crate::applog_info!("{summary}");
                 crate::notify_desktop("Batch Download Complete", summary);
             }
         });
@@ -2060,6 +2315,7 @@ pub(crate) fn wire_batch_dialog(
             w.set_batch_pill_dismissed(false);
             w.set_batch_is_finished(false);
 
+            crate::applog_info!("batch download starting: mode={mode:?} target={target:?}");
             let event_loop = w.as_weak();
             let state = Arc::clone(&state);
             let art_loader = Arc::clone(&cache);
@@ -2772,6 +3028,67 @@ mod tests {
             error.contains("Musixmatch requires an API key"),
             "unexpected error: {error}"
         );
+    }
+
+    #[test]
+    fn targeted_provider_must_be_enabled_in_settings() {
+        // Explicitly picking a provider in the source menus must not
+        // re-enable one the user turned off in Settings.
+        let mut settings = AppSettings {
+            musixmatch_api_key: "test-key".to_string(),
+            ..AppSettings::default()
+        };
+        settings.musixmatch_enabled = false;
+        let error = single_provider_for_settings(ProviderName::Musixmatch, &settings)
+            .err()
+            .expect("disabled musixmatch must error even with a key");
+        assert!(
+            error.contains("Musixmatch is disabled in Settings."),
+            "unexpected error: {error}"
+        );
+
+        let settings = AppSettings {
+            lrclib_enabled: false,
+            ..AppSettings::default()
+        };
+        let error = single_provider_for_settings(ProviderName::Lrclib, &settings)
+            .err()
+            .expect("disabled lrclib must error");
+        assert!(
+            error.contains("LRCLib is disabled in Settings."),
+            "unexpected error: {error}"
+        );
+
+        let settings = AppSettings {
+            genius_enabled: false,
+            megalobiz_enabled: false,
+            ..AppSettings::default()
+        };
+        let error = single_provider_for_settings(ProviderName::Genius, &settings)
+            .err()
+            .expect("disabled genius must error");
+        assert!(
+            error.contains("Genius is disabled in Settings."),
+            "unexpected error: {error}"
+        );
+        let error = single_provider_for_settings(ProviderName::Megalobiz, &settings)
+            .err()
+            .expect("disabled megalobiz must error");
+        assert!(
+            error.contains("Megalobiz is disabled in Settings."),
+            "unexpected error: {error}"
+        );
+
+        // Enabled again (with key) builds fine.
+        let mut settings = AppSettings {
+            musixmatch_api_key: "test-key".to_string(),
+            ..AppSettings::default()
+        };
+        settings.musixmatch_enabled = true;
+        let providers =
+            single_provider_for_settings(ProviderName::Musixmatch, &settings).expect("builds");
+        assert_eq!(providers.len(), 1);
+        assert_eq!(providers[0].name(), ProviderName::Musixmatch);
     }
 
     #[test]

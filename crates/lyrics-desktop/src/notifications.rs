@@ -50,7 +50,7 @@ mod linux {
 
     pub(super) fn notify(title: &str, body: &str) {
         if let Err(e) = send_via_dbus(title, body) {
-            eprintln!("Desktop notification D-Bus fallback: {e}");
+            crate::applog_warn!("Desktop notification D-Bus fallback: {e}");
             send_via_notify_send(title, body);
         }
     }

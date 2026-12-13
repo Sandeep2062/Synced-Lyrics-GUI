@@ -51,6 +51,18 @@ export component LyricsProviderChooser inherits Rectangle {
     in-out property <string> search-artist: "";
     in-out property <string> search-album: "";
     in-out property <string> selected-platform: "all";
+    // Provider toggles mirrored from Settings: disabled providers' chips
+    // are hidden from the platform strip entirely.
+    in property <bool> enable-lrclib: true;
+    in property <bool> enable-musixmatch: true;
+    in property <bool> enable-netease: true;
+    in property <bool> enable-megalobiz: true;
+    in property <bool> enable-genius: true;
+    in property <bool> enable-lrcmux: true;
+    in property <bool> enable-betterlyrics: true;
+    in property <bool> enable-amll: true;
+    in property <bool> enable-unison: true;
+    in property <bool> enable-qqmusic: true;
     // Musixmatch is only usable with a personal API key.
     in property <bool> musixmatch-has-key: false;
     // Live per-provider quota text, mirrored from the settings view so the
@@ -70,6 +82,21 @@ export component LyricsProviderChooser inherits Rectangle {
     in property <string> quota-genius-limit: "";
     in property <string> quota-genius-remaining: "";
     in property <bool> quota-genius-exhausted: false;
+    in property <string> quota-lrcmux-limit: "";
+    in property <string> quota-lrcmux-remaining: "";
+    in property <bool> quota-lrcmux-exhausted: false;
+    in property <string> quota-betterlyrics-limit: "";
+    in property <string> quota-betterlyrics-remaining: "";
+    in property <bool> quota-betterlyrics-exhausted: false;
+    in property <string> quota-amll-limit: "";
+    in property <string> quota-amll-remaining: "";
+    in property <bool> quota-amll-exhausted: false;
+    in property <string> quota-unison-limit: "";
+    in property <string> quota-unison-remaining: "";
+    in property <bool> quota-unison-exhausted: false;
+    in property <string> quota-qqmusic-limit: "";
+    in property <string> quota-qqmusic-remaining: "";
+    in property <bool> quota-qqmusic-exhausted: false;
     in-out property <bool> is-searching: false;
     in-out property <bool> is-applying: false;
     in-out property <string> search-status: "";
@@ -113,19 +140,34 @@ export component LyricsProviderChooser inherits Rectangle {
         (root.selected-platform == "musixmatch" ? root.quota-musixmatch-limit :
         (root.selected-platform == "netease" ? root.quota-netease-limit :
         (root.selected-platform == "megalobiz" ? root.quota-megalobiz-limit :
-        (root.selected-platform == "genius" ? root.quota-genius-limit : ""))));
+        (root.selected-platform == "genius" ? root.quota-genius-limit :
+        (root.selected-platform == "lrcmux" ? root.quota-lrcmux-limit :
+        (root.selected-platform == "betterlyrics" ? root.quota-betterlyrics-limit :
+        (root.selected-platform == "amll" ? root.quota-amll-limit :
+        (root.selected-platform == "unison" ? root.quota-unison-limit :
+        (root.selected-platform == "qqmusic" ? root.quota-qqmusic-limit : "")))))))));
     private property <string> sel-remaining:
         root.selected-platform == "lrclib" ? root.quota-lrclib-remaining :
         (root.selected-platform == "musixmatch" ? root.quota-musixmatch-remaining :
         (root.selected-platform == "netease" ? root.quota-netease-remaining :
         (root.selected-platform == "megalobiz" ? root.quota-megalobiz-remaining :
-        (root.selected-platform == "genius" ? root.quota-genius-remaining : ""))));
+        (root.selected-platform == "genius" ? root.quota-genius-remaining :
+        (root.selected-platform == "lrcmux" ? root.quota-lrcmux-remaining :
+        (root.selected-platform == "betterlyrics" ? root.quota-betterlyrics-remaining :
+        (root.selected-platform == "amll" ? root.quota-amll-remaining :
+        (root.selected-platform == "unison" ? root.quota-unison-remaining :
+        (root.selected-platform == "qqmusic" ? root.quota-qqmusic-remaining : "")))))))));
     private property <bool> sel-exhausted:
         root.selected-platform == "lrclib" ? root.quota-lrclib-exhausted :
         (root.selected-platform == "musixmatch" ? root.quota-musixmatch-exhausted :
         (root.selected-platform == "netease" ? root.quota-netease-exhausted :
         (root.selected-platform == "megalobiz" ? root.quota-megalobiz-exhausted :
-        (root.selected-platform == "genius" ? root.quota-genius-exhausted : false))));
+        (root.selected-platform == "genius" ? root.quota-genius-exhausted :
+        (root.selected-platform == "lrcmux" ? root.quota-lrcmux-exhausted :
+        (root.selected-platform == "betterlyrics" ? root.quota-betterlyrics-exhausted :
+        (root.selected-platform == "amll" ? root.quota-amll-exhausted :
+        (root.selected-platform == "unison" ? root.quota-unison-exhausted :
+        (root.selected-platform == "qqmusic" ? root.quota-qqmusic-exhausted : false)))))))));
     private property <bool> sel-needs-key:
         root.selected-platform == "musixmatch" && !root.musixmatch-has-key;
     private property <string> sel-label:
@@ -133,7 +175,12 @@ export component LyricsProviderChooser inherits Rectangle {
         (root.selected-platform == "musixmatch" ? "Musixmatch" :
         (root.selected-platform == "netease" ? "NetEase" :
         (root.selected-platform == "megalobiz" ? "Megalobiz" :
-        (root.selected-platform == "genius" ? "Genius" : ""))));
+        (root.selected-platform == "genius" ? "Genius" :
+        (root.selected-platform == "lrcmux" ? "LRCmux" :
+        (root.selected-platform == "betterlyrics" ? "BetterLyrics" :
+        (root.selected-platform == "amll" ? "AMLL" :
+        (root.selected-platform == "unison" ? "Unison" :
+        (root.selected-platform == "qqmusic" ? "QQ Music" : "")))))))));
     private property <string> quota-line:
         root.selected-platform == "all"
             ? "All enabled providers will be searched."
@@ -363,30 +410,62 @@ export component LyricsProviderChooser inherits Rectangle {
                                 selected: root.selected-platform == "all";
                                 clicked => { root.pick-platform("all"); }
                             }
-                            FilterChip {
+                            if root.enable-lrclib: FilterChip {
                                 label: "LRCLib";
                                 selected: root.selected-platform == "lrclib";
                                 clicked => { root.pick-platform("lrclib"); }
                             }
-                            FilterChip {
+                            if root.enable-musixmatch: FilterChip {
                                 label: "Musixmatch";
                                 selected: root.selected-platform == "musixmatch";
                                 clicked => { root.pick-platform("musixmatch"); }
                             }
-                            FilterChip {
+                            if root.enable-netease: FilterChip {
                                 label: "NetEase";
                                 selected: root.selected-platform == "netease";
                                 clicked => { root.pick-platform("netease"); }
                             }
-                            FilterChip {
+                            if root.enable-megalobiz: FilterChip {
                                 label: "Megalobiz";
                                 selected: root.selected-platform == "megalobiz";
                                 clicked => { root.pick-platform("megalobiz"); }
                             }
-                            FilterChip {
+                            if root.enable-genius: FilterChip {
                                 label: "Genius";
                                 selected: root.selected-platform == "genius";
                                 clicked => { root.pick-platform("genius"); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            height: 26px;
+                            spacing: 6px;
+                            alignment: start;
+
+                            if root.enable-lrcmux: FilterChip {
+                                label: "LRCmux";
+                                selected: root.selected-platform == "lrcmux";
+                                clicked => { root.pick-platform("lrcmux"); }
+                            }
+                            if root.enable-betterlyrics: FilterChip {
+                                label: "BetterLyrics";
+                                selected: root.selected-platform == "betterlyrics";
+                                clicked => { root.pick-platform("betterlyrics"); }
+                            }
+                            if root.enable-amll: FilterChip {
+                                label: "AMLL";
+                                selected: root.selected-platform == "amll";
+                                clicked => { root.pick-platform("amll"); }
+                            }
+                            if root.enable-unison: FilterChip {
+                                label: "Unison";
+                                selected: root.selected-platform == "unison";
+                                clicked => { root.pick-platform("unison"); }
+                            }
+                            if root.enable-qqmusic: FilterChip {
+                                label: "QQ Music";
+                                selected: root.selected-platform == "qqmusic";
+                                clicked => { root.pick-platform("qqmusic"); }
                             }
                         }
 

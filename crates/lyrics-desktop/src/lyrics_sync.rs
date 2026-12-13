@@ -30,7 +30,7 @@ pub(crate) fn embed_lyrics_if_enabled(
         return;
     }
     if let Err(error) = lyrics_core::embed_lyrics_in_audio_tags(audio_path, lrc_text) {
-        eprintln!("Could not embed lyrics into tags for {audio_path}: {error}");
+        crate::applog_error!("Could not embed lyrics into tags for {audio_path}: {error}");
     }
 }
 
@@ -103,7 +103,14 @@ pub(crate) fn setup_lyrics_for_track(
     let mut has_offset = false;
     let mut estimated_offset = 0.0f32;
 
-    let has_lyrics = if let Ok(contents) = fs::read_to_string(&track.lrc_path) {
+    // Sidecar first (`.lrc`, or a same-stem `.txt` the scanner recognised);
+    // otherwise fall back to lyrics embedded in the audio tags so
+    // embedded-only libraries display instead of reading as Missing.
+    let contents_opt = fs::read_to_string(&track.lrc_path)
+        .ok()
+        .filter(|contents| !contents.trim().is_empty())
+        .or_else(|| lyrics_core::embedded_lyrics(std::path::Path::new(&track.audio_path)));
+    let has_lyrics = if let Some(contents) = contents_opt {
         let lines = parse_lines(&contents);
         let is_synced = lines.iter().any(|l| l.timestamp_seconds > 0.0);
         if is_synced {
@@ -293,6 +300,7 @@ fn fix_offset_action(
             setup_track_for_playback(
                 &track_clone,
                 window,
+                state,
                 audio,
                 lyric_state,
                 art_loader,
@@ -435,7 +443,9 @@ pub(crate) fn wire_lyrics_sync(
                 Ok(()) => {}
                 // No display or no clipboard owner (headless CI): the button must not
                 // take the app down, and the reason has to be findable in the log.
-                Err(error) => eprintln!("Could not copy lyrics to the clipboard: {error}"),
+                Err(error) => {
+                    crate::applog_error!("Could not copy lyrics to the clipboard: {error}")
+                }
             }
         });
     }

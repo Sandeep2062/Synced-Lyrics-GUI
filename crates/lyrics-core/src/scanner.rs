@@ -67,13 +67,82 @@ where
     collect_audio_paths(root, &mut paths)?;
     paths.sort();
 
-    Ok(scan_audio_paths_incremental(paths, existing, on_progress))
+    let hints = folder_hints(root, &paths);
+    Ok(scan_audio_paths_inner(paths, existing, on_progress, &hints))
+}
+
+/// Artist/album hints inferred from the folder layout below the scan root
+/// (`Artist/Album/track`, `Album/track` under an artist root, disc folders).
+/// Keyed by audio path; only present when the layout actually says something.
+fn folder_hints(
+    root: &Path,
+    paths: &[PathBuf],
+) -> std::collections::HashMap<PathBuf, (Option<String>, Option<String>)> {
+    let root_name = root
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let root_is_generic = matches!(
+        root_name.to_ascii_lowercase().as_str(),
+        "" | "music"
+            | "songs"
+            | "download"
+            | "downloads"
+            | "mp3"
+            | "flac"
+            | "audio"
+            | "media"
+            | "library"
+            | "data"
+            | "mnt"
+            | "users"
+            | "user"
+            | "home"
+            | "desktop"
+    );
+
+    let mut hints = std::collections::HashMap::new();
+    for path in paths {
+        let Ok(rel) = path.strip_prefix(root) else {
+            continue;
+        };
+        let Some(parent) = rel.parent() else { continue };
+        let comps: Vec<String> = parent
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        let hint = match comps.len() {
+            0 => (None, None),
+            1 => (
+                (!root_is_generic && !root_name.is_empty()).then(|| root_name.clone()),
+                Some(comps[0].clone()),
+            ),
+            _ => (Some(comps[0].clone()), Some(comps[1].clone())),
+        };
+        if hint.0.is_some() || hint.1.is_some() {
+            hints.insert(path.clone(), hint);
+        }
+    }
+    hints
 }
 
 pub fn scan_audio_paths_incremental<F>(
     paths: Vec<PathBuf>,
     existing: Option<&std::collections::HashMap<String, Track>>,
+    on_progress: F,
+) -> IncrementalScanResult
+where
+    F: FnMut(usize, usize),
+{
+    let hints = std::collections::HashMap::new();
+    scan_audio_paths_inner(paths, existing, on_progress, &hints)
+}
+
+fn scan_audio_paths_inner<F>(
+    paths: Vec<PathBuf>,
+    existing: Option<&std::collections::HashMap<String, Track>>,
     mut on_progress: F,
+    hints: &std::collections::HashMap<PathBuf, (Option<String>, Option<String>)>,
 ) -> IncrementalScanResult
 where
     F: FnMut(usize, usize),
@@ -86,6 +155,11 @@ where
         ..ScanSummary::default()
     };
 
+    // Sidecar lyrics are matched case-insensitively (and `.txt` lyrics are
+    // recognised) so libraries copied from Windows/macOS or written by other
+    // tools still register: `Song.LRC`, `song.lrc`, `Song.txt`.
+    let (lrc_sidecars, txt_sidecars) = build_sidecar_index(&paths);
+
     for (index, path) in paths.into_iter().enumerate() {
         on_progress(index, total);
 
@@ -95,7 +169,10 @@ where
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs_f64());
 
-        let lrc_path = path.with_extension("lrc");
+        let sidecar_path = resolve_sidecar(&path, &lrc_sidecars, &txt_sidecars);
+        let lrc_path = sidecar_path
+            .clone()
+            .unwrap_or_else(|| path.with_extension("lrc"));
         let path_str = path.to_string_lossy().into_owned();
 
         if let Some(prev_track) = existing.and_then(|map| map.get(&path_str)) {
@@ -105,11 +182,18 @@ where
             };
 
             if audio_mtime_matches {
-                let lrc_exists = lrc_path.is_file();
-                let (mut status, mut suspicious_reason) = if !lrc_exists {
-                    (LyricsStatus::Missing, None)
-                } else {
-                    lyric_status(&lrc_path, prev_track.duration_seconds, &prev_track.title)
+                let (mut status, mut suspicious_reason) = match &sidecar_path {
+                    Some(sidecar) => {
+                        lyric_status(sidecar, prev_track.duration_seconds, &prev_track.title)
+                    }
+                    None => match read_metadata(&path).embedded_lyrics {
+                        Some(text) => classify_lyrics_text(
+                            &text,
+                            prev_track.duration_seconds,
+                            &prev_track.title,
+                        ),
+                        None => (LyricsStatus::Missing, None),
+                    },
                 };
 
                 // A user-approved song stays approved across scans: the audit
@@ -122,7 +206,8 @@ where
                 }
 
                 let track_changed = status != prev_track.status
-                    || suspicious_reason != prev_track.suspicious_reason;
+                    || suspicious_reason != prev_track.suspicious_reason
+                    || prev_track.lrc_path != lrc_path.to_string_lossy();
 
                 let track = Track {
                     audio_path: path_str,
@@ -158,15 +243,28 @@ where
             .file_stem()
             .and_then(|stem| stem.to_str())
             .unwrap_or("Unknown title");
-        let (fallback_artist, fallback_title) = stem
-            .split_once(" - ")
-            .map(|(artist, title)| (artist.to_string(), title.to_string()))
-            .unwrap_or_else(|| ("Unknown Artist".to_string(), stem.to_string()));
+        // Filename heuristics shared with Identify: leading track numbers,
+        // `Artist - Title`, `Title (Artist)`, underscores, en/em dashes.
+        let parsed = crate::identify::parse_filename(&path_str);
+        let fallback_title = parsed
+            .as_ref()
+            .map(|p| p.title.clone())
+            .unwrap_or_else(|| stem.to_string());
+        let (hint_artist, hint_album) = hints.get(&path).cloned().unwrap_or_default();
+        let fallback_artist = parsed
+            .and_then(|p| p.artist)
+            .or(hint_artist)
+            .unwrap_or_else(|| "Unknown Artist".to_string());
 
         let metadata = read_metadata(&path);
         let title = metadata.title.as_deref().unwrap_or(&fallback_title);
-        let (mut status, mut suspicious_reason) =
-            lyric_status(&lrc_path, metadata.duration_seconds, title);
+        let (mut status, mut suspicious_reason) = match &sidecar_path {
+            Some(sidecar) => lyric_status(sidecar, metadata.duration_seconds, title),
+            None => match &metadata.embedded_lyrics {
+                Some(text) => classify_lyrics_text(text, metadata.duration_seconds, title),
+                None => (LyricsStatus::Missing, None),
+            },
+        };
 
         // Retagging audio changes its mtime and lands here, but the lyrics file
         // is the same one the user approved: keep the approval so the warning
@@ -194,6 +292,7 @@ where
             title: metadata.title.unwrap_or(fallback_title),
             album: metadata
                 .album
+                .or(hint_album)
                 .unwrap_or_else(|| "Unknown Album".to_string()),
             duration_seconds: metadata.duration_seconds,
             status,
@@ -218,16 +317,51 @@ where
 }
 
 pub fn collect_audio_paths(directory: &Path, paths: &mut Vec<PathBuf>) -> Result<(), ScanError> {
+    let mut visited = std::collections::HashSet::new();
+    collect_audio_paths_inner(directory, paths, &mut visited)
+}
+
+fn collect_audio_paths_inner(
+    directory: &Path,
+    paths: &mut Vec<PathBuf>,
+    visited: &mut std::collections::HashSet<PathBuf>,
+) -> Result<(), ScanError> {
+    // Directory symlinks are followed (common for libraries that link into a
+    // shared-disk `Music` folder), but each real directory is walked once:
+    // a link back to an ancestor would otherwise recurse forever.
+    let canonical = fs::canonicalize(directory).unwrap_or_else(|_| directory.to_path_buf());
+    if !visited.insert(canonical) {
+        return Ok(());
+    }
     for entry in fs::read_dir(directory)? {
         let entry = entry?;
         let path = entry.path();
         if path.is_dir() {
-            collect_audio_paths(&path, paths)?;
+            // Hidden and OS-junk folders never hold library tracks; skipping
+            // them also avoids descending into thumbnail/trash caches.
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with('.') || is_junk_dir(&name) {
+                continue;
+            }
+            collect_audio_paths_inner(&path, paths, visited)?;
         } else if is_supported_audio(&path) {
             paths.push(path);
         }
     }
     Ok(())
+}
+
+fn is_junk_dir(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "$recycle.bin"
+            | "system volume information"
+            | "#recycle"
+            | "@eadir"
+            | ".thumbnails"
+            | "lost+found"
+    )
 }
 
 fn is_supported_audio(path: &Path) -> bool {
@@ -242,6 +376,20 @@ struct AudioMetadata {
     title: Option<String>,
     album: Option<String>,
     duration_seconds: Option<f64>,
+    embedded_lyrics: Option<String>,
+}
+
+fn non_empty(value: Option<std::borrow::Cow<'_, str>>) -> Option<String> {
+    value
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Lyrics stored in the audio file's tags (`ItemKey::Lyrics`), when present.
+/// Used when no sidecar file exists so embedded-only libraries still show
+/// their lyrics in the player instead of reporting Missing.
+pub fn embedded_lyrics(path: &Path) -> Option<String> {
+    read_metadata(path).embedded_lyrics
 }
 
 fn read_metadata(path: &Path) -> AudioMetadata {
@@ -251,18 +399,103 @@ fn read_metadata(path: &Path) -> AudioMetadata {
             title: None,
             album: None,
             duration_seconds: None,
+            embedded_lyrics: None,
         };
     };
     let tag = tagged_file
         .primary_tag()
         .or_else(|| tagged_file.first_tag());
     AudioMetadata {
-        artist: tag.and_then(|tag| tag.artist().map(|value| value.into_owned())),
-        title: tag.and_then(|tag| tag.title().map(|value| value.into_owned())),
-        album: tag.and_then(|tag| tag.album().map(|value| value.into_owned())),
+        artist: tag.and_then(|tag| non_empty(tag.artist())),
+        title: tag.and_then(|tag| non_empty(tag.title())),
+        album: tag.and_then(|tag| non_empty(tag.album())),
         duration_seconds: Some(tagged_file.properties().duration().as_secs_f64())
             .filter(|duration| *duration > 0.0),
+        embedded_lyrics: tag.and_then(|tag| {
+            tag.items()
+                .find(|item| *item.key() == lofty::tag::ItemKey::Lyrics)
+                .and_then(|item| match item.value() {
+                    lofty::tag::ItemValue::Text(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .filter(|text| !text.trim().is_empty())
+        }),
     }
+}
+
+/// Index same-folder `.lrc`/`.txt` sidecars by (parent, normalized stem) so
+/// resolution does not depend on filename case or `_`/space variations.
+type SidecarIndex = std::collections::HashMap<(PathBuf, String), PathBuf>;
+
+fn build_sidecar_index(paths: &[PathBuf]) -> (SidecarIndex, SidecarIndex) {
+    let mut lrc = std::collections::HashMap::new();
+    let mut txt = std::collections::HashMap::new();
+    let mut parents: Vec<PathBuf> = paths
+        .iter()
+        .filter_map(|p| p.parent().map(Path::to_path_buf))
+        .collect();
+    parents.sort();
+    parents.dedup();
+    for parent in parents {
+        let Ok(entries) = fs::read_dir(&parent) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let file_path = entry.path();
+            if !file_path.is_file() {
+                continue;
+            }
+            let Some(ext) = file_path.extension().and_then(|e| e.to_str()) else {
+                continue;
+            };
+            let Some(stem) = file_path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let key = (parent.clone(), normalized_stem(stem));
+            if ext.eq_ignore_ascii_case("lrc") {
+                lrc.entry(key).or_insert_with(|| file_path.clone());
+            } else if ext.eq_ignore_ascii_case("txt") {
+                txt.entry(key).or_insert_with(|| file_path.clone());
+            }
+        }
+    }
+    (lrc, txt)
+}
+
+fn normalized_stem(stem: &str) -> String {
+    stem.to_ascii_lowercase()
+        .replace('_', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn resolve_sidecar(
+    audio_path: &Path,
+    lrc_sidecars: &SidecarIndex,
+    txt_sidecars: &SidecarIndex,
+) -> Option<PathBuf> {
+    let exact = audio_path.with_extension("lrc");
+    if exact.is_file() {
+        return Some(exact);
+    }
+    let parent = audio_path.parent()?;
+    let stem = audio_path.file_stem()?.to_str()?;
+    let key = (parent.to_path_buf(), normalized_stem(stem));
+    if let Some(found) = lrc_sidecars.get(&key) {
+        return Some(found.clone());
+    }
+    // Plain-text lyrics written as `<stem>.txt` by other tools count as the
+    // track's lyrics, but only when the content actually looks like lyrics
+    // (a credits/readme file next to every song must not qualify).
+    let txt = txt_sidecars.get(&key)?;
+    let contents = fs::read_to_string(txt).ok()?;
+    looks_like_lyrics_text(&contents).then(|| txt.clone())
+}
+
+fn looks_like_lyrics_text(contents: &str) -> bool {
+    let non_empty_lines = contents.lines().filter(|l| !l.trim().is_empty()).count();
+    non_empty_lines >= 4 && contents.trim().len() >= 80
 }
 
 fn lyric_status(
@@ -273,10 +506,18 @@ fn lyric_status(
     let Ok(contents) = fs::read_to_string(path) else {
         return (LyricsStatus::Missing, None);
     };
+    classify_lyrics_text(&contents, duration_seconds, title)
+}
+
+fn classify_lyrics_text(
+    contents: &str,
+    duration_seconds: Option<f64>,
+    title: &str,
+) -> (LyricsStatus, Option<String>) {
     if contents.trim().is_empty() {
         (LyricsStatus::Missing, None)
-    } else if crate::lrc::is_synced(&contents) {
-        let report = crate::lrc::audit_lrc(&contents, duration_seconds, title, &[]);
+    } else if crate::lrc::is_synced(contents) {
+        let report = crate::lrc::audit_lrc(contents, duration_seconds, title, &[]);
         let suspicious_issues: Vec<_> = report
             .issues
             .into_iter()
@@ -551,6 +792,67 @@ mod tests {
             .unwrap()
             .contains("Words or lines out of order"));
         assert_eq!(summary.suspicious, 1);
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scanner_uses_folder_hints_and_case_insensitive_sidecars() {
+        let root = std::env::temp_dir().join(format!(
+            "synced-lyrics-folder-hints-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let album_dir = root.join("Some Artist").join("Some Album");
+        fs::create_dir_all(&album_dir).unwrap();
+        fs::write(album_dir.join("01. Untitled Song.flac"), []).unwrap();
+        fs::write(
+            album_dir.join("01. UNTITLED SONG.LRC"),
+            "[00:01]a\n[00:02]b\n[00:03]c",
+        )
+        .unwrap();
+        // Hidden junk folders are not descended into.
+        let hidden = root.join(".thumbnails");
+        fs::create_dir_all(&hidden).unwrap();
+        fs::write(hidden.join("Artist - Hidden.mp3"), []).unwrap();
+
+        let (tracks, summary) = scan_directory(&root).unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].artist, "Some Artist");
+        assert_eq!(tracks[0].album, "Some Album");
+        assert_eq!(tracks[0].title, "Untitled Song");
+        assert_eq!(summary.synced, 1);
+        assert!(tracks[0]
+            .lrc_path
+            .to_ascii_lowercase()
+            .ends_with(".lrc"));
+
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn scanner_recognises_txt_lyrics_sidecars() {
+        let root = std::env::temp_dir().join(format!(
+            "synced-lyrics-txt-sidecar-{}",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("Artist - Plain Song.mp3"), []).unwrap();
+        fs::write(
+            root.join("Artist - Plain Song.txt"),
+            "first line of the lyrics here\nsecond line follows on\nthird line keeps going\nfourth line ends the verse",
+        )
+        .unwrap();
+
+        let (tracks, summary) = scan_directory(&root).unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(summary.plain, 1);
+        assert!(tracks[0].lrc_path.ends_with(".txt"));
 
         fs::remove_dir_all(root).unwrap();
     }

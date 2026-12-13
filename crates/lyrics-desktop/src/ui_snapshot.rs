@@ -19,9 +19,9 @@
 
 use crate::ui_audit::{Frame, Island, Rect, Report, FAINT_LUMA};
 use crate::{
-    AlbumData, ArtistData, BatchLogEntry, BatchStats, DownloadStats, EditorSyncedLine,
-    HealthResultLog, HealthTrackRow, LogEntry, LyricLine, MainWindow, PreviewDiffItem,
-    ProviderCandidate, ProviderSearchState, ProviderStatus, TrackData,
+    AlbumData, ArtistData, BatchLogEntry, BatchStats, EditorSyncedLine, HealthResultLog,
+    HealthTrackRow, LogEntry, LyricLine, MainWindow, PreviewDiffItem, ProviderCandidate,
+    ProviderSearchState, TrackData,
 };
 use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
@@ -321,6 +321,7 @@ pub(crate) fn worst_case_tracks(count: usize) -> Vec<TrackData> {
                     slint::Image::default()
                 },
                 has_cover: idx < COVERED_ROWS,
+                is_favorite: false,
             }
         })
         .collect()
@@ -582,31 +583,6 @@ fn worst_case_diff_items() -> Vec<PreviewDiffItem> {
     ]
 }
 
-fn worst_case_providers() -> Vec<ProviderStatus> {
-    vec![
-        ProviderStatus {
-            name: SharedString::from("LRCLib"),
-            status: SharedString::from("searching"),
-        },
-        ProviderStatus {
-            name: SharedString::from("Musixmatch"),
-            status: SharedString::from("found"),
-        },
-        ProviderStatus {
-            name: SharedString::from("NetEase"),
-            status: SharedString::from("searching"),
-        },
-        ProviderStatus {
-            name: SharedString::from("Megalobiz"),
-            status: SharedString::from("not-found"),
-        },
-        ProviderStatus {
-            name: SharedString::from("Genius"),
-            status: SharedString::from("rate-limited"),
-        },
-    ]
-}
-
 fn chooser_searching_states() -> Vec<ProviderSearchState> {
     [
         ("LRCLib", "found", "Synced found"),
@@ -733,15 +709,6 @@ fn chooser_preview_lyrics() -> Vec<LyricLine> {
         text: SharedString::from(*text),
     })
     .collect()
-}
-
-fn worst_case_download_logs() -> Vec<SharedString> {
-    vec![
-        SharedString::from("[14:22:01] 🎵 Starting batch download for 10,000 tracks across 3 directories..."),
-        SharedString::from("[14:22:03] ✓ LRCLib: Found synced lyrics for '🎵🔥 殘響散歌 / 鬼滅の刃 遊郭編 90-Character Multilingual Title'"),
-        SharedString::from("[14:22:06] ⚠ Megalobiz: 429 Too Many Requests — backoff initiated"),
-        SharedString::from("[14:22:09] ✓ Musixmatch: Token authenticated, downloaded lyrics for 'ॐ नमो भगवते वासुदेवाय'"),
-    ]
 }
 
 fn worst_case_logs_entries() -> Vec<LogEntry> {
@@ -1129,7 +1096,7 @@ pub(crate) fn run_snapshot_gate() {
             // View 5b: Settings with an update found. The row gains a second
             // button, which has to fit next to the status text at 960px.
             ui.set_update_available(true);
-            ui.set_updates_status("Version v1.5.0 is available".into());
+            ui.set_updates_status("Version v1.6.0 is available".into());
             let name_settings_update = format!("view-05b-settings-update-{width}");
             let f_settings_update =
                 capture_sized(&name_settings_update, width, height, &mut report);
@@ -1138,41 +1105,9 @@ pub(crate) fn run_snapshot_gate() {
             ui.set_updates_status(SharedString::new());
 
             // ---------------------------------------------------------------
-            // View 6: Downloads
+            // View 6: Logs
             // ---------------------------------------------------------------
             ui.set_active_tab(5);
-            ui.set_downloads_progress(0.65);
-            ui.set_downloads_progress_text("6500 / 10000 (65%)".into());
-            ui.set_downloads_eta_text("ETA: 08:32".into());
-            ui.set_downloads_current_track("🎵🔥 殘響散歌 / 鬼滅の刃 遊郭編 音楽鑑賞用超長尺曲名テスト 90-Character Multilingual Extreme Stress Test Title 123456789".into());
-            ui.set_downloads_providers(ModelRc::new(VecModel::from(worst_case_providers())));
-            ui.set_downloads_logs(ModelRc::new(VecModel::from(worst_case_download_logs())));
-            ui.set_downloads_stats(DownloadStats {
-                synced: 5000,
-                plain: 1200,
-                kept: 300,
-                not_found: 10,
-                errors: 5,
-            });
-            ui.set_downloads_is_active(true);
-            let name_downloads = format!("view-06-downloads-{width}");
-            let f_downloads = capture_sized(&name_downloads, width, height, &mut report);
-            audit_frame(&f_downloads, &name_downloads, &mut report);
-
-            // View 6b: Downloads Empty
-            ui.set_downloads_logs(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
-            ui.set_downloads_is_active(false);
-            ui.set_downloads_current_track(SharedString::new());
-            let name_downloads_empty = format!("view-06b-downloads-empty-{width}");
-            let f_downloads_empty =
-                capture_sized(&name_downloads_empty, width, height, &mut report);
-            audit_frame(&f_downloads_empty, &name_downloads_empty, &mut report);
-            ui.set_downloads_logs(ModelRc::new(VecModel::from(worst_case_download_logs())));
-
-            // ---------------------------------------------------------------
-            // View 7: Logs
-            // ---------------------------------------------------------------
-            ui.set_active_tab(6);
             ui.set_logs_total_count(10000);
             ui.set_logs_missing_count(3000);
             ui.set_logs_suspicious_count(450);
@@ -2426,6 +2361,7 @@ mod tests {
                     has_lyrics: status != "missing",
                     cover: showcase_cover(index),
                     has_cover: true,
+                    is_favorite: false,
                 },
             )
             .collect()

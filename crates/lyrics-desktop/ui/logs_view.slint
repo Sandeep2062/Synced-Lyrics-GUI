@@ -15,6 +15,7 @@ export component LogsView inherits Rectangle {
     in-out property <int> synced-count: 0;
     in-out property <int> total-count: 0;
     in-out property <int> active-subtab: 0;
+    in-out property <string> search-text: "";
     
     callback export-logs();
 
@@ -71,6 +72,7 @@ export component LogsView inherits Rectangle {
                 width: 200px;
                 placeholder: "Search logs...";
                 with-search-icon: true;
+                text <=> root.search-text;
             }
 
             Rectangle {
