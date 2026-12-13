@@ -242,10 +242,11 @@ info line shows size/dimensions/type like Mp3tag does).
 - **Clearing a field removes that tag** on save. The library row then falls
   back to the filename heuristics, exactly like a rescan would.
 - From your file manager you can also reach the editor directly:
-  Windows Explorer → *Edit Tags with Synced Lyrics* (installer-registered),
-  Linux → the *Edit Tags with Synced Lyrics* desktop action / Open With,
-  macOS → Finder *Open With → Synced Lyrics*. All of these launch the app
-  with `--edit-tags <file>`.
+  Windows Explorer → *Edit Tags with Synced Lyrics* (installer-registered;
+  on Windows 11 it may sit under **Show more options…**), Linux → the
+  *Edit Tags with Synced Lyrics* desktop action / Open With, macOS → Finder
+  *Open With → Synced Lyrics*. All of these launch the app with
+  `--edit-tags <file>`.
 
 The same read/write is scriptable headless (see CLI section): `tags <file>`
 prints the tags, `--set track=7/12 --cover new.jpg` edits them.
