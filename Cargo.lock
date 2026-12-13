@@ -3230,15 +3230,16 @@ dependencies = [
 
 [[package]]
 name = "lyrics-cli"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "lyrics-core",
+ "reqwest",
  "serde_json",
 ]
 
 [[package]]
 name = "lyrics-core"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "base64 0.22.1",
  "image",
@@ -3255,7 +3256,7 @@ dependencies = [
 
 [[package]]
 name = "lyrics-desktop"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "arboard",
  "flate2",

@@ -106,7 +106,7 @@
   - Real-time provider status pills (🔍 Searching, ✅ Synced found, 📝 Plain found, ❌ Not found / rejection reason, ⏸ Rate limited).
   - Activity log shows why rejected candidates failed (`artist mismatch`, `score X% < Y%`, `bad timing audit`), and clicking any `NOT FOUND`, `KEPT PLAIN`, or `ERROR` row opens **Compare Lyrics Across Providers** directly for manual audition.
   - Live `Elapsed` and `Remaining` (ETA) timers, pause/resume/cancel controls, auto-dismissing completion pill, and native OS desktop notifications when a run finishes.
-- 🖥️ **Headless CLI (`synced-lyrics-cli`)**: ships in every package and shares the GUI's library, settings, cache, and quotas — `scan`, `status`, `download` (all modes, `--provider`, `--workers`, `--json`), `doctor`, `providers`, `search`, `find`, `identify`, `health`, `show`, `backup`, `restore`. See the [User Guide](docs/USER_GUIDE.md#headless-cli).
+- 🖥️ **Headless CLI (`synced-lyrics-cli`)**: ships in every package and shares the GUI's library, settings, cache, and quotas — `scan`, `status`, `download` (all modes, `--provider`, `--workers`, `--json`), `fetch`/`apply` one file, `doctor`, `providers`, `search`, `find`, `identify --apply`, `health --apply`, `show`, `write`, `offset`, `favorite`, `delete-lyrics`, `directories`, `settings`, `logs`, `update` (check), `backup`, `restore`. See the [User Guide](docs/USER_GUIDE.md#headless-cli).
 - 👁️ **Live Folder Watcher & "Open With"**: files added to watched folders appear after a short debounce without a manual refresh; launching the app with files/folders on the command line imports them (and plays the first audio file).
 - 📋 **Logs, Diagnostics & Library Backup**: a real Logs tab (Missing/Suspicious/History/Rejected, searchable, exportable) fed from the database; persistent `app.log`/`panic.log` files with rotation; Settings → **Open Data Folder**, **Copy Diagnostics** (no secrets), and **Backup Library** (consistent `VACUUM INTO` snapshot).
 - 🗄️ **Persistent Library & Instant Incremental Scanning**:
@@ -450,7 +450,7 @@ Then navigate to [GitHub Pull Requests](https://github.com/Sandeep2062/Synced-Ly
 <a id="releases"></a>
 ## 🏷️ Installers & Pre-Built Binaries
 
-Pushing a version tag (`git tag v1.6.0 && git push origin v1.6.0`) triggers automated multi-platform GitHub Actions workflows that publish release assets for Windows, macOS, and Linux. Every package also includes the `synced-lyrics-cli` headless binary, and each platform set ships a `SHA256SUMS` file (the in-app updater verifies the GitHub asset digest before installing):
+Pushing a version tag (`git tag v1.7.0 && git push origin v1.7.0`) triggers automated multi-platform GitHub Actions workflows that publish release assets for Windows, macOS, and Linux. Every package also includes the `synced-lyrics-cli` headless binary, and each platform set ships a `SHA256SUMS` file (the in-app updater verifies the GitHub asset digest before installing):
 
 | Platform | Installer | Portable Package | Description |
 | :--- | :--- | :--- | :--- |
