@@ -3,7 +3,7 @@ use crate::art_loader::{
     track_art_key, track_cover, track_cover_now, ArtLoader,
 };
 use crate::{AlbumData, ArtistData, MainWindow, TrackData};
-use lyrics_core::{app_data_dir, LibraryDb, LyricsStatus, Track};
+use lyrics_core::{app_data_dir, LibraryDb, LyricsStatus, Track, TrackMetadata};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -123,11 +123,26 @@ pub(crate) struct AppState {
     /// owns the (non-Send) audio engine, so the request travels through
     /// shared state instead of an event-loop closure.
     pub(crate) pending_play_path: Option<String>,
+    /// Audio path handed over with `--edit-tags`, waiting for the tag
+    /// editor's poll timer to open it once the launch import has run.
+    pub(crate) pending_tag_path: Option<String>,
     /// Sleep-timer wall-clock deadline while a timed sleep is armed.
     /// `None` when off (or when `sleep_end_of_track` is armed instead).
     pub(crate) sleep_deadline: Option<std::time::Instant>,
     /// Sleep timer armed to stop at the end of the current track.
     pub(crate) sleep_end_of_track: bool,
+    /// Rich per-track metadata (genre/year/bitrate/size/word-timings/loudness),
+    /// mirrors the `track_metadata` table, reloaded on every library load.
+    pub(crate) metadata: HashMap<String, TrackMetadata>,
+    /// Play counts per audio path from the history table.
+    pub(crate) play_counts: HashMap<String, i64>,
+    /// Active playlist filter (playlist id) from the Tracks playlist menu.
+    pub(crate) playlist_filter: Option<i64>,
+    /// Audio paths in the active playlist filter.
+    pub(crate) playlist_paths: HashSet<String>,
+    /// Manual play queue (paths in order), mirrored from `queue_items`.
+    /// Consumed before the filtered-list advance by next-track logic.
+    pub(crate) manual_queue: Vec<String>,
 }
 
 impl AppState {
@@ -146,8 +161,14 @@ impl AppState {
             recent_paths: Vec::new(),
             prepared_next_row: None,
             pending_play_path: None,
+            pending_tag_path: None,
             sleep_deadline: None,
             sleep_end_of_track: false,
+            metadata: HashMap::new(),
+            play_counts: HashMap::new(),
+            playlist_filter: None,
+            playlist_paths: HashSet::new(),
+            manual_queue: Vec::new(),
         }
     }
 
@@ -202,16 +223,40 @@ impl AppState {
                         return false;
                     }
                 }
+                if self.playlist_filter.is_some()
+                    && !self.playlist_paths.contains(&track.audio_path)
+                {
+                    return false;
+                }
                 match status_filter {
                     1 => track.status == LyricsStatus::Missing,
                     2 => track.status == LyricsStatus::Plain,
                     3 => track.status == LyricsStatus::Synced,
                     4 => track.status == LyricsStatus::Suspicious,
-                    // 5 = Favorites, 6 = Recently Played, 7 = Duplicates
+                    // 5 = Favorites, 6 = Recently Played, 7 = Duplicates,
+                    // 8 = Word-Synced, 9 = Lossless
                     // (see the filter chips in tracks_view.slint).
                     5 => self.favorite_paths.contains(&track.audio_path),
                     6 => self.recent_paths.contains(&track.audio_path),
                     7 => duplicate_paths.contains(&track.audio_path),
+                    8 => self
+                        .metadata
+                        .get(&track.audio_path)
+                        .is_some_and(|m| m.has_word_timings),
+                    9 => {
+                        let lossless_ext = track.audio_path.rsplit('.').next().is_some_and(|ext| {
+                            matches!(
+                                ext.to_ascii_lowercase().as_str(),
+                                "flac" | "wav" | "wave" | "ape" | "wv" | "aiff" | "aif"
+                            )
+                        });
+                        lossless_ext
+                            || self
+                                .metadata
+                                .get(&track.audio_path)
+                                .and_then(|m| m.bitrate_kbps)
+                                .is_some_and(|kbps| kbps >= 800)
+                    }
                     _ => true,
                 }
             })
@@ -237,7 +282,7 @@ impl AppState {
         }
 
         match sort_mode {
-            1..=3 => {
+            1..=3 | 7 => {
                 let mut keyed: Vec<(usize, String)> = filtered
                     .iter()
                     .map(|&i| {
@@ -245,6 +290,12 @@ impl AppState {
                         let key = match sort_mode {
                             2 => track.artist.to_lowercase(),
                             3 => track.album.to_lowercase(),
+                            7 => self
+                                .metadata
+                                .get(&track.audio_path)
+                                .and_then(|m| m.genre.clone())
+                                .unwrap_or_default()
+                                .to_lowercase(),
                             _ => track.title.to_lowercase(),
                         };
                         (i, key)
@@ -263,6 +314,31 @@ impl AppState {
                 LyricsStatus::Plain => 1,
                 LyricsStatus::Synced => 2,
                 LyricsStatus::Suspicious => 3,
+            }),
+            // 6 = Year, 8 = Bitrate, 9 = File size, 10 = Play count.
+            6 => filtered.sort_by_key(|&i| {
+                self.metadata
+                    .get(&self.all_tracks[i].audio_path)
+                    .and_then(|m| m.year)
+                    .unwrap_or(0)
+            }),
+            8 => filtered.sort_by_key(|&i| {
+                self.metadata
+                    .get(&self.all_tracks[i].audio_path)
+                    .and_then(|m| m.bitrate_kbps)
+                    .unwrap_or(0)
+            }),
+            9 => filtered.sort_by_key(|&i| {
+                self.metadata
+                    .get(&self.all_tracks[i].audio_path)
+                    .and_then(|m| m.file_size_bytes)
+                    .unwrap_or(0)
+            }),
+            10 => filtered.sort_by_key(|&i| {
+                self.play_counts
+                    .get(&self.all_tracks[i].audio_path)
+                    .copied()
+                    .unwrap_or(0)
             }),
             _ => {}
         }
@@ -395,6 +471,21 @@ thread_local! {
         std::cell::RefCell::new(UiLibrary::default());
 }
 
+/// Drop one track's cached row cover. `load_library_into_ui` reuses covers
+/// by path, so after the embedded artwork changes on disk the stale tile
+/// would otherwise survive the reload that is supposed to replace it.
+pub(crate) fn invalidate_track_cover(path: &str) {
+    UI_LIBRARY.with(|lib| {
+        let index = lib.borrow().path_to_index.get(path).copied();
+        if let Some(index) = index {
+            if let Some(track) = lib.borrow_mut().tracks.get_mut(index) {
+                track.cover = slint::Image::default();
+                track.has_cover = false;
+            }
+        }
+    });
+}
+
 pub(crate) fn patch_ui_library_covers(paths: &[String], albums: &[String]) {
     UI_LIBRARY.with(|lib| {
         lib.borrow_mut().patch_covers(paths, albums);
@@ -405,7 +496,17 @@ pub(crate) fn patch_ui_library_covers(paths: &[String], albums: &[String]) {
 // Data conversion helpers
 // ---------------------------------------------------------------------------
 
+// Used by tests; production paths go through `track_to_ui_with_metadata`.
+#[allow(dead_code)]
 pub(crate) fn track_to_ui(track: &Track, cover_opt: Option<slint::Image>) -> TrackData {
+    track_to_ui_with_metadata(track, None, cover_opt)
+}
+
+pub(crate) fn track_to_ui_with_metadata(
+    track: &Track,
+    metadata: Option<&TrackMetadata>,
+    cover_opt: Option<slint::Image>,
+) -> TrackData {
     let duration_str = track
         .duration_seconds
         .map(|d| format!("{}:{:02}", d as u64 / 60, d as u64 % 60))
@@ -428,6 +529,13 @@ pub(crate) fn track_to_ui(track: &Track, cover_opt: Option<slint::Image>) -> Tra
         has_cover,
         // Patched from the favorites set by the library loader.
         is_favorite: false,
+        genre: metadata
+            .and_then(|m| m.genre.clone())
+            .map(SharedString::from)
+            .unwrap_or_default(),
+        year: metadata.and_then(|m| m.year).unwrap_or(0),
+        bitrate_kbps: metadata.and_then(|m| m.bitrate_kbps).unwrap_or(0) as i32,
+        has_word_timings: metadata.is_some_and(|m| m.has_word_timings),
     }
 }
 
@@ -598,19 +706,24 @@ pub(crate) fn load_library_into_ui(
         .into_iter()
         .collect();
     let recent_paths = db.recent_played_paths(500).unwrap_or_default();
+    let metadata_map = db.track_metadata_map().unwrap_or_default();
+    let play_counts = db.play_counts().unwrap_or_default();
+    let playlists = db.list_playlists().unwrap_or_default();
+    let manual_queue = db.queue_paths().unwrap_or_default();
 
     let mut ui_tracks: Vec<TrackData> = all_tracks
         .iter()
         .enumerate()
         .map(|(idx, t)| {
+            let metadata = metadata_map.get(&t.audio_path);
             if let Some((cover, has_cover)) = old_covers.get(&t.audio_path) {
-                let mut data = track_to_ui(t, Some(cover.clone()));
+                let mut data = track_to_ui_with_metadata(t, metadata, Some(cover.clone()));
                 data.has_cover = *has_cover;
                 data
             } else if idx < 30 {
-                track_to_ui(t, track_cover_now(t, art_loader))
+                track_to_ui_with_metadata(t, metadata, track_cover_now(t, art_loader))
             } else {
-                track_to_ui(t, track_cover(t, art_loader))
+                track_to_ui_with_metadata(t, metadata, track_cover(t, art_loader))
             }
         })
         .collect();
@@ -629,6 +742,16 @@ pub(crate) fn load_library_into_ui(
         state.all_tracks = all_tracks.clone();
         state.favorite_paths = favorite_set;
         state.recent_paths = recent_paths;
+        state.metadata = metadata_map;
+        state.play_counts = play_counts;
+        state.manual_queue = manual_queue;
+        if let Some(playlist_id) = state.playlist_filter {
+            state.playlist_paths = db
+                .playlist_tracks(playlist_id)
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+        }
         let (sort_mode, sort_ascending) = (state.sort_mode, state.sort_ascending);
         state.rebuild_filter(
             search_text.as_str(),
@@ -655,6 +778,16 @@ pub(crate) fn load_library_into_ui(
     window.set_albums(ModelRc::new(VecModel::from(albums)));
     window.set_artists(ModelRc::new(VecModel::from(artists)));
     window.set_tracks_summary(display_summary.into());
+    window.set_playlists(ModelRc::new(VecModel::from(
+        playlists
+            .into_iter()
+            .map(|p| crate::PlaylistData {
+                id: p.id as i32,
+                name: p.name.into(),
+                track_count: p.track_count as i32,
+            })
+            .collect::<Vec<_>>(),
+    )));
 
     index_library_art(&all_tracks, art_loader);
     crate::load_health_into_ui(window, &all_tracks);
@@ -820,6 +953,196 @@ pub(crate) fn wire_search_and_filters(
             }
         });
     }
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        let loader = Arc::clone(art_loader);
+        window.on_playlist_changed(move |playlist_id| {
+            let paths: HashSet<String> = if playlist_id > 0 {
+                open_database()
+                    .and_then(|db| {
+                        db.playlist_tracks(playlist_id as i64)
+                            .map_err(|e| e.to_string())
+                    })
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect()
+            } else {
+                HashSet::new()
+            };
+            if let (Some(w), Ok(mut s)) = (weak.upgrade(), state.lock()) {
+                s.playlist_filter = (playlist_id > 0).then_some(playlist_id as i64);
+                s.playlist_paths = paths;
+                let (sort_mode, sort_ascending) = (s.sort_mode, s.sort_ascending);
+                s.rebuild_filter(
+                    w.get_search_text().as_str(),
+                    w.get_status_filter(),
+                    sort_mode,
+                    sort_ascending,
+                );
+                publish_filtered_tracks(&w, &s, &loader);
+            }
+        });
+    }
+    {
+        // Row "Add to queue" action: appends the track to the manual play
+        // queue (persisted), which the playback timer consumes before the
+        // filtered-list advance. See playback.rs queue handling.
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        window.on_add_to_queue(move |row_idx| {
+            let Some(w) = weak.upgrade() else { return };
+            let path = {
+                let Ok(s) = state.lock() else { return };
+                let Some(&track_idx) = s.filtered_tracks.get(row_idx as usize) else {
+                    return;
+                };
+                s.all_tracks.get(track_idx).map(|t| t.audio_path.clone())
+            };
+            let Some(path) = path else { return };
+            if let Ok(mut s) = state.lock() {
+                s.manual_queue.retain(|p| p != &path);
+                s.manual_queue.push(path.clone());
+            }
+            std::thread::spawn(move || {
+                if let Ok(db) = open_database() {
+                    if let Err(error) = db.queue_push(&path) {
+                        crate::applog_warn!("Could not queue {path}: {error}");
+                    }
+                }
+            });
+            let _ = w;
+        });
+    }
+    {
+        // Playlist menu footer: save the current filtered view as a playlist.
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        let loader = Arc::clone(art_loader);
+        window.on_create_playlist_from_filter(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let paths: Vec<String> = {
+                let Ok(s) = state.lock() else { return };
+                s.filtered_tracks
+                    .iter()
+                    .filter_map(|&i| s.all_tracks.get(i))
+                    .map(|t| t.audio_path.clone())
+                    .collect()
+            };
+            if paths.is_empty() {
+                w.set_lyrics_action_is_busy(false);
+                w.set_lyrics_action_is_error(false);
+                w.set_lyrics_action_sticky(false);
+                w.set_lyrics_action_status("No tracks in the current filter to save".into());
+                return;
+            }
+            let secs = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let name = format!("Playlist {secs}");
+            let db = match open_database() {
+                Ok(db) => db,
+                Err(error) => {
+                    w.set_lyrics_action_is_error(true);
+                    w.set_lyrics_action_status(
+                        format!("Could not create playlist: {error}").into(),
+                    );
+                    return;
+                }
+            };
+            let id = match db.create_playlist(&name) {
+                Ok(id) => id,
+                Err(error) => {
+                    w.set_lyrics_action_is_error(true);
+                    w.set_lyrics_action_status(
+                        format!("Could not create playlist: {error}").into(),
+                    );
+                    return;
+                }
+            };
+            for path in &paths {
+                let _ = db.playlist_add_track(id, path);
+            }
+            if let Ok(playlists) = db.list_playlists() {
+                w.set_playlists(ModelRc::new(VecModel::from(
+                    playlists
+                        .into_iter()
+                        .map(|p| crate::PlaylistData {
+                            id: p.id as i32,
+                            name: p.name.into(),
+                            track_count: p.track_count as i32,
+                        })
+                        .collect::<Vec<_>>(),
+                )));
+            }
+            if let Ok(mut s) = state.lock() {
+                s.playlist_filter = Some(id);
+                s.playlist_paths = paths.iter().cloned().collect();
+                let (sort_mode, sort_ascending) = (s.sort_mode, s.sort_ascending);
+                s.rebuild_filter(
+                    w.get_search_text().as_str(),
+                    w.get_status_filter(),
+                    sort_mode,
+                    sort_ascending,
+                );
+                publish_filtered_tracks(&w, &s, &loader);
+            }
+            w.set_selected_playlist(id as i32);
+            w.set_lyrics_action_is_busy(false);
+            w.set_lyrics_action_is_error(false);
+            w.set_lyrics_action_sticky(false);
+            w.set_lyrics_action_status(
+                format!("Created playlist {name} with {} track(s)", paths.len()).into(),
+            );
+        });
+    }
+    {
+        // Duplicates banner: move extra copies into _Duplicates folders.
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        let loader = Arc::clone(art_loader);
+        window.on_resolve_duplicates(move || {
+            let Some(w) = weak.upgrade() else { return };
+            w.set_lyrics_action_is_busy(true);
+            w.set_lyrics_action_is_error(false);
+            w.set_lyrics_action_sticky(false);
+            w.set_lyrics_action_status("Resolving duplicates…".into());
+            let weak2 = w.as_weak();
+            let state2 = Arc::clone(&state);
+            let loader2 = Arc::clone(&loader);
+            std::thread::spawn(move || {
+                let result = open_database().and_then(|db| {
+                    db.resolve_duplicates(false, None)
+                        .map_err(|e| e.to_string())
+                });
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = weak2.upgrade() {
+                        load_library_into_ui(&w, &state2, &loader2);
+                        w.set_lyrics_action_is_busy(false);
+                        match result {
+                            Ok(resolutions) => {
+                                let moved: usize = resolutions.iter().map(|r| r.moved.len()).sum();
+                                w.set_lyrics_action_is_error(false);
+                                w.set_lyrics_action_status(
+                                    format!(
+                                        "Moved {moved} duplicate file(s) into _Duplicates folders"
+                                    )
+                                    .into(),
+                                );
+                            }
+                            Err(error) => {
+                                w.set_lyrics_action_is_error(true);
+                                w.set_lyrics_action_status(
+                                    format!("Duplicate resolve failed: {error}").into(),
+                                );
+                            }
+                        }
+                    }
+                });
+            });
+        });
+    }
 }
 
 pub(crate) fn wire_album_and_artist_views(
@@ -858,7 +1181,11 @@ pub(crate) fn wire_album_and_artist_views(
                     .filter(|(_, t)| t.album == album_name)
                     .map(|(i, t)| {
                         detail_rows.push(i);
-                        track_to_ui(t, track_cover_now(t, &cache))
+                        track_to_ui_with_metadata(
+                            t,
+                            s.metadata.get(&t.audio_path),
+                            track_cover_now(t, &cache),
+                        )
                     })
                     .collect();
                 s.album_detail_tracks = detail_rows;
@@ -918,7 +1245,11 @@ pub(crate) fn wire_album_and_artist_views(
                     .filter(|(_, t)| t.artist == artist_name)
                     .map(|(i, t)| {
                         detail_rows.push(i);
-                        track_to_ui(t, track_cover_now(t, &cache))
+                        track_to_ui_with_metadata(
+                            t,
+                            s.metadata.get(&t.audio_path),
+                            track_cover_now(t, &cache),
+                        )
                     })
                     .collect();
                 s.artist_detail_tracks = detail_rows;

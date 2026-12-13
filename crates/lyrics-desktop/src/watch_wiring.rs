@@ -45,7 +45,7 @@ fn scan_all_directories() -> bool {
     for dir in &dirs {
         if let Ok(result) = lyrics_core::scan_directory_incremental(dir, Some(&existing_map)) {
             if !result.changed_tracks.is_empty() {
-                let _ = db.upsert_tracks(&result.changed_tracks);
+                let _ = db.upsert_scan(&result.changed_tracks, &result.metadata);
                 any_changed = true;
             }
         }

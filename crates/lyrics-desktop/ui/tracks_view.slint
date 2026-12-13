@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { ListView } from "std-widgets.slint";
+import { ListView, ScrollView } from "std-widgets.slint";
 import { CoverTile, FilterChip, IconButton, StatusPill, TextField } from "components.slint";
 
 export struct TrackData {
@@ -15,6 +15,51 @@ export struct TrackData {
     cover: image,
     has-cover: bool,
     is-favorite: bool,
+    genre: string,
+    year: int,
+    bitrate-kbps: int,
+    has-word-timings: bool,
+}
+
+export struct PlaylistData {
+    id: int,
+    name: string,
+    track-count: int,
+}
+
+// One row of the track context menu (right-click popup).
+component ContextMenuItem inherits Rectangle {
+    in property <string> label;
+    in property <bool> accent: false;
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: 30px;
+    border-radius: 6px;
+    background: ta.has-hover
+        ? (root.danger ? Theme.badge-red-bg : Theme.bg-hover)
+        : (root.accent ? Theme.accent-violet-soft : transparent);
+    animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        cross-axis-alignment: center;
+
+        Text {
+            text: root.label;
+            color: root.danger ? Theme.accent-red
+                : (root.accent ? Theme.accent-violet : Theme.text-primary);
+            font-size: 12px;
+            font-weight: root.accent ? 700 : 500;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
 }
 
 export component TracksView inherits Rectangle {
@@ -48,11 +93,18 @@ export component TracksView inherits Rectangle {
     callback identify-track(int);
     callback choose-lyrics(int);
     callback edit-track(int);
+    callback edit-tags(int);
     callback delete-track-lyrics(int);
     callback toggle-favorite(int);
     callback search-changed(string);
     callback filter-changed(int);
     callback sort-changed(int, bool);
+    callback playlist-changed(int);
+    callback add-to-queue(int);
+    callback create-playlist-from-filter();
+    callback resolve-duplicates();
+    in-out property <[PlaylistData]> playlists: [];
+    in-out property <int> selected-playlist: -1;
 
     in-out property <bool> focus-pending: false;
     changed focus-pending => {
@@ -70,12 +122,22 @@ export component TracksView inherits Rectangle {
 
     private property <bool> sort-menu-open: false;
     private property <bool> platform-menu-open: false;
+    // Context-menu position, set by a row's right-click handler and read by
+    // that row's PopupWindow (see the note at the row_touchArea).
+    private property <length> ctx-menu-x: 8px;
+    private property <length> ctx-menu-y: 8px;
+    private property <bool> playlist-menu-open: false;
     function sort-label() -> string {
         let field = root.sort-mode == 1 ? "Title"
             : root.sort-mode == 2 ? "Artist"
             : root.sort-mode == 3 ? "Album"
             : root.sort-mode == 4 ? "Duration"
             : root.sort-mode == 5 ? "Status"
+            : root.sort-mode == 6 ? "Year"
+            : root.sort-mode == 7 ? "Genre"
+            : root.sort-mode == 8 ? "Bitrate"
+            : root.sort-mode == 9 ? "File size"
+            : root.sort-mode == 10 ? "Plays"
             : "Library order";
         if root.sort-mode == 0 {
             return "Sort: " + field;
@@ -116,9 +178,10 @@ export component TracksView inherits Rectangle {
     private property <length> row-padding: 14px;
     private property <length> column-gap: 12px;
     private property <length> status-column: 130px;
-    private property <length> action-column: 238px;
+    // Duration (38px) + 8 icon buttons (26px) + 8 gaps (6px) = 294px.
+    private property <length> action-column: 296px;
 
-    private property <[string]> filter-labels: ["All", "Missing", "Plain", "Synced", "Audit", "Favorites", "Recent", "Duplicates"];
+    private property <[string]> filter-labels: ["All", "Missing", "Plain", "Synced", "Audit", "Favorites", "Recent", "Duplicates", "Word-Sync", "Lossless"];
     private property <bool> filtered: root.search-text != "" || root.status-filter != 0;
 
     background: Theme.bg-primary;
@@ -140,7 +203,7 @@ export component TracksView inherits Rectangle {
             height: 34px;
 
             search_field := TextField {
-                width: 300px;
+                width: root.width < 1100px ? 185px : 300px;
                 placeholder: "Search tracks, artists, albums...";
                 with-search-icon: true;
                 text <=> root.search-text;
@@ -254,6 +317,48 @@ export component TracksView inherits Rectangle {
                         }
                     }
                 }
+
+                // Playlist selector: restricts the list (and queue) to one
+                // saved playlist; -1 means the whole library.
+                Rectangle {
+                    height: 28px;
+                    y: (parent.height - self.height) / 2;
+                    background: playlist_btn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                    border-radius: Theme.radius-sm;
+                    border-width: 1px;
+                    border-color: playlist_btn_ta.has-hover ? Theme.stroke-strong : Theme.stroke-soft;
+                    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+                    playlist_btn_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.playlist-menu-open = !root.playlist-menu-open;
+                            root.sort-menu-open = false;
+                            root.platform-menu-open = false;
+                        }
+                    }
+                    HorizontalLayout {
+                        padding-left: 11px;
+                        padding-right: 11px;
+                        spacing: 7px;
+                        alignment: center;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: "☰";
+                            color: root.selected-playlist == -1 ? Theme.text-dim : Theme.accent-violet;
+                            font-size: 11px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: "Playlist";
+                            color: Theme.text-primary;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
             }
 
             // Summary pill. Capped so a long summary elides instead of pushing
@@ -280,6 +385,53 @@ export component TracksView inherits Rectangle {
                         vertical-alignment: center;
                         overflow: elide;
                         min-width: 0px;
+                    }
+                }
+            }
+        }
+
+        // Duplicates resolver banner (only with the Duplicates filter on).
+        if root.status-filter == 7: Rectangle {
+            height: 30px;
+            border-radius: Theme.radius-sm;
+            background: Theme.bg-card;
+            border-width: 1px;
+            border-color: Theme.stroke-soft;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 8px;
+                spacing: 10px;
+                alignment: space-between;
+                cross-axis-alignment: center;
+
+                Text {
+                    text: "Same recording in multiple copies — resolving moves extras into _Duplicates folders (keeper stays).";
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    min-width: 0px;
+                }
+
+                Rectangle {
+                    width: 150px;
+                    height: 22px;
+                    border-radius: 11px;
+                    background: dup_ta.has-hover ? Theme.accent-violet-hover : Theme.accent-violet;
+
+                    Text {
+                        text: "Resolve duplicates…";
+                        color: Theme.text-on-accent;
+                        font-size: 11px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    dup_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.resolve-duplicates(); }
                     }
                 }
             }
@@ -441,6 +593,78 @@ export component TracksView inherits Rectangle {
                 row_ta := TouchArea {
                     mouse-cursor: pointer;
                     clicked => { root.select-track(idx); }
+                    // Right-click opens this row's context menu at the
+                    // pointer, clamped so the menu stays inside the view
+                    // (near the bottom edge it opens upward instead).
+                    pointer-event(event) => {
+                        if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
+                            // NOTE: assigning a sibling PopupWindow's x/y
+                            // directly is rejected by the Slint compiler, so
+                            // the position travels through properties on the
+                            // common ancestor (TracksView root) instead.
+                            let rel-x = self.absolute-position.x - root.absolute-position.x;
+                            let rel-y = self.absolute-position.y - root.absolute-position.y;
+                            root.ctx-menu-x = min(self.mouse-x, max(0px, root.width - rel-x - 240px));
+                            root.ctx-menu-y = min(self.mouse-y, root.height - rel-y - 222px);
+                            ctx_menu.show();
+                        }
+                    }
+                }
+
+                // Per-row context menu. A PopupWindow (not a child overlay)
+                // so the ListView viewport cannot clip it.
+                ctx_menu := PopupWindow {
+                    x: root.ctx-menu-x;
+                    y: root.ctx-menu-y;
+                    width: 232px;
+                    height: track.status != "missing" ? 214px : 182px;
+                    // close-policy defaults to close-on-click for popups.
+
+                    Rectangle {
+                        width: 100%;
+                        height: 100%;
+                        background: Theme.bg-dialog;
+                        border-radius: Theme.radius-md;
+                        border-width: 1px;
+                        border-color: Theme.stroke-strong;
+                        drop-shadow-blur: 18px;
+                        drop-shadow-color: Theme.shadow-strong;
+
+                        VerticalLayout {
+                            padding: 6px;
+                            spacing: 2px;
+
+                            ContextMenuItem {
+                                label: "Play";
+                                clicked => { root.play-track(idx); ctx_menu.close(); }
+                            }
+                            ContextMenuItem {
+                                label: "Edit Tags…";
+                                accent: true;
+                                clicked => { root.edit-tags(idx); ctx_menu.close(); }
+                            }
+                            ContextMenuItem {
+                                label: "Edit Lyrics";
+                                clicked => { root.edit-track(idx); ctx_menu.close(); }
+                            }
+                            ContextMenuItem {
+                                label: root.fetch-tooltip();
+                                clicked => { root.fetch-track(idx); ctx_menu.close(); }
+                            }
+                            ContextMenuItem {
+                                label: root.search-tooltip();
+                                clicked => { root.choose-lyrics(idx); ctx_menu.close(); }
+                            }
+
+                            Rectangle { height: 1px; background: Theme.divider; }
+
+                            if track.status != "missing": ContextMenuItem {
+                                label: "Delete Lyrics";
+                                danger: true;
+                                clicked => { root.delete-track-lyrics(idx); ctx_menu.close(); }
+                            }
+                        }
+                    }
                 }
 
                 HorizontalLayout {
@@ -536,6 +760,17 @@ export component TracksView inherits Rectangle {
                         }
 
                         IconButton {
+                            icon: @image-url("../assets/queue.svg");
+                            button-size: 26px;
+                            icon-size: 12px;
+                            icon-color: Theme.text-muted;
+                            icon-hover-color: Theme.accent-violet-bright;
+                            hover-border: Theme.accent-violet;
+                            tooltip: "Add to play queue";
+                            clicked => { root.add-to-queue(idx); }
+                        }
+
+                        IconButton {
                             icon: @image-url("../assets/search.svg");
                             button-size: 26px;
                             icon-size: 12px;
@@ -568,6 +803,17 @@ export component TracksView inherits Rectangle {
                             clicked => { root.edit-track(idx); }
                         }
 
+                        IconButton {
+                            icon: @image-url("../assets/tag.svg");
+                            button-size: 26px;
+                            icon-size: 12px;
+                            icon-color: Theme.accent-amber;
+                            icon-hover-color: Theme.accent-amber;
+                            hover-border: Theme.accent-amber;
+                            tooltip: "Edit tags";
+                            clicked => { root.edit-tags(idx); }
+                        }
+
                         if track.status != "missing": IconButton {
                             icon: @image-url("../assets/trash.svg");
                             button-size: 26px;
@@ -595,7 +841,7 @@ export component TracksView inherits Rectangle {
         x: 16px;
         y: 96px;
         width: 248px;
-        height: 300px;
+        height: 440px;
         z: 100;
         background: Theme.bg-dialog;
         border-radius: Theme.radius-md;
@@ -623,7 +869,12 @@ export component TracksView inherits Rectangle {
                 { mode: 2, label: "Artist" },
                 { mode: 3, label: "Album" },
                 { mode: 4, label: "Duration" },
-                { mode: 5, label: "Lyrics status" }
+                { mode: 5, label: "Lyrics status" },
+                { mode: 6, label: "Year" },
+                { mode: 7, label: "Genre" },
+                { mode: 8, label: "Bitrate" },
+                { mode: 9, label: "File size" },
+                { mode: 10, label: "Plays" }
             ]: Rectangle {
                 height: 32px;
                 border-radius: 6px;
@@ -724,6 +975,143 @@ export component TracksView inherits Rectangle {
                             root.sort-ascending = false;
                             root.sort-menu-open = false;
                             root.sort-changed(root.sort-mode, false);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Playlist menu. Sits below the Playlist button, above the list.
+    if root.playlist-menu-open: TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.playlist-menu-open = false; }
+    }
+
+    if root.playlist-menu-open: Rectangle {
+        x: 340px;
+        y: 96px;
+        width: 260px;
+        height: 300px;
+        z: 100;
+        background: Theme.bg-dialog;
+        border-radius: Theme.radius-md;
+        border-width: 1px;
+        border-color: Theme.stroke-strong;
+        drop-shadow-blur: 18px;
+        drop-shadow-color: Theme.shadow-strong;
+
+        VerticalLayout {
+            padding: 8px;
+            spacing: 2px;
+
+            Text {
+                text: "PLAYLIST";
+                color: Theme.text-dim;
+                font-size: 9px;
+                font-weight: 700;
+                letter-spacing: 0.6px;
+            }
+
+            Rectangle {
+                height: 32px;
+                border-radius: 6px;
+                background: root.selected-playlist == -1 ? Theme.accent-violet-soft : (pl_all_ta.has-hover ? Theme.bg-hover : transparent);
+
+                pl_all_ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.selected-playlist = -1;
+                        root.playlist-menu-open = false;
+                        root.playlist-changed(-1);
+                    }
+                }
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    alignment: space-between;
+                    cross-axis-alignment: center;
+                    Text {
+                        text: "All tracks";
+                        color: root.selected-playlist == -1 ? Theme.accent-violet : Theme.text-primary;
+                        font-size: 12px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    if root.selected-playlist == -1: Text {
+                        text: "✓";
+                        color: Theme.accent-violet;
+                        font-size: 12px;
+                        font-weight: 800;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 30px;
+                border-radius: 6px;
+                background: pl_new_ta.has-hover ? Theme.bg-hover : transparent;
+
+                pl_new_ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.playlist-menu-open = false;
+                        root.create-playlist-from-filter();
+                    }
+                }
+
+                Text {
+                    text: "+ New playlist from current filter";
+                    color: Theme.accent-violet;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    x: 10px;
+                }
+            }
+
+            ScrollView {
+                vertical-stretch: 1;
+                VerticalLayout {
+                    spacing: 2px;
+                    for playlist in root.playlists: Rectangle {
+                        height: 32px;
+                        border-radius: 6px;
+                        background: root.selected-playlist == playlist.id ? Theme.accent-violet-soft : (pl_ta.has-hover ? Theme.bg-hover : transparent);
+
+                        pl_ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.selected-playlist = playlist.id;
+                                root.playlist-menu-open = false;
+                                root.playlist-changed(playlist.id);
+                            }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            alignment: space-between;
+                            cross-axis-alignment: center;
+                            Text {
+                                text: playlist.name + " (" + playlist.track-count + ")";
+                                color: root.selected-playlist == playlist.id ? Theme.accent-violet : Theme.text-primary;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                overflow: elide;
+                                min-width: 0px;
+                            }
+                            if root.selected-playlist == playlist.id: Text {
+                                text: "✓";
+                                color: Theme.accent-violet;
+                                font-size: 12px;
+                                font-weight: 800;
+                                vertical-alignment: center;
+                            }
                         }
                     }
                 }

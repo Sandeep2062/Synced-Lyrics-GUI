@@ -16,6 +16,8 @@ mod lyrics_chooser;
 pub(crate) use lyrics_chooser::*;
 mod lyrics_editor;
 pub(crate) use lyrics_editor::*;
+mod tag_editor;
+pub(crate) use tag_editor::*;
 mod downloads;
 pub(crate) use downloads::*;
 mod health_wiring;
@@ -55,11 +57,39 @@ fn main() -> Result<(), slint::PlatformError> {
     );
     // Files/folders from the command line ("Open with" in the file manager):
     // folders join the library and the first audio file starts playing.
-    let launch_paths: Vec<std::path::PathBuf> = std::env::args_os()
-        .skip(1)
-        .map(std::path::PathBuf::from)
-        .filter(|path| path.exists())
-        .collect();
+    // `--edit-tags <file>` (the shell context-menu verbs on Windows/Linux/
+    // macOS) instead opens that file straight in the tag editor.
+    let mut launch_paths: Vec<std::path::PathBuf> = Vec::new();
+    let mut edit_tags_path: Option<std::path::PathBuf> = None;
+    let mut edit_tags_next = false;
+    for arg in std::env::args_os().skip(1) {
+        let text = arg.to_string_lossy();
+        if edit_tags_next {
+            edit_tags_next = false;
+            let path = std::path::PathBuf::from(&arg);
+            if path.exists() {
+                edit_tags_path = Some(path.clone());
+                launch_paths.push(path);
+            }
+            continue;
+        }
+        if text == "--edit-tags" || text == "--tag-editor" {
+            edit_tags_next = true;
+            continue;
+        }
+        if let Some(rest) = text.strip_prefix("--edit-tags=") {
+            let path = std::path::PathBuf::from(rest);
+            if path.exists() {
+                edit_tags_path = Some(path.clone());
+                launch_paths.push(path);
+            }
+            continue;
+        }
+        let path = std::path::PathBuf::from(&arg);
+        if path.exists() {
+            launch_paths.push(path);
+        }
+    }
     #[cfg(target_os = "linux")]
     linux_desktop::ensure_desktop_integration();
     let window = MainWindow::new()?;
@@ -126,7 +156,18 @@ fn main() -> Result<(), slint::PlatformError> {
     // line (see spawn_launch_import).
     spawn_folder_watcher(&window, &app_state, &art_loader);
     if !launch_paths.is_empty() {
-        spawn_launch_import(&window, &app_state, &art_loader, launch_paths);
+        if let Some(path) = &edit_tags_path {
+            if let Ok(mut guard) = app_state.lock() {
+                guard.pending_tag_path = Some(path.to_string_lossy().into_owned());
+            }
+        }
+        spawn_launch_import(
+            &window,
+            &app_state,
+            &art_loader,
+            launch_paths,
+            edit_tags_path.clone(),
+        );
     }
 
     wire_scan_and_directories(&window, &app_state, &art_loader);
@@ -183,6 +224,10 @@ fn main() -> Result<(), slint::PlatformError> {
     // Dedicated LRCGET-style lyrics editor: edit plain & synced lyrics. Its
     // audition timer must outlive `main` just like the chooser's.
     let _editor_timer = wire_lyrics_editor(&window, &app_state, &audio, &art_loader, &lyric_state);
+
+    // Mp3tag-style tag editor. Its poll timer (for `--edit-tags` launches)
+    // must outlive `main` like the chooser's does.
+    let _tag_editor_timer = wire_tag_editor(&window, &app_state, &audio, &art_loader);
 
     // -----------------------------------------------------------------------
     // Albums and Artists views

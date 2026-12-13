@@ -322,6 +322,10 @@ pub(crate) fn worst_case_tracks(count: usize) -> Vec<TrackData> {
                 },
                 has_cover: idx < COVERED_ROWS,
                 is_favorite: false,
+                genre: SharedString::default(),
+                year: 0,
+                bitrate_kbps: 0,
+                has_word_timings: false,
             }
         })
         .collect()
@@ -1096,7 +1100,7 @@ pub(crate) fn run_snapshot_gate() {
             // View 5b: Settings with an update found. The row gains a second
             // button, which has to fit next to the status text at 960px.
             ui.set_update_available(true);
-            ui.set_updates_status("Version v1.7.0 is available".into());
+            ui.set_updates_status("Version v1.8.0 is available".into());
             let name_settings_update = format!("view-05b-settings-update-{width}");
             let f_settings_update =
                 capture_sized(&name_settings_update, width, height, &mut report);
@@ -1424,6 +1428,49 @@ pub(crate) fn run_snapshot_gate() {
                 &mut report,
             );
             ui.set_editor_open(false);
+
+            // ---------------------------------------------------------------
+            // View 11d: Tag Editor (Mp3tag-style fields + cover)
+            // ---------------------------------------------------------------
+            ui.set_tag_editor_file_name("07 All Melody.mp3".into());
+            ui.set_tag_editor_file_path(
+                "C:\\Music\\Nils Frahm\\All Melody\\07 All Melody.mp3".into(),
+            );
+            ui.set_tag_editor_file_info("MP3 · 17.5 MB · 9:31".into());
+            ui.set_tag_editor_title("All Melody".into());
+            ui.set_tag_editor_artist("Nils Frahm".into());
+            ui.set_tag_editor_album("All Melody".into());
+            ui.set_tag_editor_album_artist("Nils Frahm".into());
+            ui.set_tag_editor_composer("Nils Frahm".into());
+            ui.set_tag_editor_genre("Modern Classical".into());
+            ui.set_tag_editor_year("2018".into());
+            ui.set_tag_editor_track("7/12".into());
+            ui.set_tag_editor_disc("1/1".into());
+            ui.set_tag_editor_comment("Visit http://nilsfrahm.bandcamp.com".into());
+            ui.set_tag_editor_compilation(false);
+            ui.set_tag_editor_cover(sample_cover());
+            ui.set_tag_editor_has_cover(true);
+            ui.set_tag_editor_cover_info("700x700, 77 KB, image/jpeg, Front Cover".into());
+            ui.set_tag_editor_is_dirty(true);
+            ui.set_tag_editor_status_message("Saved successfully! ✓".into());
+            ui.set_tag_editor_status_is_error(false);
+            ui.set_tag_editor_open(true);
+            let name_tags = format!("view-11d-tag-editor-{width}");
+            let f_tags = capture_sized(&name_tags, width, height, &mut report);
+            audit_frame(&f_tags, &name_tags, &mut report);
+            let tags_card_w = 900.min(w.saturating_sub(40));
+            let tags_cx0 = (w.saturating_sub(tags_card_w)) / 2;
+            let tags_cx1 = tags_cx0 + tags_card_w;
+            let tags_card_h = 640.min(h.saturating_sub(40));
+            let tags_cy0 = (h.saturating_sub(tags_card_h)) / 2;
+            let tags_cy1 = tags_cy0 + tags_card_h;
+            f_tags.check_text_outside_container(
+                Rect::new(tags_cx0, tags_cx1, tags_cy0, tags_cy1),
+                30,
+                &format!("[{name_tags}] tag editor card"),
+                &mut report,
+            );
+            ui.set_tag_editor_open(false);
 
             // ---------------------------------------------------------------
             // View 12: Batch Download Dialog (Stage 0 & Stage 1)
@@ -2362,6 +2409,10 @@ mod tests {
                     cover: showcase_cover(index),
                     has_cover: true,
                     is_favorite: false,
+                    genre: SharedString::default(),
+                    year: 0,
+                    bitrate_kbps: 0,
+                    has_word_timings: false,
                 },
             )
             .collect()

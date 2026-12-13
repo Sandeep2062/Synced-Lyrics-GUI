@@ -631,6 +631,17 @@ pub fn download_track_with_options(
         return Ok(DownloadOutcome::Skipped);
     }
 
+    // Word-sync upgrade: a track that already carries word timings needs no
+    // provider queries at all (and spends no quota).
+    if mode == DownloadMode::UpgradeWordSync {
+        if let Ok(existing) = std::fs::read_to_string(&track.lrc_path) {
+            if crate::lrc::has_word_timings(&existing) {
+                emit(DownloadEvent::Skipped);
+                return Ok(DownloadOutcome::Skipped);
+            }
+        }
+    }
+
     if cancelled.load(Ordering::Relaxed) {
         emit(DownloadEvent::Cancelled);
         return Ok(DownloadOutcome::Cancelled);
@@ -741,6 +752,12 @@ pub fn download_track_with_options(
 
     // UpgradePlain mode: require synced lyrics
     if mode == DownloadMode::UpgradePlain && !best.is_synced {
+        return Ok(DownloadOutcome::NotFound);
+    }
+
+    // UpgradeWordSync mode: only a word-timed winner may replace the
+    // existing line-timed/plain lyrics; anything else keeps the file.
+    if mode == DownloadMode::UpgradeWordSync && !best.has_word_timings {
         return Ok(DownloadOutcome::NotFound);
     }
 

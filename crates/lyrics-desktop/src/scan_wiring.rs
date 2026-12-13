@@ -31,7 +31,7 @@ pub(crate) fn spawn_startup_scan(
             for dir in &dirs {
                 if let Ok(res) = scan_directory_incremental(dir, Some(&existing_map)) {
                     if !res.changed_tracks.is_empty() {
-                        let _ = db.upsert_tracks(&res.changed_tracks);
+                        let _ = db.upsert_scan(&res.changed_tracks, &res.metadata);
                         any_changed = true;
                     }
                 }
@@ -105,7 +105,7 @@ pub(crate) fn wire_add_directory(
                 let res = scan_directory_incremental(&folder, Some(&existing_map))
                     .map_err(|e| format!("{e:?}"))?;
                 if !res.changed_tracks.is_empty() {
-                    db.upsert_tracks(&res.changed_tracks)
+                    db.upsert_scan(&res.changed_tracks, &res.metadata)
                         .map_err(|e| e.to_string())?;
                 }
                 Ok(res.all_tracks.len())
@@ -218,7 +218,7 @@ pub(crate) fn wire_refresh(
                 );
 
                 if !res.changed_tracks.is_empty() {
-                    let _ = db.upsert_tracks(&res.changed_tracks);
+                    let _ = db.upsert_scan(&res.changed_tracks, &res.metadata);
                 }
                 Ok(res.all_tracks.len())
             })();
@@ -321,6 +321,7 @@ pub(crate) fn spawn_launch_import(
     app_state: &Arc<Mutex<AppState>>,
     art_loader: &Arc<ArtLoader>,
     paths: Vec<std::path::PathBuf>,
+    suppress_play_for: Option<std::path::PathBuf>,
 ) {
     let mut dirs: Vec<String> = Vec::new();
     let mut play_path: Option<std::path::PathBuf> = None;
@@ -344,7 +345,9 @@ pub(crate) fn spawn_launch_import(
                         .contains(&ext.to_string_lossy().to_ascii_lowercase().as_str())
                 })
                 .unwrap_or(false);
-            if is_audio && play_path.is_none() {
+            // `--edit-tags <file>` launches straight into the tag editor;
+            // that file must not also start playing behind the dialog.
+            if is_audio && play_path.is_none() && suppress_play_for.as_ref() != Some(path) {
                 play_path = Some(path.clone());
             }
         }
@@ -366,7 +369,7 @@ pub(crate) fn spawn_launch_import(
             for dir in &dirs {
                 if let Ok(result) = scan_directory_incremental(dir, Some(&existing_map)) {
                     if !result.changed_tracks.is_empty() {
-                        let _ = db.upsert_tracks(&result.changed_tracks);
+                        let _ = db.upsert_scan(&result.changed_tracks, &result.metadata);
                     }
                 }
             }
