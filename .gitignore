@@ -442,4 +442,11 @@ target/
 .freebuff/
 .kilo/
 
+# Agent/session artifacts (working notes and scratch screenshots)
+.commandcode/
+findings.md
+progress.md
+task_plan.md
+health-*.png
+
 
