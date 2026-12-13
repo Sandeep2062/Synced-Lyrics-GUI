@@ -2,6 +2,7 @@
 
 slint::include_modules!();
 
+mod applog;
 mod art_loader;
 mod audio_source;
 pub(crate) use art_loader::*;
@@ -25,11 +26,14 @@ mod notifications;
 pub(crate) use notifications::*;
 #[cfg(target_os = "linux")]
 mod linux_desktop;
+mod logs_wiring;
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 mod media_keys;
 mod settings_wiring;
 mod update_install;
+mod watch_wiring;
 pub(crate) use settings_wiring::*;
+pub(crate) use watch_wiring::*;
 mod scan_wiring;
 pub(crate) use scan_wiring::*;
 
@@ -44,6 +48,18 @@ use std::sync::{Arc, Mutex};
 
 fn main() -> Result<(), slint::PlatformError> {
     lyrics_core::setup_panic_hook();
+    applog::init();
+    crate::applog_info!(
+        "Synced Lyrics GUI starting (version {})",
+        env!("CARGO_PKG_VERSION")
+    );
+    // Files/folders from the command line ("Open with" in the file manager):
+    // folders join the library and the first audio file starts playing.
+    let launch_paths: Vec<std::path::PathBuf> = std::env::args_os()
+        .skip(1)
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.exists())
+        .collect();
     #[cfg(target_os = "linux")]
     linux_desktop::ensure_desktop_integration();
     let window = MainWindow::new()?;
@@ -69,6 +85,12 @@ fn main() -> Result<(), slint::PlatformError> {
         } else {
             eng.set_volume(settings.volume);
         }
+        let speed = if settings.playback_speed.is_finite() {
+            settings.playback_speed.clamp(0.5, 2.0)
+        } else {
+            1.0
+        };
+        eng.set_speed(speed);
     }
 
     // Load saved library immediately
@@ -78,7 +100,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // folder has been removed) the directory picker opens itself. It stays open
     // after a folder is added so more folders can be added or rescanned, and
     // closes only when the user clicks Done or presses Escape.
-    if window.get_settings_music_dirs().row_count() == 0 {
+    if window.get_settings_music_dirs().row_count() == 0 && launch_paths.is_empty() {
         window.set_directories_open(true);
     }
 
@@ -98,6 +120,14 @@ fn main() -> Result<(), slint::PlatformError> {
         &art_loader,
         &waveform_cache,
     );
+
+    // Watch the library folders so music added by other tools appears
+    // without a manual refresh, and import anything passed on the command
+    // line (see spawn_launch_import).
+    spawn_folder_watcher(&window, &app_state, &art_loader);
+    if !launch_paths.is_empty() {
+        spawn_launch_import(&window, &app_state, &art_loader, launch_paths);
+    }
 
     wire_scan_and_directories(&window, &app_state, &art_loader);
 
@@ -130,6 +160,8 @@ fn main() -> Result<(), slint::PlatformError> {
     // Search and filter
     // -----------------------------------------------------------------------
     wire_search_and_filters(&window, &app_state, &art_loader);
+    wire_favorites(&window, &app_state, &art_loader);
+    crate::logs_wiring::wire_logs_view(&window);
 
     // -----------------------------------------------------------------------
     // Lyrics: synchronization, offsets, clipboard & fixing

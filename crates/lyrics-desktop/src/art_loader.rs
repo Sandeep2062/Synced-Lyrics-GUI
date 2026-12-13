@@ -452,7 +452,7 @@ pub(crate) fn load_thumbnail(
         lyrics_core::extract_cover_art(std::path::Path::new(&job.path))
     })
     .unwrap_or_else(|_| {
-        eprintln!("artwork extraction failed for {}", job.path);
+        crate::applog_warn!("artwork extraction failed for {}", job.path);
         None
     });
 
@@ -858,7 +858,7 @@ pub(crate) mod tests {
     #[test]
     fn a_real_file_yields_thumbnail_pixels() {
         let Ok(path) = std::env::var("LYRICS_TEST_AUDIO") else {
-            eprintln!("skipping: set LYRICS_TEST_AUDIO=<file with artwork> to run");
+            crate::applog_warn!("skipping: set LYRICS_TEST_AUDIO=<file with artwork> to run");
             return;
         };
 

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Synced Lyrics GUI - Linux Package Builder (.deb, .rpm, .AppImage, and portable .tar.gz)
-VERSION="${1:-1.5.0}"
+VERSION="${1:-1.6.0}"
 TARGET_DIR="${2:-target/release}"
 OUTPUT_DIR="${3:-dist}"
 
@@ -21,6 +21,11 @@ if [[ ! -f "${BINARY_PATH}" ]]; then
     echo "Error: Binary not found at ${BINARY_PATH}" >&2
     exit 1
 fi
+CLI_PATH="${TARGET_DIR}/synced-lyrics-cli"
+if [[ ! -f "${CLI_PATH}" ]]; then
+    echo "Error: CLI binary not found at ${CLI_PATH} (build -p lyrics-cli too)" >&2
+    exit 1
+fi
 
 # ---------------------------------------------------------------------------
 # 1. Portable .tar.gz
@@ -30,6 +35,8 @@ PORTABLE_STAGE="${BUILD_DIR}/synced-lyrics-${VERSION}-linux-x86_64"
 mkdir -p "${PORTABLE_STAGE}"
 cp "${BINARY_PATH}" "${PORTABLE_STAGE}/synced-lyrics"
 chmod +x "${PORTABLE_STAGE}/synced-lyrics"
+cp "${CLI_PATH}" "${PORTABLE_STAGE}/synced-lyrics-cli"
+chmod +x "${PORTABLE_STAGE}/synced-lyrics-cli"
 cp packaging/linux/synced-lyrics.desktop "${PORTABLE_STAGE}/"
 cp assets/icon.png "${PORTABLE_STAGE}/synced-lyrics.png"
 cp LICENSE "${PORTABLE_STAGE}/"
@@ -59,6 +66,8 @@ mkdir -p "${DEB_STAGE}/usr/share/doc/synced-lyrics"
 
 cp "${BINARY_PATH}" "${DEB_STAGE}/usr/bin/synced-lyrics"
 chmod +x "${DEB_STAGE}/usr/bin/synced-lyrics"
+cp "${CLI_PATH}" "${DEB_STAGE}/usr/bin/synced-lyrics-cli"
+chmod +x "${DEB_STAGE}/usr/bin/synced-lyrics-cli"
 
 cp packaging/linux/synced-lyrics.desktop "${DEB_STAGE}/usr/share/applications/"
 # The .deb installs /usr/bin/synced-lyrics, so winit/Slint derive an app_id and
@@ -105,6 +114,8 @@ mkdir -p "${RPM_SOURCES}" "${RPM_SPECS}"
 
 cp "${BINARY_PATH}" "${RPM_SOURCES}/synced-lyrics"
 chmod +x "${RPM_SOURCES}/synced-lyrics"
+cp "${CLI_PATH}" "${RPM_SOURCES}/synced-lyrics-cli"
+chmod +x "${RPM_SOURCES}/synced-lyrics-cli"
 cp packaging/linux/synced-lyrics.desktop "${RPM_SOURCES}/synced-lyrics.desktop"
 # The RPM installs /usr/bin/synced-lyrics, so the desktop entry must advertise
 # the matching app_id / WM_CLASS for the dock to associate the running window.
@@ -138,6 +149,7 @@ mkdir -p %{buildroot}/usr/share/applications
 mkdir -p %{buildroot}/usr/share/icons/hicolor/512x512/apps
 mkdir -p %{buildroot}/usr/share/doc/synced-lyrics
 install -m 0755 %{_sourcedir}/synced-lyrics %{buildroot}/usr/bin/synced-lyrics
+install -m 0755 %{_sourcedir}/synced-lyrics-cli %{buildroot}/usr/bin/synced-lyrics-cli
 install -m 0644 %{_sourcedir}/synced-lyrics.desktop %{buildroot}/usr/share/applications/synced-lyrics.desktop
 install -m 0644 %{_sourcedir}/synced-lyrics.png %{buildroot}/usr/share/icons/hicolor/512x512/apps/synced-lyrics.png
 install -m 0644 %{_sourcedir}/LICENSE %{buildroot}/usr/share/doc/synced-lyrics/LICENSE
@@ -145,6 +157,7 @@ install -m 0644 %{_sourcedir}/README.md %{buildroot}/usr/share/doc/synced-lyrics
 
 %files
 /usr/bin/synced-lyrics
+/usr/bin/synced-lyrics-cli
 /usr/share/applications/synced-lyrics.desktop
 /usr/share/icons/hicolor/512x512/apps/synced-lyrics.png
 /usr/share/doc/synced-lyrics/LICENSE
@@ -178,6 +191,8 @@ mkdir -p "${APP_DIR}/usr/share/icons/hicolor/512x512/apps"
 # name working for anyone who looks for it.
 cp "${BINARY_PATH}" "${APP_DIR}/usr/bin/synced-lyrics"
 chmod +x "${APP_DIR}/usr/bin/synced-lyrics"
+cp "${CLI_PATH}" "${APP_DIR}/usr/bin/synced-lyrics-cli"
+chmod +x "${APP_DIR}/usr/bin/synced-lyrics-cli"
 ln -sf synced-lyrics "${APP_DIR}/usr/bin/lyrics-desktop"
 cp packaging/linux/synced-lyrics.desktop "${APP_DIR}/synced-lyrics.desktop"
 cp packaging/linux/synced-lyrics.desktop "${APP_DIR}/usr/share/applications/synced-lyrics.desktop"

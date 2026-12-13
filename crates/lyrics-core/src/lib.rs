@@ -22,14 +22,20 @@ pub use art::{
     ThumbnailStore, THUMBNAIL_MAX_PX,
 };
 pub use audio::{AudioEngine, WaveformStore};
-pub use config::{app_data_dir, load_settings, save_settings, AppSettings, ConfigError};
-pub use db::{BatchJobItemDraft, BatchJobItemRecord, BatchJobRecord, LibraryDb, RepositoryError};
+pub use config::{
+    app_data_dir, app_log_path, library_db_path, load_settings, panic_log_path, save_settings,
+    AppSettings, ConfigError,
+};
+pub use db::{
+    BatchJobItemDraft, BatchJobItemRecord, BatchJobRecord, HistoryEntry, LibraryDb, RepositoryError,
+};
 pub use diff::{compute_line_diff, generate_unified_diff, DiffLine, DiffLineType};
 pub use download::{
-    collect_all_candidates, collect_all_candidates_with_events, download_track,
-    download_track_dry_run, download_track_with_options, provider_cooldown_summary,
-    provider_quota_snapshots, DownloadError, DownloadEvent, DownloadOptions, DownloadOutcome,
-    ProviderQuotaSnapshot, ScoredCandidate,
+    collect_all_candidates, collect_all_candidates_with_events,
+    collect_all_candidates_with_preference, download_track, download_track_dry_run,
+    download_track_with_options, provider_cooldown_summary, provider_quota_snapshots,
+    DownloadError, DownloadEvent, DownloadOptions, DownloadOutcome, ProviderQuotaSnapshot,
+    ScoredCandidate,
 };
 pub use fs::{backup_lyrics_file, write_atomic, write_atomic_with_backup, FileStoreError};
 pub use golden::{
@@ -47,9 +53,10 @@ pub use identify::{
     TagWriteError,
 };
 pub use lrc::{
-    apply_offset_tag, audit_lrc, find_active_line_index, find_active_word_index, is_synced,
-    parse_lines, parse_metadata, parse_timestamps, rewrite_timestamps_with_offset, titles_match,
-    LrcAuditReport, LrcIssue, LrcLine, LrcMetadata, LrcWord,
+    apply_offset_tag, audit_lrc, find_active_line_index, find_active_word_index, has_word_timings,
+    is_synced, parse_lines, parse_metadata, parse_timestamps, qrc_to_enhanced_lrc,
+    rewrite_timestamps_with_offset, titles_match, ttml_to_enhanced_lrc, LrcAuditReport, LrcIssue,
+    LrcLine, LrcMetadata, LrcWord,
 };
 pub use matching::{
     clean_title, normalize_title, score_candidate, score_duration, similarity, Candidate,
@@ -57,18 +64,24 @@ pub use matching::{
 };
 pub use model::{DownloadMode, LyricsStatus, Track};
 pub use panic_hook::{log_panic_to_dir, setup_panic_hook};
+pub use providers::amll::AmllProvider;
+pub use providers::betterlyrics::BetterLyricsProvider;
 pub use providers::genius::GeniusProvider;
 pub use providers::lrclib::LrclibProvider;
+pub use providers::lrcmux::LrcmuxProvider;
 pub use providers::megalobiz::MegalobizProvider;
 pub use providers::musixmatch::MusixmatchProvider;
 pub use providers::netease::NeteaseProvider;
+pub use providers::qqmusic::QqMusicProvider;
+pub use providers::unison::UnisonProvider;
 pub use providers::{LyricsProvider, ProviderError, ProviderLyrics, ProviderName};
 pub use rate_limiter::{
     AdaptiveRateLimiter, PersistedQuotaState, QuotaStatus, RateLimitConfig, WaitOutcome,
 };
 pub use scanner::{
-    collect_audio_paths, scan_audio_paths_incremental, scan_directory, scan_directory_incremental,
-    scan_directory_incremental_with_progress, IncrementalScanResult, ScanError, ScanSummary,
+    collect_audio_paths, embedded_lyrics, scan_audio_paths_incremental, scan_directory,
+    scan_directory_incremental, scan_directory_incremental_with_progress, IncrementalScanResult,
+    ScanError, ScanSummary,
 };
 
 /// Helper trait to acquire a `Mutex` guard, recovering the data even if the mutex

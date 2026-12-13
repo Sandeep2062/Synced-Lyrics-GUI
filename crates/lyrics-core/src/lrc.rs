@@ -259,6 +259,252 @@ pub fn parse_enhanced_words(
     }
 }
 
+/// Format milliseconds as an LRC centisecond timestamp body (`mm:ss.xx`),
+/// rounding to the nearest centisecond.
+pub(crate) fn cs_timestamp(ms: u64) -> String {
+    let cs = (ms + 5) / 10;
+    format!("{:02}:{:02}.{:02}", cs / 6000, (cs % 6000) / 100, cs % 100)
+}
+
+/// Parse a TTML time expression (`27.395`, `00:27.395`, `00:00:27.395`,
+/// optional trailing `s`) into milliseconds.
+fn parse_ttml_ms(value: &str) -> Option<u64> {
+    let value = value.trim().trim_end_matches('s');
+    let mut parts = value.split(':');
+    let last = parts.next_back()?;
+    let mut seconds: f64 = last.parse().ok()?;
+    for part in parts {
+        seconds = seconds * 60.0 + part.parse::<f64>().ok()?;
+    }
+    if seconds < 0.0 || !seconds.is_finite() {
+        return None;
+    }
+    Some((seconds * 1000.0).round() as u64)
+}
+
+fn xml_attr<'a>(attrs: &'a str, name: &str) -> Option<&'a str> {
+    let needle = format!("{name}=\"");
+    let start = attrs.find(&needle)? + needle.len();
+    let rest = &attrs[start..];
+    let end = rest.find('"')?;
+    Some(&rest[..end])
+}
+
+fn xml_unescape(text: &str) -> String {
+    if !text.contains('&') {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    loop {
+        let Some(amp) = rest.find('&') else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..amp]);
+        let tail = &rest[amp..];
+        let Some(semi) = tail.find(';') else {
+            out.push_str(tail);
+            break;
+        };
+        let entity = &tail[1..semi];
+        let decoded = match entity {
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "amp" => Some('&'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            _ => {
+                let code = if let Some(hex) = entity.strip_prefix("#x") {
+                    u32::from_str_radix(hex, 16).ok()
+                } else if let Some(dec) = entity.strip_prefix('#') {
+                    dec.parse().ok()
+                } else {
+                    None
+                };
+                code.and_then(char::from_u32)
+            }
+        };
+        match decoded {
+            Some(c) => {
+                out.push(c);
+                rest = &tail[semi + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &tail[1..];
+            }
+        }
+    }
+    out
+}
+
+/// Convert Apple-style TTML lyrics (`<p begin><span begin>word</span>…`)
+/// into enhanced LRC (`[mm:ss.xx]<mm:ss.xx>word …`) so the existing
+/// word-highlighting pipeline can consume word-synced sources (Better
+/// Lyrics, AMLL, Unison) without a TTML renderer. Returns `None` when no
+/// timed lines are found.
+pub fn ttml_to_enhanced_lrc(ttml: &str) -> Option<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut idx = 0usize;
+    while let Some(rel) = ttml[idx..].find("<p ") {
+        let p = idx + rel;
+        let Some(gt_rel) = ttml[p..].find('>') else {
+            break;
+        };
+        let gt = p + gt_rel;
+        let attrs = &ttml[p + 2..gt];
+        let inner_start = gt + 1;
+        let Some(close_rel) = ttml[inner_start..].find("</p>") else {
+            break;
+        };
+        let inner = &ttml[inner_start..inner_start + close_rel];
+        idx = inner_start + close_rel + 4;
+
+        let Some(line_ms) = xml_attr(attrs, "begin").and_then(parse_ttml_ms) else {
+            continue;
+        };
+
+        // Collect (start_ms, text) words; bare text between spans (usually
+        // a space) attaches to the previous word, mirroring TTML's own
+        // whitespace-between-spans rule.
+        let mut words: Vec<(u64, String)> = Vec::new();
+        let mut pos = 0usize;
+        while pos < inner.len() {
+            let rest = &inner[pos..];
+            if let Some(span_rel) = rest.strip_prefix("<span") {
+                let Some(tag_rel) = span_rel.find('>') else {
+                    break;
+                };
+                let span_attrs = span_rel;
+                let text_start = pos + 5 + tag_rel + 1;
+                let Some(end_rel) = inner[text_start..].find("</span>") else {
+                    break;
+                };
+                let word_ms = xml_attr(&span_attrs[..tag_rel], "begin")
+                    .and_then(parse_ttml_ms)
+                    .unwrap_or(line_ms);
+                let text = xml_unescape(&inner[text_start..text_start + end_rel]);
+                words.push((word_ms, text));
+                pos = text_start + end_rel + 7;
+            } else if rest.starts_with('<') {
+                match rest.find('>') {
+                    Some(tag_rel) => pos += tag_rel + 1,
+                    None => break,
+                }
+            } else {
+                let next = rest.find('<').unwrap_or(rest.len());
+                let text = xml_unescape(&rest[..next]);
+                if let Some(last) = words.last_mut() {
+                    last.1.push_str(&text);
+                } else if !text.trim().is_empty() {
+                    words.push((line_ms, text));
+                }
+                pos += next;
+            }
+        }
+
+        if words.is_empty() {
+            // Span-less line (rare): fall back to its plain text content.
+            let mut plain = String::new();
+            let mut rest = inner;
+            while let Some(lt) = rest.find('<') {
+                plain.push_str(&xml_unescape(&rest[..lt]));
+                match rest[lt..].find('>') {
+                    Some(gt_rel) => rest = &rest[lt + gt_rel + 1..],
+                    None => break,
+                }
+            }
+            plain.push_str(&xml_unescape(rest));
+            let plain = plain.trim();
+            if !plain.is_empty() {
+                out.push(format!("[{}]{}", cs_timestamp(line_ms), plain));
+            }
+            continue;
+        }
+
+        let mut line = format!("[{}]", cs_timestamp(line_ms));
+        for (word_ms, text) in &words {
+            line.push_str(&format!("<{}>{}", cs_timestamp(*word_ms), text));
+        }
+        out.push(line);
+    }
+
+    if out.is_empty() {
+        None
+    } else {
+        Some(out.join("\n"))
+    }
+}
+
+/// Convert QQ Music QRC lyrics (`[start,duration]word(s,d) word(s,d)…`)
+/// into enhanced LRC. Plain LRC timestamp lines pass through unchanged, so
+/// QQ's plain-LRC responses work too. Returns `None` when no lyric lines
+/// are found.
+pub fn qrc_to_enhanced_lrc(text: &str) -> Option<String> {
+    let mut out: Vec<String> = Vec::new();
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if !line.starts_with('[') {
+            continue;
+        }
+        let Some(close) = line.find(']') else {
+            continue;
+        };
+        let header = &line[1..close];
+        let content = &line[close + 1..];
+
+        if let Some((start, _dur)) = header.split_once(',') {
+            // QRC line: [startMs,durMs] followed by word(s,dur) segments.
+            let Ok(line_ms) = start.trim().parse::<u64>() else {
+                continue;
+            };
+            // Segments are `text(startMs,durMs)` back to back; a segment
+            // whose text is a single space is the inter-word gap.
+            let mut words: Vec<(u64, String)> = Vec::new();
+            let mut rest = content;
+            while let Some(paren) = rest.find('(') {
+                let text = &rest[..paren];
+                let after = &rest[paren + 1..];
+                let Some(close_paren) = after.find(')') else {
+                    break;
+                };
+                if let Some((word_start, _)) = after[..close_paren].split_once(',') {
+                    if let Ok(ms) = word_start.trim().parse::<u64>() {
+                        words.push((ms, text.to_string()));
+                    }
+                }
+                rest = &after[close_paren + 1..];
+            }
+            if !rest.is_empty() {
+                if let Some(last) = words.last_mut() {
+                    last.1.push_str(rest);
+                }
+            }
+            let mut result = format!("[{}]", cs_timestamp(line_ms));
+            for (ms, text) in &words {
+                result.push_str(&format!("<{}>{}", cs_timestamp(*ms), text));
+            }
+            if result.len() > "[00:00.00]".len() {
+                out.push(result);
+            }
+        } else if header.contains(':') {
+            // Already an LRC timestamp line ([mm:ss.xx]text): keep as-is.
+            // Metadata lines ([ti:]/[ar:]/[offset:]) are dropped.
+            let first = header.split(':').next().unwrap_or("");
+            if first.chars().all(|c| c.is_ascii_digit()) && !content.is_empty() {
+                out.push(line.to_string());
+            }
+        }
+    }
+
+    if out.is_empty() {
+        None
+    } else {
+        Some(out.join("\n"))
+    }
+}
+
 /// Find active line index using binary search ($O(\log N)$).
 /// Returns -1 if no line has started yet or if lines is empty.
 pub fn find_active_line_index(lines: &[LrcLine], current_time: f64) -> i32 {
@@ -342,6 +588,17 @@ pub fn parse_lines(text: &str) -> Vec<LrcLine> {
 
 pub fn is_synced(text: &str) -> bool {
     parse_timestamps(text).len() >= 3
+}
+
+/// Whether the text carries real per-word timings (enhanced LRC `<mm:ss.xx>`
+/// tags), as opposed to plain line timestamps. Requires at least two lines
+/// with two or more timed words so a stray tag cannot qualify a whole file.
+pub fn has_word_timings(text: &str) -> bool {
+    parse_lines(text)
+        .iter()
+        .filter(|line| line.words.len() >= 2)
+        .count()
+        >= 2
 }
 
 pub use crate::matching::{normalize_title, similarity, titles_match};
@@ -1417,5 +1674,60 @@ mod tests {
         // Line with unicode before offset
         let res3 = apply_offset_tag("　[offset: 100]\n[00:01.00] test", 0.2);
         assert!(!res3.is_empty());
+    }
+
+    #[test]
+    fn converts_ttml_word_spans_to_enhanced_lrc() {
+        // Shape copied from a real Better Lyrics / AMLL payload.
+        let ttml = r#"<tt xmlns="http://www.w3.org/ns/ttml"><body><div>
+        <p begin="27.395" end="28.960"><span begin="27.395" end="27.549">I</span> <span begin="27.549" end="27.740">been</span> <span begin="27.740" end="28.077">tryna</span> <span begin="28.077" end="28.960">call</span></p>
+        <p begin="30.189" end="32.529"><span begin="30.189" end="30.396">I've</span> <span begin="30.396" end="30.642">been</span> <span begin="30.642" end="30.799">on</span></p>
+        </div></body></tt>"#;
+        let converted = ttml_to_enhanced_lrc(ttml).expect("ttml converts");
+        assert_eq!(
+            converted,
+            "[00:27.40]<00:27.40>I <00:27.55>been <00:27.74>tryna <00:28.08>call\n\
+             [00:30.19]<00:30.19>I've <00:30.40>been <00:30.64>on"
+        );
+        // And the result round-trips through the normal LRC parser.
+        let lines = parse_lines(&converted);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].words.len(), 4);
+        assert_eq!(lines[0].words[1].text, "been");
+    }
+
+    #[test]
+    fn ttml_entities_and_spanless_lines() {
+        let ttml = "<p begin=\"1.000\" end=\"2.000\">Tom &amp; Jerry</p>\
+                    <p begin=\"3.500\" end=\"4.000\"><span begin=\"3.500\">a &lt;tag&gt;</span></p>";
+        let converted = ttml_to_enhanced_lrc(ttml).expect("ttml converts");
+        assert_eq!(
+            converted,
+            "[00:01.00]<00:01.00>Tom & Jerry\n[00:03.50]<00:03.50>a <tag>"
+        );
+        assert!(ttml_to_enhanced_lrc("<tt></tt>").is_none());
+        assert!(ttml_to_enhanced_lrc("").is_none());
+    }
+
+    #[test]
+    fn converts_qrc_word_segments_to_enhanced_lrc() {
+        // Shape copied from a real QQ lyric payload.
+        let qrc = "[ti:Blinding Lights]\n[offset:0]\n\
+            [0,4690]Blinding(0,521) (521,521)Lights(1042,521) (1563,521)-(2084,521)\n\
+            [4690,2000]I've(4690,300) been(4990,300)";
+        let converted = qrc_to_enhanced_lrc(qrc).expect("qrc converts");
+        assert_eq!(
+            converted,
+            "[00:00.00]<00:00.00>Blinding<00:00.52> <00:01.04>Lights<00:01.56> <00:02.08>-\n\
+             [00:04.69]<00:04.69>I've<00:04.99> been"
+        );
+    }
+
+    #[test]
+    fn qrc_passes_plain_lrc_through_and_skips_metadata() {
+        let lrc = "[ti:Song]\n[ar:Artist]\n[00:04.69]first line\n[00:09.38]second";
+        let converted = qrc_to_enhanced_lrc(lrc).expect("lrc passes through");
+        assert_eq!(converted, "[00:04.69]first line\n[00:09.38]second");
+        assert!(qrc_to_enhanced_lrc("[ti:only metadata]").is_none());
     }
 }

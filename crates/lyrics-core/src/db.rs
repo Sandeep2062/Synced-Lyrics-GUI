@@ -9,6 +9,8 @@ use thiserror::Error;
 pub enum RepositoryError {
     #[error("database operation failed: {0}")]
     Sql(#[from] rusqlite::Error),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -51,6 +53,19 @@ pub struct BatchJobItemDraft {
     pub album: String,
     pub issue_reason: Option<String>,
     pub diff_preview: Option<String>,
+}
+
+/// One row of the `history` table joined with its track metadata, for the
+/// Logs view and diagnostics export.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub audio_path: String,
+    pub artist: String,
+    pub title: String,
+    pub action: String,
+    pub provider: Option<String>,
+    pub details: String,
+    pub created_at: f64,
 }
 
 pub struct LibraryDb {
@@ -347,6 +362,103 @@ impl LibraryDb {
         Ok(entries)
     }
 
+    /// History rows (newest first) with the track's current artist/title, so
+    /// log views never have to re-derive display strings from raw paths.
+    pub fn history_entries(&self, limit: usize) -> Result<Vec<HistoryEntry>, RepositoryError> {
+        let mut statement = self.connection.prepare(
+            "SELECT h.audio_path, COALESCE(t.artist, ''), COALESCE(t.title, ''),
+                    h.action, h.provider, h.details, h.created_at
+             FROM history h LEFT JOIN tracks t ON t.audio_path = h.audio_path
+             ORDER BY h.created_at DESC, h.id DESC LIMIT ?1",
+        )?;
+        let entries = statement
+            .query_map(params![limit as i64], |row| {
+                Ok(HistoryEntry {
+                    audio_path: row.get(0)?,
+                    artist: row.get(1)?,
+                    title: row.get(2)?,
+                    action: row.get(3)?,
+                    provider: row.get(4)?,
+                    details: row.get(5)?,
+                    created_at: row.get(6)?,
+                })
+            })?
+            .collect::<Result<Vec<HistoryEntry>, _>>()?;
+        Ok(entries)
+    }
+
+    /// `PRAGMA integrity_check` result ("ok" for a healthy database).
+    pub fn integrity_check(&self) -> Result<String, RepositoryError> {
+        let mut statement = self.connection.prepare("PRAGMA integrity_check")?;
+        let result: String = statement.query_row([], |row| row.get(0))?;
+        Ok(result)
+    }
+
+    /// Consistent single-file backup of the whole database via `VACUUM INTO`.
+    /// Safe while the app is running (unlike copying the WAL files by hand).
+    /// The destination's parent directory is created; an existing file there
+    /// is replaced by SQLite.
+    pub fn backup_to(&self, destination: &Path) -> Result<(), RepositoryError> {
+        if let Some(parent) = destination.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let literal = destination.to_string_lossy().replace('\'', "''");
+        self.connection
+            .execute_batch(&format!("VACUUM INTO '{literal}'"))?;
+        Ok(())
+    }
+
+    /// Mark or unmark a track as a favorite. The row is the user's explicit
+    /// choice, so it is keyed by path and survives rescans untouched.
+    pub fn set_favorite(&self, audio_path: &str, favorite: bool) -> Result<(), RepositoryError> {
+        if favorite {
+            self.connection.execute(
+                "INSERT OR IGNORE INTO favorites (audio_path) VALUES (?1)",
+                params![audio_path],
+            )?;
+        } else {
+            self.connection.execute(
+                "DELETE FROM favorites WHERE audio_path = ?1",
+                params![audio_path],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Every favorited audio path, in the order they were favorited.
+    pub fn favorite_paths(&self) -> Result<Vec<String>, RepositoryError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT audio_path FROM favorites ORDER BY created_at, audio_path")?;
+        let paths = statement
+            .query_map([], |row| row.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        Ok(paths)
+    }
+
+    /// Record that a track was played, for the Recently Played filter.
+    pub fn record_play(&self, audio_path: &str) -> Result<(), RepositoryError> {
+        self.add_history(audio_path, "play", None, "")
+    }
+
+    /// Distinct recently played paths, most recent first. The same song
+    /// played ten times in a row appears once, at its latest position.
+    pub fn recent_played_paths(&self, limit: usize) -> Result<Vec<String>, RepositoryError> {
+        let mut statement = self.connection.prepare(
+            "SELECT audio_path, MAX(created_at) AS last_played, MAX(id) AS last_id
+             FROM history WHERE action = 'play'
+             GROUP BY audio_path
+             ORDER BY last_played DESC, last_id DESC
+             LIMIT ?1",
+        )?;
+        let paths = statement
+            .query_map(params![limit as i64], |row| row.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        Ok(paths)
+    }
+
     pub fn cached_lyrics(
         &self,
         audio_path: &str,
@@ -632,6 +744,8 @@ impl LibraryDb {
         self.connection.execute_batch(
             "PRAGMA foreign_keys = ON;
              PRAGMA journal_mode = WAL;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA synchronous = NORMAL;
              CREATE TABLE IF NOT EXISTS directories (
                  path TEXT PRIMARY KEY,
                  added_at INTEGER NOT NULL
@@ -665,7 +779,11 @@ impl LibraryDb {
                  details TEXT,
                  created_at INTEGER NOT NULL DEFAULT (unixepoch())
              );
-             CREATE TABLE IF NOT EXISTS lyrics_cache (
+             CREATE TABLE IF NOT EXISTS favorites (
+                audio_path TEXT PRIMARY KEY,
+                created_at INTEGER NOT NULL DEFAULT (unixepoch())
+            );
+            CREATE TABLE IF NOT EXISTS lyrics_cache (
                  audio_path TEXT NOT NULL,
                  provider TEXT NOT NULL,
                  synced TEXT,
@@ -1131,5 +1249,61 @@ mod tests {
         assert_eq!(logs.len(), 2);
         assert_eq!(logs[0].provider.as_deref(), Some("Internal"));
         assert_eq!(logs[1].provider.as_deref(), Some("LRCLIB"));
+    }
+
+    #[test]
+    fn favorites_round_trip_and_unfavorite_removes_row() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        assert!(db.favorite_paths().unwrap().is_empty());
+
+        db.set_favorite("/music/a.mp3", true).unwrap();
+        db.set_favorite("/music/b.mp3", true).unwrap();
+        // Favoriting twice is idempotent, not an error or a duplicate.
+        db.set_favorite("/music/a.mp3", true).unwrap();
+        assert_eq!(
+            db.favorite_paths().unwrap(),
+            vec!["/music/a.mp3".to_string(), "/music/b.mp3".to_string()]
+        );
+
+        db.set_favorite("/music/a.mp3", false).unwrap();
+        assert_eq!(
+            db.favorite_paths().unwrap(),
+            vec!["/music/b.mp3".to_string()]
+        );
+
+        // Unfavoriting a track that is not favorited is a no-op.
+        db.set_favorite("/music/missing.mp3", false).unwrap();
+        assert_eq!(
+            db.favorite_paths().unwrap(),
+            vec!["/music/b.mp3".to_string()]
+        );
+    }
+
+    #[test]
+    fn recent_played_paths_are_distinct_and_newest_first() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        assert!(db.recent_played_paths(10).unwrap().is_empty());
+
+        db.record_play("/music/a.mp3").unwrap();
+        db.record_play("/music/b.mp3").unwrap();
+        // Replaying A moves it ahead of B without duplicating it.
+        db.record_play("/music/a.mp3").unwrap();
+        assert_eq!(
+            db.recent_played_paths(10).unwrap(),
+            vec!["/music/a.mp3".to_string(), "/music/b.mp3".to_string()]
+        );
+
+        // Non-play history (downloads etc.) never leaks into Recently Played.
+        db.add_history("/music/c.mp3", "download", Some("lrclib"), "synced")
+            .unwrap();
+        assert_eq!(
+            db.recent_played_paths(10).unwrap(),
+            vec!["/music/a.mp3".to_string(), "/music/b.mp3".to_string()]
+        );
+
+        assert_eq!(
+            db.recent_played_paths(1).unwrap(),
+            vec!["/music/a.mp3".to_string()]
+        );
     }
 }

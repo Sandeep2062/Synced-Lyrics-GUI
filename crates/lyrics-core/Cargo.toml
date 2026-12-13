@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+base64.workspace = true
 # Artwork decoding and the on-disk thumbnail index live here, next to the other
 # library data, so the desktop crate only has to turn pixels into images.
 image.workspace = true

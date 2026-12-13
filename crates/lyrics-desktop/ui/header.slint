@@ -13,14 +13,14 @@ export component AppHeader inherits Rectangle {
     in property <bool> is-batch-running: false;
     in property <float> batch-progress: 0.0;
     in property <string> batch-progress-text: "";
-    private property <[string]> tabs: ["Tracks", "Albums", "Artists", "Health", "Settings"];
+    private property <[string]> tabs: ["Tracks", "Albums", "Artists", "Health", "Settings", "Logs"];
 
     // Responsive rules:
     // Below ~1440px: ToolbarButtons go icon-only with tooltips
     private property <bool> compact-actions: root.width < 1440px;
 
     // Below ~1100px: shrink tabs
-    private property <length> tab-width: root.width < 1100px ? 78px : 96px;
+    private property <length> tab-width: root.width < 1100px ? 64px : (root.width < 1500px ? 80px : 92px);
     private property <length> tab-gap: root.width < 1100px ? 5px : 6px;
     private property <length> tab-font-size: root.width < 1100px ? 12px : 13px;
     private property <length> edge: Theme.spacing-lg;
@@ -31,6 +31,7 @@ export component AppHeader inherits Rectangle {
     callback manage-directories();
     callback refresh();
     callback download-all();
+    callback show-shortcuts();
 
     // Bottom border divider
     Rectangle {
@@ -73,6 +74,14 @@ export component AppHeader inherits Rectangle {
         height: 100%;
         spacing: 6px;
         alignment: end;
+
+        ToolbarButton {
+            icon: @image-url("../assets/help.svg");
+            label: "?";
+            tooltip: "Keyboard shortcuts (?)";
+            icon-only: true;
+            clicked => { root.show-shortcuts(); }
+        }
 
         ToolbarButton {
             icon: @image-url("../assets/folder_add.svg");

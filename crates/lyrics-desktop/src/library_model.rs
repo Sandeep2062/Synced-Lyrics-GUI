@@ -5,7 +5,7 @@ use crate::art_loader::{
 use crate::{AlbumData, ArtistData, MainWindow, TrackData};
 use lyrics_core::{app_data_dir, LibraryDb, LyricsStatus, Track};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::sync::{Arc, Mutex};
 
@@ -108,6 +108,26 @@ pub(crate) struct AppState {
     /// show them, so a click on row N can find its track.
     pub(crate) album_detail_tracks: Vec<usize>,
     pub(crate) artist_detail_tracks: Vec<usize>,
+    /// Audio paths the user has hearted. Mirrors the `favorites` table and is
+    /// reloaded from it on every library load.
+    pub(crate) favorite_paths: HashSet<String>,
+    /// Recently played audio paths, most recent first, each at most once.
+    /// Mirrors the `play` rows of the history table.
+    pub(crate) recent_paths: Vec<String>,
+    /// Queue row whose audio is already preloaded in the engine for gapless
+    /// playback. Resolved once (shuffle included) when preloading starts, so
+    /// the auto-advance lands on exactly the track that was prepared.
+    pub(crate) prepared_next_row: Option<usize>,
+    /// Audio path handed over on the command line, waiting for the playback
+    /// timer to start it after the launch import scan finishes. The timer
+    /// owns the (non-Send) audio engine, so the request travels through
+    /// shared state instead of an event-loop closure.
+    pub(crate) pending_play_path: Option<String>,
+    /// Sleep-timer wall-clock deadline while a timed sleep is armed.
+    /// `None` when off (or when `sleep_end_of_track` is armed instead).
+    pub(crate) sleep_deadline: Option<std::time::Instant>,
+    /// Sleep timer armed to stop at the end of the current track.
+    pub(crate) sleep_end_of_track: bool,
 }
 
 impl AppState {
@@ -122,6 +142,12 @@ impl AppState {
             sort_ascending: true,
             album_detail_tracks: Vec::new(),
             artist_detail_tracks: Vec::new(),
+            favorite_paths: HashSet::new(),
+            recent_paths: Vec::new(),
+            prepared_next_row: None,
+            pending_play_path: None,
+            sleep_deadline: None,
+            sleep_end_of_track: false,
         }
     }
 
@@ -132,20 +158,47 @@ impl AppState {
         sort_mode: i32,
         sort_ascending: bool,
     ) {
-        let search_lower = search.to_ascii_lowercase();
+        let query = lyrics_core::matching::normalize_title(search);
+        let query_tokens: Vec<String> = query.split_whitespace().map(str::to_string).collect();
+        // Duplicates filter (7): same normalized artist+title appearing more
+        // than once — usually the same song copied into two folders or two
+        // releases. Computed only when that filter is active.
+        let duplicate_paths: HashSet<String> = if status_filter == 7 {
+            let mut counts: HashMap<String, usize> = HashMap::new();
+            for track in &self.all_tracks {
+                let key = format!(
+                    "{}|{}",
+                    lyrics_core::matching::normalize_title(&track.artist),
+                    lyrics_core::matching::normalize_title(&track.title)
+                );
+                *counts.entry(key).or_insert(0) += 1;
+            }
+            self.all_tracks
+                .iter()
+                .filter(|track| {
+                    let key = format!(
+                        "{}|{}",
+                        lyrics_core::matching::normalize_title(&track.artist),
+                        lyrics_core::matching::normalize_title(&track.title)
+                    );
+                    counts.get(&key).copied().unwrap_or(0) > 1
+                })
+                .map(|track| track.audio_path.clone())
+                .collect()
+        } else {
+            HashSet::new()
+        };
         let mut filtered: Vec<usize> = self
             .all_tracks
             .iter()
             .enumerate()
             .filter(|(_, track)| {
-                if !search_lower.is_empty() {
-                    let haystack = format!(
+                if !query_tokens.is_empty() {
+                    let haystack = lyrics_core::matching::normalize_title(&format!(
                         "{} {} {}",
-                        track.title.to_ascii_lowercase(),
-                        track.artist.to_ascii_lowercase(),
-                        track.album.to_ascii_lowercase()
-                    );
-                    if !haystack.contains(&search_lower) {
+                        track.title, track.artist, track.album
+                    ));
+                    if !track_matches_search(&query, &query_tokens, &haystack) {
                         return false;
                     }
                 }
@@ -154,11 +207,34 @@ impl AppState {
                     2 => track.status == LyricsStatus::Plain,
                     3 => track.status == LyricsStatus::Synced,
                     4 => track.status == LyricsStatus::Suspicious,
+                    // 5 = Favorites, 6 = Recently Played, 7 = Duplicates
+                    // (see the filter chips in tracks_view.slint).
+                    5 => self.favorite_paths.contains(&track.audio_path),
+                    6 => self.recent_paths.contains(&track.audio_path),
+                    7 => duplicate_paths.contains(&track.audio_path),
                     _ => true,
                 }
             })
             .map(|(i, _)| i)
             .collect();
+
+        if status_filter == 6 && sort_mode == 0 {
+            // Recently Played reads most-recent-first; an explicit sort mode
+            // still wins when the user picks one.
+            let rank: HashMap<&str, usize> = self
+                .recent_paths
+                .iter()
+                .enumerate()
+                .map(|(pos, path)| (path.as_str(), pos))
+                .collect();
+            filtered.sort_by_key(|&i| {
+                rank.get(self.all_tracks[i].audio_path.as_str())
+                    .copied()
+                    .unwrap_or(usize::MAX)
+            });
+            self.filtered_tracks = filtered;
+            return;
+        }
 
         match sort_mode {
             1..=3 => {
@@ -195,6 +271,51 @@ impl AppState {
         }
         self.filtered_tracks = filtered;
     }
+}
+
+/// True when every query token matches some token of the (already
+/// normalized) haystack: exact substring first, then — for tokens of 3+
+/// chars — an in-order subsequence match, then a close spelling via
+/// normalized Levenshtein similarity ≥ 0.8 for tokens of 4+ chars. The
+/// substring path keeps plain searches behaving exactly as before; the
+/// fuzzy paths only *add* matches (a typo'd name, "Beyonce" for Beyoncé).
+pub(crate) fn track_matches_search(query: &str, query_tokens: &[String], haystack: &str) -> bool {
+    if haystack.contains(query) {
+        return true;
+    }
+    let hay_tokens: Vec<&str> = haystack.split_whitespace().collect();
+    query_tokens.iter().all(|token| {
+        hay_tokens.iter().any(|hay| {
+            hay.contains(token.as_str())
+                || (token.chars().count() >= 3 && is_subsequence(token, hay))
+                || (token.chars().count() >= 4
+                    && lyrics_core::matching::normalized_levenshtein(token, hay) >= 0.8)
+        })
+    })
+}
+
+fn is_subsequence(needle: &str, haystack: &str) -> bool {
+    let mut chars = haystack.chars();
+    needle.chars().all(|want| chars.by_ref().any(|c| c == want))
+}
+
+/// Path equality that also matches through symlinks/relative forms, for
+/// paths that arrive from the OS (command line) rather than the scanner.
+pub(crate) fn same_audio_path(stored: &str, wanted: &str) -> bool {
+    if stored == wanted {
+        return true;
+    }
+    match (std::fs::canonicalize(stored), std::fs::canonicalize(wanted)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+/// Move `path` to the front of the in-memory recents list (once per path).
+pub(crate) fn note_track_played(state: &mut AppState, path: &str) {
+    state.recent_paths.retain(|p| p != path);
+    state.recent_paths.insert(0, path.to_string());
+    state.recent_paths.truncate(500);
 }
 
 // ---------------------------------------------------------------------------
@@ -253,6 +374,14 @@ impl UiLibrary {
         }
     }
 
+    pub(crate) fn patch_favorite(&mut self, path: &str, favorite: bool) {
+        if let Some(&idx) = self.path_to_index.get(path) {
+            if let Some(track) = self.tracks.get_mut(idx) {
+                track.is_favorite = favorite;
+            }
+        }
+    }
+
     pub(crate) fn get_filtered(&self, indices: &[usize]) -> Vec<TrackData> {
         indices
             .iter()
@@ -297,6 +426,8 @@ pub(crate) fn track_to_ui(track: &Track, cover_opt: Option<slint::Image>) -> Tra
         has_lyrics: matches!(track.status, LyricsStatus::Synced | LyricsStatus::Plain),
         cover: cover_opt.unwrap_or_default(),
         has_cover,
+        // Patched from the favorites set by the library loader.
+        is_favorite: false,
     }
 }
 
@@ -461,7 +592,14 @@ pub(crate) fn load_library_into_ui(
             .collect()
     });
 
-    let ui_tracks: Vec<TrackData> = all_tracks
+    let favorite_set: HashSet<String> = db
+        .favorite_paths()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let recent_paths = db.recent_played_paths(500).unwrap_or_default();
+
+    let mut ui_tracks: Vec<TrackData> = all_tracks
         .iter()
         .enumerate()
         .map(|(idx, t)| {
@@ -476,6 +614,9 @@ pub(crate) fn load_library_into_ui(
             }
         })
         .collect();
+    for track_data in &mut ui_tracks {
+        track_data.is_favorite = favorite_set.contains(track_data.path.as_str());
+    }
 
     UI_LIBRARY.with(|lib| {
         lib.borrow_mut().set_tracks(ui_tracks);
@@ -486,6 +627,8 @@ pub(crate) fn load_library_into_ui(
 
     let (visible_tracks, display_summary) = if let Ok(mut state) = app_state.lock() {
         state.all_tracks = all_tracks.clone();
+        state.favorite_paths = favorite_set;
+        state.recent_paths = recent_paths;
         let (sort_mode, sort_ascending) = (state.sort_mode, state.sort_ascending);
         state.rebuild_filter(
             search_text.as_str(),
@@ -532,6 +675,91 @@ fn publish_filtered_tracks(window: &MainWindow, state: &AppState, loader: &ArtLo
         format!("{} tracks (filtered)", state.filtered_tracks.len())
     };
     window.set_tracks_summary(summary_text.into());
+}
+
+/// Flip one track's favorite state everywhere it is visible: the in-memory
+/// set, the database (on a worker thread), the row model, the player bar's
+/// heart, and — when the Favorites filter is active — the filtered list.
+/// Returns the new state.
+fn apply_favorite_toggle(
+    window: &MainWindow,
+    state: &Arc<Mutex<AppState>>,
+    art_loader: &Arc<ArtLoader>,
+    path: &str,
+) -> bool {
+    let favorite = {
+        let Ok(mut guard) = state.lock() else {
+            return false;
+        };
+        if guard.favorite_paths.remove(path) {
+            false
+        } else {
+            guard.favorite_paths.insert(path.to_string());
+            true
+        }
+    };
+
+    let db_path = path.to_string();
+    std::thread::spawn(move || {
+        if let Ok(db) = open_database() {
+            let _ = db.set_favorite(&db_path, favorite);
+        }
+    });
+
+    UI_LIBRARY.with(|lib| lib.borrow_mut().patch_favorite(path, favorite));
+    if window.get_playing_path().as_str() == path {
+        window.set_current_is_favorite(favorite);
+    }
+    if let Ok(mut guard) = state.lock() {
+        let (sort_mode, sort_ascending) = (guard.sort_mode, guard.sort_ascending);
+        let search_text = window.get_search_text();
+        guard.rebuild_filter(
+            search_text.as_str(),
+            window.get_status_filter(),
+            sort_mode,
+            sort_ascending,
+        );
+        publish_filtered_tracks(window, &guard, art_loader);
+    }
+    favorite
+}
+
+pub(crate) fn wire_favorites(
+    window: &MainWindow,
+    app_state: &Arc<Mutex<AppState>>,
+    art_loader: &Arc<ArtLoader>,
+) {
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        let loader = Arc::clone(art_loader);
+        window.on_toggle_favorite(move |row_idx| {
+            let Some(w) = weak.upgrade() else { return };
+            let path = {
+                let Ok(guard) = state.lock() else { return };
+                guard
+                    .filtered_tracks
+                    .get(row_idx as usize)
+                    .and_then(|&idx| guard.all_tracks.get(idx))
+                    .map(|track| track.audio_path.clone())
+            };
+            if let Some(path) = path {
+                apply_favorite_toggle(&w, &state, &loader, &path);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        let loader = Arc::clone(art_loader);
+        window.on_toggle_current_favorite(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let path = w.get_playing_path().to_string();
+            if !path.is_empty() {
+                apply_favorite_toggle(&w, &state, &loader, &path);
+            }
+        });
+    }
 }
 
 pub(crate) fn wire_search_and_filters(
@@ -787,6 +1015,98 @@ pub(crate) mod tests {
             state.all_tracks[state.filtered_tracks[0]].status,
             LyricsStatus::Suspicious
         );
+    }
+
+    fn named_track(artist: &str, title: &str, album: &str) -> Track {
+        Track {
+            audio_path: format!("/{title}.mp3"),
+            lrc_path: String::new(),
+            artist: artist.into(),
+            title: title.into(),
+            album: album.into(),
+            duration_seconds: None,
+            status: LyricsStatus::Synced,
+            mtime: None,
+            last_checked: None,
+            suspicious_reason: None,
+            lyrics_offset_ms: 0,
+            audit_approved: false,
+        }
+    }
+
+    #[test]
+    fn fuzzy_search_matches_typos_and_accents() {
+        let mut state = AppState::new();
+        state.all_tracks = vec![
+            named_track("Arijit Singh", "Tum Hi Ho", "Aashiqui 2"),
+            named_track("Beyoncé", "Halo", "I Am… Sasha Fierce"),
+            named_track("Coldplay", "Yellow", "Parachutes"),
+        ];
+
+        // One-letter typo in the artist name still finds the track.
+        state.rebuild_filter("arijit singm", 0, 0, true);
+        assert_eq!(state.filtered_tracks, vec![0]);
+
+        // Diacritics are stripped on both sides.
+        state.rebuild_filter("beyonce halo", 0, 0, true);
+        assert_eq!(state.filtered_tracks, vec![1]);
+
+        // Plain substring search keeps working exactly as before.
+        state.rebuild_filter("coldplay yel", 0, 0, true);
+        assert_eq!(state.filtered_tracks, vec![2]);
+
+        // Gibberish matches nothing.
+        state.rebuild_filter("zzzzqqqq", 0, 0, true);
+        assert!(state.filtered_tracks.is_empty());
+    }
+
+    #[test]
+    fn favorites_and_recent_filters_select_their_sets() {
+        let mut state = AppState::new();
+        state.all_tracks = vec![
+            named_track("A", "One", ""),
+            named_track("B", "Two", ""),
+            named_track("C", "Three", ""),
+        ];
+        state.favorite_paths.insert("/Two.mp3".to_string());
+        note_track_played(&mut state, "/Three.mp3");
+        note_track_played(&mut state, "/One.mp3");
+
+        state.rebuild_filter("", 5, 0, true);
+        assert_eq!(state.filtered_tracks, vec![1]);
+
+        // Recent reads most-recent-first: One was played last.
+        state.rebuild_filter("", 6, 0, true);
+        assert_eq!(state.filtered_tracks, vec![0, 2]);
+
+        // Replaying Three moves it to the front without duplicating it.
+        note_track_played(&mut state, "/Three.mp3");
+        state.rebuild_filter("", 6, 0, true);
+        assert_eq!(state.filtered_tracks, vec![2, 0]);
+    }
+
+    #[test]
+    fn duplicates_filter_groups_same_artist_and_title() {
+        let mut state = AppState::new();
+        let mut second = named_track("Cold Hart", "2 Am", "2 Am");
+        second.audio_path = "/other/2am-live.mp3".to_string();
+        let mut remaster = named_track("cold hart", "2 AM!", "2 Am (Remastered)");
+        remaster.audio_path = "/other/2am-remaster.mp3".to_string();
+        state.all_tracks = vec![
+            named_track("Cold Hart", "2 Am", "2 Am"),
+            second,
+            remaster,
+            named_track("Aimer", "Afterlife", "2016 - 2018"),
+        ];
+
+        state.rebuild_filter("", 7, 0, true);
+        // All three copies of the same normalized artist+title group
+        // together; the unique track is excluded.
+        assert_eq!(state.filtered_tracks, vec![0, 1, 2]);
+
+        // Other filters are unaffected.
+        state.rebuild_filter("", 0, 0, true);
+        assert_eq!(state.filtered_tracks.len(), 4);
     }
 
     #[test]

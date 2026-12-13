@@ -1760,7 +1760,7 @@ pub fn evaluate_golden_set(
             })
             .collect();
 
-        let ranked = evaluate_and_rank_candidates(&query_track, passing_cands);
+        let ranked = evaluate_and_rank_candidates(&query_track, passing_cands, true);
         let selected = ranked.first();
 
         if track.expected_select_target {

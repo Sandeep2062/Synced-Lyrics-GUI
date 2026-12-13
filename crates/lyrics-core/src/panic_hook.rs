@@ -24,6 +24,15 @@ pub fn setup_panic_hook() {
 pub fn log_panic_to_dir(info: &PanicHookInfo<'_>, dir: &Path) -> Result<PathBuf, std::io::Error> {
     std::fs::create_dir_all(dir)?;
     let log_path = dir.join("panic.log");
+    // Rotate like app.log: keep one previous file (panic.log.bak) so a
+    // crash-looping build cannot grow this file without bound.
+    if let Ok(meta) = std::fs::metadata(&log_path) {
+        if meta.len() > 10 * 1024 * 1024 {
+            let backup = dir.join("panic.log.bak");
+            let _ = std::fs::remove_file(&backup);
+            let _ = std::fs::rename(&log_path, &backup);
+        }
+    }
 
     let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
         s.to_string()

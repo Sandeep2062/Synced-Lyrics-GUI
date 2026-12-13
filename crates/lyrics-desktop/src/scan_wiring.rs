@@ -115,7 +115,7 @@ pub(crate) fn wire_add_directory(
                 Err(e) => format!("Scan failed: {e}"),
             };
             if let Err(e) = &result {
-                eprintln!("Scan error: {e}");
+                crate::applog_error!("Scan error: {e}");
             }
             let _ = slint::invoke_from_event_loop(move || {
                 if let Some(w) = event_loop.upgrade() {
@@ -228,7 +228,7 @@ pub(crate) fn wire_refresh(
                 Err(e) => format!("Scan failed: {e}"),
             };
             if let Err(e) = &result {
-                eprintln!("Refresh scan error: {e}");
+                crate::applog_error!("Refresh scan error: {e}");
             }
 
             let el = event_loop.clone();
@@ -300,6 +300,95 @@ pub(crate) fn wire_directory_dialog(window: &MainWindow) {
             })();
         });
     }
+}
+
+/// Audio extensions the scanner indexes; a launch path with one of these
+/// (and only those) is treated as "play this file" rather than a folder.
+const LAUNCH_AUDIO_EXTENSIONS: &[&str] = &[
+    "flac", "mp3", "m4a", "mp4", "m4b", "opus", "ogg", "oga", "wav", "wave", "wma", "aac", "aiff",
+    "aif", "ape", "wv", "alac", "webm",
+];
+
+/// Handle files/folders passed on the command line ("Open with Synced
+/// Lyrics" from the file manager, or `lyrics-desktop ~/Music/song.mp3`):
+/// folders join the library, the first audio file starts playing. This is
+/// the launch-time equivalent of drag-and-drop, which Slint cannot receive
+/// from other applications on this version. Playback itself is handed to
+/// the playback timer via `pending_play_path` because the audio engine is
+/// not Send and so cannot move into an event-loop closure.
+pub(crate) fn spawn_launch_import(
+    window: &MainWindow,
+    app_state: &Arc<Mutex<AppState>>,
+    art_loader: &Arc<ArtLoader>,
+    paths: Vec<std::path::PathBuf>,
+) {
+    let mut dirs: Vec<String> = Vec::new();
+    let mut play_path: Option<std::path::PathBuf> = None;
+    for path in &paths {
+        if path.is_dir() {
+            let dir = path.to_string_lossy().to_string();
+            if !dirs.contains(&dir) {
+                dirs.push(dir);
+            }
+        } else if path.is_file() {
+            if let Some(parent) = path.parent() {
+                let dir = parent.to_string_lossy().to_string();
+                if !dirs.contains(&dir) {
+                    dirs.push(dir);
+                }
+            }
+            let is_audio = path
+                .extension()
+                .map(|ext| {
+                    LAUNCH_AUDIO_EXTENSIONS
+                        .contains(&ext.to_string_lossy().to_ascii_lowercase().as_str())
+                })
+                .unwrap_or(false);
+            if is_audio && play_path.is_none() {
+                play_path = Some(path.clone());
+            }
+        }
+    }
+    if dirs.is_empty() {
+        return;
+    }
+
+    let event_loop = window.as_weak();
+    let state = Arc::clone(app_state);
+    let cache = Arc::clone(art_loader);
+    thread::spawn(move || {
+        let scan_result = (|| -> Result<(), String> {
+            let db = open_database()?;
+            for dir in &dirs {
+                db.add_directory(dir).map_err(|e| e.to_string())?;
+            }
+            let existing_map = db.get_tracks_map().map_err(|e| e.to_string())?;
+            for dir in &dirs {
+                if let Ok(result) = scan_directory_incremental(dir, Some(&existing_map)) {
+                    if !result.changed_tracks.is_empty() {
+                        let _ = db.upsert_tracks(&result.changed_tracks);
+                    }
+                }
+            }
+            Ok(())
+        })();
+        if let Err(error) = &scan_result {
+            crate::applog_error!("Launch import failed: {error}");
+        }
+
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(w) = event_loop.upgrade() else {
+                return;
+            };
+            cache.reset_after_scan();
+            load_library_into_ui(&w, &state, &cache);
+            if let Some(play_path) = play_path {
+                if let Ok(mut guard) = state.lock() {
+                    guard.pending_play_path = Some(play_path.to_string_lossy().to_string());
+                }
+            }
+        });
+    });
 }
 
 pub(crate) fn wire_scan_and_directories(

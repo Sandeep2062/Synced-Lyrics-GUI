@@ -1,0 +1,13 @@
+[package]
+name = "lyrics-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "synced-lyrics-cli"
+path = "src/main.rs"
+
+[dependencies]
+lyrics-core = { path = "../lyrics-core" }
+serde_json.workspace = true

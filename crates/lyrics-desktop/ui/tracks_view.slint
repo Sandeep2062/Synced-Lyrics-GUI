@@ -14,6 +14,7 @@ export struct TrackData {
     has-lyrics: bool,
     cover: image,
     has-cover: bool,
+    is-favorite: bool,
 }
 
 export component TracksView inherits Rectangle {
@@ -26,6 +27,18 @@ export component TracksView inherits Rectangle {
     // Which provider the per-row Fetch/Search actions target. "all" fans out to
     // every enabled provider; any other value pins the action to that one.
     in-out property <string> selected-platform: "all";
+    // Provider toggles mirrored from Settings, so the source menu can grey
+    // out (and refuse) providers the user turned off.
+    in property <bool> enable-lrclib: true;
+    in property <bool> enable-musixmatch: true;
+    in property <bool> enable-netease: true;
+    in property <bool> enable-megalobiz: true;
+    in property <bool> enable-genius: true;
+    in property <bool> enable-lrcmux: true;
+    in property <bool> enable-betterlyrics: true;
+    in property <bool> enable-amll: true;
+    in property <bool> enable-unison: true;
+    in property <bool> enable-qqmusic: true;
     in property <string> playing-path: "";
     in property <bool> is-playing: false;
 
@@ -36,6 +49,7 @@ export component TracksView inherits Rectangle {
     callback choose-lyrics(int);
     callback edit-track(int);
     callback delete-track-lyrics(int);
+    callback toggle-favorite(int);
     callback search-changed(string);
     callback filter-changed(int);
     callback sort-changed(int, bool);
@@ -77,6 +91,11 @@ export component TracksView inherits Rectangle {
             : root.selected-platform == "netease" ? "NetEase"
             : root.selected-platform == "megalobiz" ? "Megalobiz"
             : root.selected-platform == "genius" ? "Genius"
+            : root.selected-platform == "lrcmux" ? "LRCmux"
+            : root.selected-platform == "betterlyrics" ? "BetterLyrics"
+            : root.selected-platform == "amll" ? "AMLL"
+            : root.selected-platform == "unison" ? "Unison"
+            : root.selected-platform == "qqmusic" ? "QQ Music"
             : "All Enabled";
     }
     function platform-source-label() -> string {
@@ -97,9 +116,9 @@ export component TracksView inherits Rectangle {
     private property <length> row-padding: 14px;
     private property <length> column-gap: 12px;
     private property <length> status-column: 130px;
-    private property <length> action-column: 204px;
+    private property <length> action-column: 238px;
 
-    private property <[string]> filter-labels: ["All", "Missing", "Plain", "Synced", "Audit"];
+    private property <[string]> filter-labels: ["All", "Missing", "Plain", "Synced", "Audit", "Favorites", "Recent", "Duplicates"];
     private property <bool> filtered: root.search-text != "" || root.status-filter != 0;
 
     background: Theme.bg-primary;
@@ -494,6 +513,18 @@ export component TracksView inherits Rectangle {
                         }
 
                         IconButton {
+                            icon: @image-url("../assets/heart.svg");
+                            button-size: 26px;
+                            icon-size: 13px;
+                            icon-color: track.is-favorite ? Theme.accent-red-bright : Theme.text-muted;
+                            icon-hover-color: Theme.accent-red-bright;
+                            hover-border: Theme.accent-red-strong;
+                            idle-tint: track.is-favorite ? Theme.tint-red : transparent;
+                            tooltip: track.is-favorite ? "Remove from Favorites" : "Add to Favorites";
+                            clicked => { root.toggle-favorite(idx); }
+                        }
+
+                        IconButton {
                             icon: @image-url("../assets/track_play.svg");
                             button-size: 26px;
                             icon-size: 12px;
@@ -734,21 +765,28 @@ export component TracksView inherits Rectangle {
             }
 
             for option in [
-                { key: "all", label: "All Enabled" },
-                { key: "lrclib", label: "LRCLib Only" },
-                { key: "musixmatch", label: "Musixmatch Only" },
-                { key: "netease", label: "NetEase Only" },
-                { key: "megalobiz", label: "Megalobiz Only" },
-                { key: "genius", label: "Genius Only" }
+                { key: "all", label: "All Enabled", enabled: true },
+                { key: "lrclib", label: "LRCLib Only", enabled: root.enable-lrclib },
+                { key: "musixmatch", label: "Musixmatch Only", enabled: root.enable-musixmatch },
+                { key: "netease", label: "NetEase Only", enabled: root.enable-netease },
+                { key: "megalobiz", label: "Megalobiz Only", enabled: root.enable-megalobiz },
+                { key: "genius", label: "Genius Only", enabled: root.enable-genius },
+                { key: "lrcmux", label: "LRCmux Only", enabled: root.enable-lrcmux },
+                { key: "betterlyrics", label: "BetterLyrics Only", enabled: root.enable-betterlyrics },
+                { key: "amll", label: "AMLL Only", enabled: root.enable-amll },
+                { key: "unison", label: "Unison Only", enabled: root.enable-unison },
+                { key: "qqmusic", label: "QQ Music Only", enabled: root.enable-qqmusic }
             ]: Rectangle {
                 height: 32px;
                 border-radius: 6px;
+                opacity: option.enabled ? 1.0 : 0.45;
                 background: root.selected-platform == option.key
                     ? Theme.accent-violet-soft
                     : (plat_ta.has-hover ? Theme.bg-hover : transparent);
 
                 plat_ta := TouchArea {
-                    mouse-cursor: pointer;
+                    enabled: option.enabled;
+                    mouse-cursor: option.enabled ? pointer : default;
                     clicked => {
                         root.selected-platform = option.key;
                         root.platform-menu-open = false;
@@ -762,7 +800,7 @@ export component TracksView inherits Rectangle {
                     cross-axis-alignment: center;
 
                     Text {
-                        text: option.label;
+                        text: option.label + (option.enabled ? "" : " (off)");
                         color: root.selected-platform == option.key ? Theme.accent-violet : Theme.text-primary;
                         font-size: 12px;
                         font-weight: 600;

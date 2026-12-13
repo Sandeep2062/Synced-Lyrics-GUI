@@ -16,10 +16,10 @@ import { LyricsProviderChooser, ProviderCandidate, ProviderSearchState } from "l
 import { LyricsEditor, EditorSyncedLine, EditorPlainLine } from "lyrics_editor.slint";
 import { BatchDownloadDialog, BatchLogEntry, BatchStats } from "batch_download_dialog.slint";
 import { BatchDownloadPill } from "batch_download_pill.slint";
-import { DownloadsView, ProviderStatus, DownloadStats } from "downloads_view.slint";
+
 import { LogsView, LogEntry } from "logs_view.slint";
 
-export { TrackData, AlbumData, ArtistData, LyricLine, LyricWord, BatchLogEntry, BatchStats, HealthTrackRow, HealthResultLog, PreviewDiffItem, ProviderStatus, DownloadStats, LogEntry, ProviderCandidate, ProviderSearchState, EditorSyncedLine, EditorPlainLine }
+export { TrackData, AlbumData, ArtistData, LyricLine, LyricWord, BatchLogEntry, BatchStats, HealthTrackRow, HealthResultLog, PreviewDiffItem, LogEntry, ProviderCandidate, ProviderSearchState, EditorSyncedLine, EditorPlainLine }
 
 export component MainWindow inherits Window {
     title: "Synced Lyrics";
@@ -50,6 +50,7 @@ export component MainWindow inherits Window {
     // Set by Ctrl+F so the Tracks tab can move focus into its search box once it
     // is the active view (the field does not exist while another tab is shown).
     private property <bool> tracks-focus-pending: false;
+    in-out property <bool> shortcuts-help-open: false;
 
     private property <bool> batch-pill-visible: (root.batch-is-running || (root.batch-is-finished && root.batch-download-stage == 1 && !root.batch-pill-dismissed)) && !root.batch-download-open && !root.chooser-open && !root.editor-open && !root.directories-open && !root.health-preview-modal-open;
 
@@ -58,6 +59,9 @@ export component MainWindow inherits Window {
         root.tab-content-ready = false;
         tab_motion_timer.running = false;
         tab_motion_timer.running = true;
+        if root.active-tab == 5 {
+            root.logs-tab-shown();
+        }
     }
     tab_motion_timer := Timer {
         interval: 1ms;
@@ -179,6 +183,16 @@ export component MainWindow inherits Window {
                 return EventResult.reject;
             }
 
+            // The shortcuts help overlay is modal: Escape or ? closes it and
+            // no other key reaches the player behind it.
+            if root.shortcuts-help-open {
+                if event.text == Key.Escape || event.text == "?" {
+                    root.shortcuts-help-open = false;
+                    return EventResult.accept;
+                }
+                return EventResult.reject;
+            }
+
             // Per-track offset adjustment shortcuts when lyrics or now-playing is visible
             if root.lyrics-visible || root.now-playing-visible {
                 if event.text == "[" {
@@ -282,7 +296,16 @@ export component MainWindow inherits Window {
                         root.active-tab = 4;
                         return EventResult.accept;
                     }
+                    if event.text == "6" {
+                        root.active-tab = 5;
+                        return EventResult.accept;
+                    }
                 }
+            }
+
+            if event.text == "?" {
+                root.shortcuts-help-open = true;
+                return EventResult.accept;
             }
 
             // Fullscreen Now Playing toggle
@@ -399,6 +422,16 @@ export component MainWindow inherits Window {
     in-out property <string> waveform-track-path: "";
     in-out property <int> repeat-mode: 0;
     in-out property <bool> shuffle-enabled: false;
+    in-out property <float> playback-speed: 1.0;
+    in-out property <int> playback-speed-index: 2;
+    in-out property <string> playback-speed-label: "1×";
+    in-out property <float> crossfade-secs: 0.0;
+    in-out property <int> crossfade-index: 0;
+    in-out property <string> crossfade-label: "0s";
+    in-out property <int> sleep-timer-mins: 0;
+    in-out property <int> sleep-timer-index: 0;
+    in-out property <string> sleep-timer-label: "Off";
+    in-out property <bool> current-is-favorite: false;
     
     callback play-pause();
     callback stop-playback();
@@ -412,10 +445,19 @@ export component MainWindow inherits Window {
     callback play-queue-track(int);
     callback cycle-repeat();
     callback toggle-shuffle();
+    callback cycle-playback-speed();
+    callback cycle-crossfade();
+    callback cycle-sleep-timer();
+    callback toggle-favorite(int);
+    callback toggle-current-favorite();
     
     // Lyrics Panel properties
     in-out property <bool> lyrics-visible: false;
-    private property <length> lyrics-offset: root.lyrics-visible ? 390px : 0px;
+    // Drawer width follows the window: wider when there is room (header
+    // title stops truncating), narrower on small windows so the track
+    // list keeps its space.
+    private property <length> lyrics-panel-width: min(430px, max(340px, root.width * 0.34));
+    private property <length> lyrics-offset: root.lyrics-visible ? root.lyrics-panel-width : 0px;
     animate lyrics-offset { duration: 260ms; easing: ease-in-out; }
     in-out property <int> active-line-index: -1;
     in-out property <[LyricLine]> lyrics-lines: [];
@@ -508,11 +550,18 @@ export component MainWindow inherits Window {
     in-out property <bool> settings-enable-netease: true;
     in-out property <bool> settings-enable-megalobiz: true;
     in-out property <bool> settings-enable-genius: true;
+    in-out property <bool> settings-enable-lrcmux: true;
+    in-out property <bool> settings-enable-betterlyrics: true;
+    in-out property <bool> settings-enable-amll: true;
+    in-out property <bool> settings-enable-unison: true;
+    in-out property <bool> settings-enable-qqmusic: true;
     in-out property <float> settings-request-interval: 1.0;
     in-out property <int> settings-cache-period-idx: 1;
     in-out property <bool> settings-scan-on-startup: false;
     in-out property <bool> settings-backup-before-overwrite: true;
     in-out property <bool> settings-embed-lyrics-in-tags: false;
+    in-out property <bool> settings-prefer-word-sync: true;
+    in-out property <string> settings-data-status: "";
     // Live per-provider quota text, refreshed from the core rate limiters.
     in-out property <string> quota-lrclib-limit: "Limit: 120/min · Unlimited/day";
     in-out property <string> quota-lrclib-remaining: "Remaining: 120/min";
@@ -529,6 +578,21 @@ export component MainWindow inherits Window {
     in-out property <string> quota-genius-limit: "Limit: 60/min · Unlimited/day";
     in-out property <string> quota-genius-remaining: "Remaining: 60/min";
     in-out property <bool> quota-genius-exhausted: false;
+    in-out property <string> quota-lrcmux-limit: "Limit: 60/min · Unlimited/day";
+    in-out property <string> quota-lrcmux-remaining: "Remaining: 60/min";
+    in-out property <bool> quota-lrcmux-exhausted: false;
+    in-out property <string> quota-betterlyrics-limit: "Limit: 60/min · Unlimited/day";
+    in-out property <string> quota-betterlyrics-remaining: "Remaining: 60/min";
+    in-out property <bool> quota-betterlyrics-exhausted: false;
+    in-out property <string> quota-amll-limit: "Limit: 60/min · Unlimited/day";
+    in-out property <string> quota-amll-remaining: "Remaining: 60/min";
+    in-out property <bool> quota-amll-exhausted: false;
+    in-out property <string> quota-unison-limit: "Limit: 60/min · Unlimited/day";
+    in-out property <string> quota-unison-remaining: "Remaining: 60/min";
+    in-out property <bool> quota-unison-exhausted: false;
+    in-out property <string> quota-qqmusic-limit: "Limit: 60/min · Unlimited/day";
+    in-out property <string> quota-qqmusic-remaining: "Remaining: 60/min";
+    in-out property <bool> quota-qqmusic-exhausted: false;
     in-out property <string> settings-status: "";
     in-out property <string> updates-status: "";
     in-out property <bool> updates-checking: false;
@@ -540,16 +604,9 @@ export component MainWindow inherits Window {
     callback check-updates();
     callback install-update();
     callback open-github();
-
-    // DownloadsView properties
-    in-out property <float> downloads-progress: 0.0;
-    in-out property <string> downloads-progress-text: "0/0";
-    in-out property <string> downloads-eta-text: "ETA: --:--";
-    in-out property <string> downloads-current-track: "";
-    in-out property <[ProviderStatus]> downloads-providers: [];
-    in-out property <[string]> downloads-logs: [];
-    in-out property <DownloadStats> downloads-stats: { synced: 0, plain: 0, kept: 0, not-found: 0, errors: 0 };
-    in-out property <bool> downloads-is-active: false;
+    callback open-data-folder();
+    callback copy-diagnostics();
+    callback backup-library();
 
     // LogsView properties
     in-out property <[LogEntry]> logs-entries: [];
@@ -558,6 +615,12 @@ export component MainWindow inherits Window {
     in-out property <int> logs-synced-count: 0;
     in-out property <int> logs-total-count: 0;
     in-out property <int> logs-active-subtab: 0;
+    in-out property <string> logs-search-text: "";
+    changed logs-search-text => { root.logs-search-changed(); }
+    changed logs-active-subtab => { root.logs-search-changed(); }
+    callback export-logs();
+    callback logs-search-changed();
+    callback logs-tab-shown();
 
     // HealthView properties
     in-out property <int> health-total-count: 0;
@@ -758,6 +821,7 @@ export component MainWindow inherits Window {
             manage-directories => { root.manage-directories(); }
             refresh => { root.refresh(); }
             download-all => { root.download-all(); }
+            show-shortcuts => { root.shortcuts-help-open = true; }
             is-refreshing: root.is-refreshing;
             refresh-progress: root.refresh-progress;
             refresh-text: root.refresh-text;
@@ -793,6 +857,16 @@ export component MainWindow inherits Window {
                     sort-mode <=> root.tracks-sort-mode;
                     sort-ascending <=> root.tracks-sort-ascending;
                     selected-platform <=> root.track-search-platform;
+                    enable-lrclib: root.settings-enable-lrclib;
+                    enable-musixmatch: root.settings-enable-musixmatch;
+                    enable-netease: root.settings-enable-netease;
+                    enable-megalobiz: root.settings-enable-megalobiz;
+                    enable-genius: root.settings-enable-genius;
+                    enable-lrcmux: root.settings-enable-lrcmux;
+                    enable-betterlyrics: root.settings-enable-betterlyrics;
+                    enable-amll: root.settings-enable-amll;
+                    enable-unison: root.settings-enable-unison;
+                    enable-qqmusic: root.settings-enable-qqmusic;
                     select-track(idx) => { root.select-track(idx); }
                     play-track(idx) => { root.play-track(idx); }
                     fetch-track(idx) => { root.fetch-track(idx); }
@@ -800,6 +874,7 @@ export component MainWindow inherits Window {
                     choose-lyrics(idx) => { root.choose-lyrics-for-track(idx); }
                     edit-track(idx) => { root.edit-lyrics-for-track(idx); }
                     delete-track-lyrics(idx) => { root.delete-track-lyrics(idx); }
+                    toggle-favorite(idx) => { root.toggle-favorite(idx); }
                     search-changed(t) => { root.search-changed(t); }
                     filter-changed(idx) => { root.filter-changed(idx); }
                     sort-changed(mode, asc) => { root.sort-changed(mode, asc); }
@@ -879,6 +954,11 @@ export component MainWindow inherits Window {
                     enable-netease <=> root.settings-enable-netease;
                     enable-megalobiz <=> root.settings-enable-megalobiz;
                     enable-genius <=> root.settings-enable-genius;
+                    enable-lrcmux <=> root.settings-enable-lrcmux;
+                    enable-betterlyrics <=> root.settings-enable-betterlyrics;
+                    enable-amll <=> root.settings-enable-amll;
+                    enable-unison <=> root.settings-enable-unison;
+                    enable-qqmusic <=> root.settings-enable-qqmusic;
                     request-interval <=> root.settings-request-interval;
                     cache-period-idx <=> root.settings-cache-period-idx;
                     scan-on-startup <=> root.settings-scan-on-startup;
@@ -887,6 +967,8 @@ export component MainWindow inherits Window {
                     // SettingsView alias `Theme.is-dark`, so one toggle repaints
                     // the whole window and reads back through `get_is_dark()`.
                     embed-lyrics-in-tags <=> root.settings-embed-lyrics-in-tags;
+                    prefer-word-sync <=> root.settings-prefer-word-sync;
+                    data-status: root.settings-data-status;
                     quota-lrclib-limit: root.quota-lrclib-limit;
                     quota-lrclib-remaining: root.quota-lrclib-remaining;
                     quota-lrclib-exhausted: root.quota-lrclib-exhausted;
@@ -902,6 +984,21 @@ export component MainWindow inherits Window {
                     quota-genius-limit: root.quota-genius-limit;
                     quota-genius-remaining: root.quota-genius-remaining;
                     quota-genius-exhausted: root.quota-genius-exhausted;
+                    quota-lrcmux-limit: root.quota-lrcmux-limit;
+                    quota-lrcmux-remaining: root.quota-lrcmux-remaining;
+                    quota-lrcmux-exhausted: root.quota-lrcmux-exhausted;
+                    quota-betterlyrics-limit: root.quota-betterlyrics-limit;
+                    quota-betterlyrics-remaining: root.quota-betterlyrics-remaining;
+                    quota-betterlyrics-exhausted: root.quota-betterlyrics-exhausted;
+                    quota-amll-limit: root.quota-amll-limit;
+                    quota-amll-remaining: root.quota-amll-remaining;
+                    quota-amll-exhausted: root.quota-amll-exhausted;
+                    quota-unison-limit: root.quota-unison-limit;
+                    quota-unison-remaining: root.quota-unison-remaining;
+                    quota-unison-exhausted: root.quota-unison-exhausted;
+                    quota-qqmusic-limit: root.quota-qqmusic-limit;
+                    quota-qqmusic-remaining: root.quota-qqmusic-remaining;
+                    quota-qqmusic-exhausted: root.quota-qqmusic-exhausted;
                     settings-status: root.settings-status;
                     updates-status: root.updates-status;
                     updates-checking: root.updates-checking;
@@ -912,24 +1009,19 @@ export component MainWindow inherits Window {
                     check-updates => { root.check-updates(); }
                     install-update => { root.install-update(); }
                     open-github => { root.open-github(); }
+                    open-data-folder => { root.open-data-folder(); }
+                    copy-diagnostics => { root.copy-diagnostics(); }
+                    backup-library => { root.backup-library(); }
                 }
-                if root.active-tab == 5: DownloadsView {
-                    progress: root.downloads-progress;
-                    progress-text: root.downloads-progress-text;
-                    eta-text: root.downloads-eta-text;
-                    current-track: root.downloads-current-track;
-                    providers: root.downloads-providers;
-                    logs: root.downloads-logs;
-                    stats: root.downloads-stats;
-                    is-active: root.downloads-is-active;
-                }
-                if root.active-tab == 6: LogsView {
+                if root.active-tab == 5: LogsView {
                     logs: root.logs-entries;
                     missing-count: root.logs-missing-count;
                     suspicious-count: root.logs-suspicious-count;
                     synced-count: root.logs-synced-count;
                     total-count: root.logs-total-count;
-                    active-subtab: root.logs-active-subtab;
+                    active-subtab <=> root.logs-active-subtab;
+                    search-text <=> root.logs-search-text;
+                    export-logs => { root.export-logs(); }
                 }
             }
 
@@ -937,7 +1029,7 @@ export component MainWindow inherits Window {
             SideLyricsPanel {
                 x: parent.width - root.lyrics-offset;
                 y: 0;
-                width: 390px;
+                width: root.lyrics-panel-width;
                 height: 100%;
                 visible: root.lyrics-offset > 0px;
                 is-open: root.lyrics-visible;
@@ -1128,6 +1220,88 @@ export component MainWindow inherits Window {
             }
             cycle-repeat => { root.cycle-repeat(); }
             toggle-shuffle => { root.toggle-shuffle(); }
+            playback-speed-label: root.playback-speed-label;
+            crossfade-label: root.crossfade-label;
+            sleep-timer-label: root.sleep-timer-label;
+            current-is-favorite: root.current-is-favorite;
+            cycle-playback-speed => { root.cycle-playback-speed(); }
+            cycle-crossfade => { root.cycle-crossfade(); }
+            cycle-sleep-timer => { root.cycle-sleep-timer(); }
+            toggle-current-favorite => { root.toggle-current-favorite(); }
+        }
+    }
+
+    // Keyboard shortcuts help overlay (press ? or the header ? button)
+    if root.shortcuts-help-open: Rectangle {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        background: Theme.scrim-dialog;
+
+        TouchArea {
+            width: 100%;
+            height: 100%;
+            clicked => { root.shortcuts-help-open = false; }
+        }
+
+        Rectangle {
+            width: 520px;
+            height: 520px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: 12px;
+            background: Theme.bg-card;
+            border-width: 1px;
+            border-color: Theme.stroke-strong;
+
+            VerticalLayout {
+                padding: 20px;
+                spacing: 6px;
+
+                HorizontalLayout {
+                    height: 28px;
+                    alignment: space-between;
+
+                    Text {
+                        text: "Keyboard Shortcuts";
+                        color: Theme.text-primary;
+                        font-size: 16px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+
+                    Text {
+                        text: "Esc / ? to close";
+                        color: Theme.text-dim;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                for line in [
+                    "Space — Play / Pause",
+                    "S — Stop",
+                    "N or . or Ctrl+Right — Next track",
+                    "B or , or Ctrl+Left — Previous track",
+                    "Left / Right — Back / forward 10 seconds",
+                    "Up / Down — Volume up / down",
+                    "M — Mute",
+                    "L — Lyrics drawer",
+                    "Q — Queue drawer",
+                    "P — Mini-player",
+                    "F — Fullscreen Now Playing",
+                    "Ctrl+F — Search tracks",
+                    "1–6 — Switch tabs (Tracks … Logs)",
+                    "[ ] { } — Lyrics offset ±100ms / ±500ms (with lyrics open)",
+                    "0 — Reset lyrics offset · Shift+S — Write offset to file",
+                    "Esc — Close panel / overlay"
+                ]: Text {
+                    text: line;
+                    color: Theme.text-muted;
+                    font-size: 12.5px;
+                }
+            }
         }
     }
 
@@ -1287,6 +1461,16 @@ export component MainWindow inherits Window {
         is-finished: root.batch-is-finished;
 
         selected-provider <=> root.batch-selected-provider;
+        enable-lrclib: root.settings-enable-lrclib;
+        enable-musixmatch: root.settings-enable-musixmatch;
+        enable-netease: root.settings-enable-netease;
+        enable-megalobiz: root.settings-enable-megalobiz;
+        enable-genius: root.settings-enable-genius;
+        enable-lrcmux: root.settings-enable-lrcmux;
+        enable-betterlyrics: root.settings-enable-betterlyrics;
+        enable-amll: root.settings-enable-amll;
+        enable-unison: root.settings-enable-unison;
+        enable-qqmusic: root.settings-enable-qqmusic;
         musixmatch-has-key: root.settings-musixmatch-key != "";
         quota-lrclib-limit: root.quota-lrclib-limit;
         quota-lrclib-remaining: root.quota-lrclib-remaining;
@@ -1303,6 +1487,21 @@ export component MainWindow inherits Window {
         quota-genius-limit: root.quota-genius-limit;
         quota-genius-remaining: root.quota-genius-remaining;
         quota-genius-exhausted: root.quota-genius-exhausted;
+        quota-lrcmux-limit: root.quota-lrcmux-limit;
+        quota-lrcmux-remaining: root.quota-lrcmux-remaining;
+        quota-lrcmux-exhausted: root.quota-lrcmux-exhausted;
+        quota-betterlyrics-limit: root.quota-betterlyrics-limit;
+        quota-betterlyrics-remaining: root.quota-betterlyrics-remaining;
+        quota-betterlyrics-exhausted: root.quota-betterlyrics-exhausted;
+        quota-amll-limit: root.quota-amll-limit;
+        quota-amll-remaining: root.quota-amll-remaining;
+        quota-amll-exhausted: root.quota-amll-exhausted;
+        quota-unison-limit: root.quota-unison-limit;
+        quota-unison-remaining: root.quota-unison-remaining;
+        quota-unison-exhausted: root.quota-unison-exhausted;
+        quota-qqmusic-limit: root.quota-qqmusic-limit;
+        quota-qqmusic-remaining: root.quota-qqmusic-remaining;
+        quota-qqmusic-exhausted: root.quota-qqmusic-exhausted;
         live-quota-text: root.batch-live-quota;
         live-quota-exhausted: root.batch-live-quota-exhausted;
 
@@ -1331,6 +1530,16 @@ export component MainWindow inherits Window {
         search-artist <=> root.chooser-search-artist;
         search-album <=> root.chooser-search-album;
         selected-platform <=> root.chooser-selected-platform;
+        enable-lrclib: root.settings-enable-lrclib;
+        enable-musixmatch: root.settings-enable-musixmatch;
+        enable-netease: root.settings-enable-netease;
+        enable-megalobiz: root.settings-enable-megalobiz;
+        enable-genius: root.settings-enable-genius;
+        enable-lrcmux: root.settings-enable-lrcmux;
+        enable-betterlyrics: root.settings-enable-betterlyrics;
+        enable-amll: root.settings-enable-amll;
+        enable-unison: root.settings-enable-unison;
+        enable-qqmusic: root.settings-enable-qqmusic;
         musixmatch-has-key: root.settings-musixmatch-key != "";
         quota-lrclib-limit: root.quota-lrclib-limit;
         quota-lrclib-remaining: root.quota-lrclib-remaining;
@@ -1347,6 +1556,21 @@ export component MainWindow inherits Window {
         quota-genius-limit: root.quota-genius-limit;
         quota-genius-remaining: root.quota-genius-remaining;
         quota-genius-exhausted: root.quota-genius-exhausted;
+        quota-lrcmux-limit: root.quota-lrcmux-limit;
+        quota-lrcmux-remaining: root.quota-lrcmux-remaining;
+        quota-lrcmux-exhausted: root.quota-lrcmux-exhausted;
+        quota-betterlyrics-limit: root.quota-betterlyrics-limit;
+        quota-betterlyrics-remaining: root.quota-betterlyrics-remaining;
+        quota-betterlyrics-exhausted: root.quota-betterlyrics-exhausted;
+        quota-amll-limit: root.quota-amll-limit;
+        quota-amll-remaining: root.quota-amll-remaining;
+        quota-amll-exhausted: root.quota-amll-exhausted;
+        quota-unison-limit: root.quota-unison-limit;
+        quota-unison-remaining: root.quota-unison-remaining;
+        quota-unison-exhausted: root.quota-unison-exhausted;
+        quota-qqmusic-limit: root.quota-qqmusic-limit;
+        quota-qqmusic-remaining: root.quota-qqmusic-remaining;
+        quota-qqmusic-exhausted: root.quota-qqmusic-exhausted;
         is-searching: root.chooser-is-searching;
         is-applying: root.chooser-is-applying;
         search-status: root.chooser-search-status;

@@ -80,6 +80,8 @@ pub struct ScoredCandidate {
     pub candidate: Candidate,
     pub match_score: f64,
     pub is_synced: bool,
+    /// True when the synced text carries per-word timings (enhanced LRC).
+    pub has_word_timings: bool,
     pub passes_audit: bool,
     pub audit_issue: Option<LrcIssue>,
     pub duration_fit: f64,
@@ -104,6 +106,15 @@ pub struct DownloadOptions {
     /// alongside the `.lrc` file. Best-effort: a tag failure never blocks the
     /// authoritative `.lrc` write.
     pub embed_lyrics_in_tags: bool,
+    /// Give word-timed candidates a ranking bonus (see
+    /// `evaluate_and_rank_candidates`). Mirrors the Settings toggle.
+    pub prefer_word_sync: bool,
+    /// TTLs (seconds, 0 = disabled) the desktop/CLI layer uses when writing
+    /// positive and negative entries to the shared lyrics cache. Core never
+    /// reads the cache itself; the fields ride along so every download entry
+    /// point derives them from the same settings in one place.
+    pub cache_ttl_secs: u64,
+    pub negative_cache_ttl_secs: u64,
 }
 
 impl Default for DownloadOptions {
@@ -115,6 +126,9 @@ impl Default for DownloadOptions {
             backup_before_overwrite: true,
             fast_synced_short_circuit: false,
             embed_lyrics_in_tags: false,
+            prefer_word_sync: true,
+            cache_ttl_secs: 0,
+            negative_cache_ttl_secs: 0,
         }
     }
 }
@@ -152,6 +166,39 @@ fn provider_rate_limit_config(name: ProviderName) -> RateLimitConfig {
             max_backoff: Duration::from_secs(30),
         },
         ProviderName::Genius => RateLimitConfig {
+            requests_per_minute: 60,
+            requests_per_day: 0,
+            base_interval: Duration::from_millis(1000),
+            max_backoff: Duration::from_secs(20),
+        },
+        // LRCmux documents 60/min (cache hits free server-side; we cannot
+        // tell hits from misses, so budget for misses).
+        ProviderName::Lrcmux => RateLimitConfig {
+            requests_per_minute: 60,
+            requests_per_day: 0,
+            base_interval: Duration::from_millis(1000),
+            max_backoff: Duration::from_secs(20),
+        },
+        ProviderName::BetterLyrics => RateLimitConfig {
+            requests_per_minute: 60,
+            requests_per_day: 0,
+            base_interval: Duration::from_millis(1000),
+            max_backoff: Duration::from_secs(20),
+        },
+        ProviderName::Amll => RateLimitConfig {
+            requests_per_minute: 60,
+            requests_per_day: 0,
+            base_interval: Duration::from_millis(1000),
+            max_backoff: Duration::from_secs(20),
+        },
+        ProviderName::Unison => RateLimitConfig {
+            requests_per_minute: 60,
+            requests_per_day: 0,
+            base_interval: Duration::from_millis(1000),
+            max_backoff: Duration::from_secs(20),
+        },
+        // QQ Music's public endpoints are unofficial; stay moderate.
+        ProviderName::QqMusic => RateLimitConfig {
             requests_per_minute: 60,
             requests_per_day: 0,
             base_interval: Duration::from_millis(1000),
@@ -328,6 +375,9 @@ pub fn download_track_dry_run(
         backup_before_overwrite: true,
         fast_synced_short_circuit: false,
         embed_lyrics_in_tags: false,
+        prefer_word_sync: true,
+        cache_ttl_secs: 0,
+        negative_cache_ttl_secs: 0,
     };
     match download_track_with_options(track, mode, providers, cancelled, options, |_| {})? {
         DownloadOutcome::DryRun { candidates, .. } => Ok(candidates),
@@ -354,6 +404,18 @@ pub fn collect_all_candidates_with_events(
     track: &Track,
     providers: &[Box<dyn LyricsProvider>],
     cancelled: &AtomicBool,
+    emit: impl FnMut(DownloadEvent),
+) -> Vec<ScoredCandidate> {
+    collect_all_candidates_with_preference(track, providers, cancelled, true, emit)
+}
+
+/// Like [`collect_all_candidates_with_events`], with the Settings
+/// word-sync preference applied during ranking.
+pub fn collect_all_candidates_with_preference(
+    track: &Track,
+    providers: &[Box<dyn LyricsProvider>],
+    cancelled: &AtomicBool,
+    prefer_word_sync: bool,
     mut emit: impl FnMut(DownloadEvent),
 ) -> Vec<ScoredCandidate> {
     if providers.is_empty() {
@@ -448,7 +510,7 @@ pub fn collect_all_candidates_with_events(
         return Vec::new();
     }
 
-    evaluate_and_rank_candidates(track, raw_candidates)
+    evaluate_and_rank_candidates(track, raw_candidates, prefer_word_sync)
 }
 
 /// Queries `providers` in parallel through the bounded thread pool, shared rate
@@ -591,9 +653,18 @@ pub fn download_track_with_options(
         let mut fallback: Vec<&dyn LyricsProvider> = Vec::new();
         for provider in providers {
             match provider.name() {
-                ProviderName::Lrclib | ProviderName::Netease | ProviderName::Musixmatch => {
-                    primary.push(provider.as_ref())
-                }
+                // Single-request synced-capable providers (the aggregators
+                // and TTML sources included) form the fast set; only the
+                // slow/quota-limited Megalobiz and plain-only Genius are
+                // skipped once a strong synced match is in hand.
+                ProviderName::Lrclib
+                | ProviderName::Netease
+                | ProviderName::Musixmatch
+                | ProviderName::Lrcmux
+                | ProviderName::BetterLyrics
+                | ProviderName::Amll
+                | ProviderName::Unison
+                | ProviderName::QqMusic => primary.push(provider.as_ref()),
                 ProviderName::Megalobiz | ProviderName::Genius => fallback.push(provider.as_ref()),
             }
         }
@@ -653,7 +724,8 @@ pub fn download_track_with_options(
     }
 
     // 4. Timing agreement and ranking
-    let scored_candidates = evaluate_and_rank_candidates(track, passing_candidates);
+    let scored_candidates =
+        evaluate_and_rank_candidates(track, passing_candidates, options.prefer_word_sync);
 
     let Some(best) = scored_candidates.first().cloned() else {
         return Ok(DownloadOutcome::NotFound);
@@ -980,6 +1052,7 @@ fn compute_line_density(line_count: usize, duration_seconds: Option<f64>) -> f64
 pub fn evaluate_and_rank_candidates(
     track: &Track,
     candidates: Vec<Candidate>,
+    prefer_word_sync: bool,
 ) -> Vec<ScoredCandidate> {
     let mut parsed_synced_lines: HashMap<usize, Vec<LrcLine>> = HashMap::new();
     for (i, cand) in candidates.iter().enumerate() {
@@ -1046,19 +1119,37 @@ pub fn evaluate_and_rank_candidates(
                 0.0
             };
 
+            let has_word_timings = parsed_synced_lines.get(&i).is_some_and(|lines| {
+                lines.iter().filter(|line| line.words.len() >= 2).count() >= 2
+            });
+
             let synced_pts = if is_synced { 50.0 } else { 0.0 };
             let match_pts = match_score * 30.0;
             let audit_pts = if passes_audit { 10.0 } else { 0.0 };
             let dur_pts = duration_fit * 5.0;
             let density_pts = line_density * 5.0;
+            // A small nudge, never enough to beat a materially better match:
+            // word timings only break near-ties between comparable synced
+            // candidates (and only when the user asked for the preference).
+            let word_pts = if prefer_word_sync && has_word_timings {
+                4.0
+            } else {
+                0.0
+            };
 
-            let rank_score =
-                synced_pts + match_pts + audit_pts + dur_pts + density_pts + timing_majority_bonus;
+            let rank_score = synced_pts
+                + match_pts
+                + audit_pts
+                + dur_pts
+                + density_pts
+                + timing_majority_bonus
+                + word_pts;
 
             ScoredCandidate {
                 candidate: cand,
                 match_score,
                 is_synced,
+                has_word_timings,
                 passes_audit,
                 audit_issue,
                 duration_fit,
@@ -1109,6 +1200,11 @@ pub fn evaluate_and_rank_candidates(
                 "it had the highest composite match score ({:.2})",
                 best.match_score
             )
+        };
+        let reason = if best.has_word_timings {
+            format!("{reason} and it carries word-level timings")
+        } else {
+            reason
         };
         best.selection_reason = Some(format!(
             "Chose {} because {}",
@@ -2223,6 +2319,47 @@ mod tests {
         }
 
         let _ = std::fs::remove_file(target.lrc_path);
+    }
+
+    #[test]
+    fn word_sync_preference_breaks_ties_only() {
+        let target = track("word-sync-tie");
+        let line_candidate = Candidate {
+            title: "Song".to_string(),
+            artist: "Artist".to_string(),
+            album: Some("Album".to_string()),
+            duration_seconds: Some(200.0),
+            synced: Some(
+                "[00:10.00]Line one text\n[00:15.00]Line two text\n[00:20.00]Line three text"
+                    .to_string(),
+            ),
+            plain: None,
+            provider: ProviderName::Lrclib,
+        };
+        let word_candidate = Candidate {
+            title: "Song".to_string(),
+            artist: "Artist".to_string(),
+            album: Some("Album".to_string()),
+            duration_seconds: Some(200.0),
+            synced: Some(
+                "[00:10.00]<00:10.00>Line <00:10.50>one <00:11.00>text\n[00:15.00]<00:15.00>Line <00:15.50>two <00:16.00>text\n[00:20.00]<00:20.00>Line <00:20.50>three <00:21.00>text"
+                    .to_string(),
+            ),
+            plain: None,
+            provider: ProviderName::BetterLyrics,
+        };
+
+        let preferred = evaluate_and_rank_candidates(
+            &target,
+            vec![line_candidate.clone(), word_candidate.clone()],
+            true,
+        );
+        assert!(preferred[0].has_word_timings);
+        assert_eq!(preferred[0].candidate.provider, ProviderName::BetterLyrics);
+
+        let unpreferred =
+            evaluate_and_rank_candidates(&target, vec![line_candidate, word_candidate], false);
+        assert_eq!(unpreferred[0].candidate.provider, ProviderName::Lrclib);
     }
 
     #[test]
