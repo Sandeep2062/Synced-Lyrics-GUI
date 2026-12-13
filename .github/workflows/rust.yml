@@ -200,11 +200,11 @@ jobs:
         run: |
           $files = @('Synced-Lyrics-windows-x86_64-setup.exe', 'Synced-Lyrics-windows-x86_64-portable.zip')
           $lines = foreach ($f in $files) { $h = (Get-FileHash "dist/$f" -Algorithm SHA256).Hash.ToLower(); "$h  $f" }
-          $lines | Set-Content -Encoding ascii dist/SHA256SUMS
+          $lines | Set-Content -Encoding ascii dist/SHA256SUMS-windows.txt
 
       - name: Generate SHA256SUMS (macOS)
         if: matrix.platform == 'macos'
-        run: cd dist && shasum -a 256 Synced-Lyrics-macos.dmg Synced-Lyrics-macos-portable.tar.gz > SHA256SUMS
+        run: cd dist && shasum -a 256 Synced-Lyrics-macos.dmg Synced-Lyrics-macos-portable.tar.gz > SHA256SUMS-macos.txt
 
       - name: Generate SHA256SUMS (Linux)
         if: matrix.platform == 'linux'
