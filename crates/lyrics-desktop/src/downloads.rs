@@ -1047,7 +1047,7 @@ fn rescan_batch_directories(db: &LibraryDb, cancelled: &Arc<AtomicBool>) -> Vec<
     let scan_res =
         lyrics_core::scan_audio_paths_incremental(all_paths, Some(&existing_map), |_, _| {});
     if !scan_res.changed_tracks.is_empty() {
-        let _ = db.upsert_tracks(&scan_res.changed_tracks);
+        let _ = db.upsert_scan(&scan_res.changed_tracks, &scan_res.metadata);
     }
     db.tracks().unwrap_or_default()
 }
@@ -1296,7 +1296,13 @@ fn download_single_batch_track(
                     }
                 }
                 not_found_count += 1;
-                if mode == DownloadMode::UpgradePlain {
+                if mode == DownloadMode::UpgradeWordSync {
+                    (
+                        "KEPT LINE",
+                        "plain",
+                        "→ No word-synced lyrics found (kept existing)".to_string(),
+                    )
+                } else if mode == DownloadMode::UpgradePlain {
                     (
                         "KEPT PLAIN",
                         "plain",
@@ -1471,7 +1477,7 @@ fn execute_batch_download_loop(
     // is what made 1,000-song runs allocate a TLS stack per song.
     let shared_providers = match build_shared_providers_for_target(
         settings,
-        mode != DownloadMode::UpgradePlain,
+        mode != DownloadMode::UpgradePlain && mode != DownloadMode::UpgradeWordSync,
         target,
     ) {
         Ok(shared) => shared,
@@ -1869,6 +1875,18 @@ fn finish_batch_worker(
             w.set_batch_is_finished(true);
             let summary = if let Some(phase) = &stop_phase {
                 phase.clone()
+            } else if mode == DownloadMode::UpgradeWordSync {
+                if was_cancelled {
+                    format!(
+                        "Batch word-sync upgrade stopped: {} upgraded to word-synced, {} kept existing.",
+                        stats.synced, stats.not_found
+                    )
+                } else {
+                    format!(
+                        "Batch word-sync upgrade complete: {} upgraded to word-synced, {} kept existing.",
+                        stats.synced, stats.not_found
+                    )
+                }
             } else if mode == DownloadMode::UpgradePlain {
                 if was_cancelled {
                     format!(
@@ -2153,6 +2171,18 @@ pub(crate) fn open_batch_dialog(w: &MainWindow, state: &Arc<Mutex<AppState>>) {
         .iter()
         .filter(|t| t.status == LyricsStatus::Suspicious)
         .count() as i32;
+    let synced = scope_tracks
+        .iter()
+        .filter(|t| t.status == LyricsStatus::Synced)
+        .count() as i32;
+    let word_synced = scope_tracks
+        .iter()
+        .filter(|t| {
+            s.metadata
+                .get(&t.audio_path)
+                .is_some_and(|m| m.has_word_timings)
+        })
+        .count() as i32;
     let scope_label = s
         .batch_scope
         .label()
@@ -2165,6 +2195,8 @@ pub(crate) fn open_batch_dialog(w: &MainWindow, state: &Arc<Mutex<AppState>>) {
     w.set_batch_missing_count(missing);
     w.set_batch_plain_count(plain);
     w.set_batch_suspicious_count(suspicious);
+    w.set_batch_synced_count(synced);
+    w.set_batch_word_synced_count(word_synced);
     w.set_batch_download_stage(0);
     w.set_batch_download_open(true);
 }
@@ -2259,6 +2291,10 @@ pub(crate) fn wire_batch_dialog(
                 4 => (
                     DownloadMode::SmartUpdate,
                     "Batch Download: Smart Update (Missing + Plain + Suspicious)",
+                ),
+                5 => (
+                    DownloadMode::UpgradeWordSync,
+                    "Batch Download: Upgrade to Word-Synced",
                 ),
                 _ => (DownloadMode::MissingOnly, "Batch Download"),
             };

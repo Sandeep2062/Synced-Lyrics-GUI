@@ -63,6 +63,8 @@ export component BatchDownloadDialog inherits Rectangle {
     in property <int> missing-count: 0;
     in property <int> plain-count: 0;
     in property <int> suspicious-count: 0;
+    in property <int> synced-count: 0;
+    in property <int> word-synced-count: 0;
 
     // Search-provider selection ("all" or a lowercase provider key).
     in-out property <string> selected-provider: "all";
@@ -190,7 +192,7 @@ export component BatchDownloadDialog inherits Rectangle {
 
     in-out property <string> scope-label: "";
     callback close();
-    callback start-mode(int); // 0 = Replace All, 1 = Missing Only, 2 = Upgrade Plain, 3 = Fix Suspicious, 4 = Smart Update (all three)
+    callback start-mode(int); // 0 = Replace All, 1 = Missing Only, 2 = Upgrade Plain, 3 = Fix Suspicious, 4 = Smart Update (all three), 5 = Upgrade to Word-Synced
     callback pause-resume();
     callback stop();
     callback open-chooser-for-track(string);
@@ -450,6 +452,85 @@ export component BatchDownloadDialog inherits Rectangle {
                                 padding-right: 12px;
                                 Text {
                                     text: (root.missing-count + root.plain-count + root.suspicious-count) + " affected";
+                                    color: Theme.accent-violet;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Option 5: Upgrade to Word-Synced (line-timed/plain -> karaoke timings)
+                Rectangle {
+                    height: 66px;
+                    border-radius: Theme.radius-md;
+                    border-width: 1px;
+                    border-color: opt5_ta.has-hover ? Theme.accent-violet : Theme.stroke-soft;
+                    background: opt5_ta.pressed ? Theme.tint-violet-active : (opt5_ta.has-hover ? Theme.tint-violet-hover : Theme.tint-violet);
+                    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+                    opt5_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.start-mode(5); }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 14px;
+
+                        Rectangle {
+                            width: 40px;
+                            height: 40px;
+                            border-radius: 20px;
+                            background: Theme.tint-violet-icon-bg;
+                            border-width: 1px;
+                            border-color: Theme.tint-violet-icon-border;
+                            y: (parent.height - self.height) / 2;
+
+                            Image {
+                                source: @image-url("../assets/download.svg");
+                                width: 18px;
+                                height: 18px;
+                                colorize: Theme.accent-violet;
+                                x: (parent.width - self.width) / 2;
+                                y: (parent.height - self.height) / 2;
+                            }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 3px;
+
+                            Text {
+                                text: "Upgrade to Word-Synced";
+                                color: Theme.text-primary;
+                                font-size: 14px;
+                                font-weight: 700;
+                            }
+                            Text {
+                                text: "Keep existing lyrics unless a provider offers word-level karaoke timings — then (and only then) replace the line-timed or plain file.";
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        Rectangle {
+                            height: 26px;
+                            border-radius: 13px;
+                            background: Theme.badge-violet-bg;
+                            border-width: 1px;
+                            border-color: Theme.badge-violet-border;
+                            y: (parent.height - self.height) / 2;
+                            HorizontalLayout {
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                Text {
+                                    text: (root.synced-count + root.plain-count - root.word-synced-count) + " eligible";
                                     color: Theme.accent-violet;
                                     font-size: 11px;
                                     font-weight: 700;

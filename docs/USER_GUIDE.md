@@ -1,7 +1,7 @@
 # Synced Lyrics GUI — User Guide
 
 A complete guide to the desktop app and the bundled `synced-lyrics-cli`
-headless tool. Everything below applies to v1.7.0+.
+headless tool. Everything below applies to v1.8.0+.
 
 - [Installing](#installing)
 - [First run: adding music](#first-run-adding-music)
@@ -107,15 +107,30 @@ Tips for best matches:
   still match.
 - **Filter chips:** All · Missing · Plain · Synced · Audit (suspicious) ·
   Favorites · Recent · Duplicates (same normalized artist+title more than
-  once — e.g. FLAC + MP3 copies).
-- **Sort** by title/artist/album/duration/status, ascending/descending.
+  once — e.g. FLAC + MP3 copies) · Word-Sync (word-timed lyrics) · Lossless
+  (FLAC/WAV-class formats or ≥800 kbps).
+- **Sort** by title/artist/album/duration/status/year/genre/bitrate/file
+  size/plays, ascending/descending. Year/genre/bitrate/size are captured from
+  tags at scan time (untagged files simply sort as unknown).
+- **Playlist menu:** restrict the list (and playback queue) to a saved
+  playlist, or create one from the current filter (“+ New playlist from
+  current filter” in the Playlist menu). Playlists are managed in the
+  database — `synced-lyrics-cli playlist import/export …` (M3U) works too.
+- **Duplicates resolver:** with the Duplicates filter on, the banner button
+  moves extra copies into `_Duplicates` folders (keeping the best copy —
+  lossless format, synced lyrics, higher bitrate/size) instead of deleting
+  anything.
 - **Source menu** (next to search): restrict fetches to one provider or
   *All Enabled*. Providers you turned off in Settings appear greyed out with
   `(off)` and cannot be selected.
 - **Favorites:** hover a row (or the player-bar heart) to heart a track.
   The Favorites filter shows only those.
-- **Row actions** (hover): play, fetch lyrics, compare providers, edit,
-  delete lyrics, favorite.
+- **Row actions** (hover): play, add to play queue, fetch lyrics, compare
+  providers, edit, delete lyrics, favorite. Right-click opens the same
+  actions as a context menu.
+- **Manual play queue:** “Add to play queue” (row button) queues tracks that
+  play next — before the filtered-list advance — and persists across
+  sessions. Manage it headlessly with `synced-lyrics-cli queue …`.
 
 ---
 
@@ -133,6 +148,7 @@ Download modes:
 | **Upgrade Plain → Synced** | Plain tracks only; keeps the plain file if no synced version exists (`KEPT PLAIN`). |
 | **Fix Suspicious** | Only audit-flagged tracks. |
 | **Replace All** | Re-downloads everything (bypasses the cache). |
+| **Upgrade to Word-Synced** | Line-timed/plain tracks only; overwrites *only* when a word-timed (karaoke) candidate is found — already-word tracks are skipped without spending quota. |
 
 During a run you get live per-provider status, rejection reasons
 (`artist mismatch`, `score 62% < 75%`, `bad timing audit`), elapsed/ETA
@@ -213,6 +229,29 @@ embedding and `.lrc.bak` backup). Word-timed candidates are badged
 
 ---
 
+## Editing audio tags
+
+**Edit Tags…** (right-click a track, or the tag button in its row) opens an
+Mp3tag-style editor for that one file: Title, Artist, Album, Album Artist,
+Composer, Genre, Year, Track (`7/12`), Disc (`1/2`), Comment, Compilation,
+plus the embedded cover art (choose a replacement image or remove it; the
+info line shows size/dimensions/type like Mp3tag does).
+
+- Saving writes the fields into the file's ID3/Vorbis/MP4 tags and leaves
+  every other tag (embedded lyrics, ReplayGain, ids) untouched.
+- **Clearing a field removes that tag** on save. The library row then falls
+  back to the filename heuristics, exactly like a rescan would.
+- From your file manager you can also reach the editor directly:
+  Windows Explorer → *Edit Tags with Synced Lyrics* (installer-registered),
+  Linux → the *Edit Tags with Synced Lyrics* desktop action / Open With,
+  macOS → Finder *Open With → Synced Lyrics*. All of these launch the app
+  with `--edit-tags <file>`.
+
+The same read/write is scriptable headless (see CLI section): `tags <file>`
+prints the tags, `--set track=7/12 --cover new.jpg` edits them.
+
+---
+
 ## Health dashboard
 
 The **Health** tab audits the whole library:
@@ -239,6 +278,14 @@ The **Health** tab audits the whole library:
   is no gap); 2–12 s equal-power crossfades.
 - **Sleep pill (`Sleep`/`Z 15m`…):** cycles Off → 15/30/45/60/90 minutes of
   playback, then pauses → End of track. Remembered across sessions.
+- **Manual queue:** tracks added with the row queue button (or
+  `synced-lyrics-cli queue add`) play before the filtered-list advance and
+  persist across sessions; the gapless preloader already holds the queued
+  track, so handovers stay gapless.
+- **ReplayGain** (Settings → Appearance & Lyrics Files): when on, playback
+  is normalized to −14 LUFS using per-track loudness measured by
+  `synced-lyrics-cli replaygain scan <dirs…>` (stored in the library DB;
+  tracks without a measurement play at your normal volume).
 - Volume/mute, repeat and shuffle persist across sessions.
 
 ---
@@ -303,6 +350,11 @@ synced-lyrics-cli find --status duplicate --limit 20
 synced-lyrics-cli identify "~/Music/song (1).mp3"
 synced-lyrics-cli identify --apply "~/Music/song (1).mp3"
 
+# Show / edit a file's full tag set (add --json for machine-readable output)
+synced-lyrics-cli tags "~/Music/01. Song.mp3"
+synced-lyrics-cli tags "~/Music/01. Song.mp3" --set track=1/12 --set album-artist="Nils Frahm"
+synced-lyrics-cli tags "~/Music/01. Song.mp3" --cover ~/cover.jpg   # or --remove-cover
+
 # Health audit without the GUI; --apply fixes safe issues in place
 # (timing offsets rewritten locally, missing/wrong-song re-downloaded)
 synced-lyrics-cli health ~/Music
@@ -337,6 +389,26 @@ synced-lyrics-cli settings set musixmatch_api_key -          # reads stdin
 synced-lyrics-cli logs --lines 100
 synced-lyrics-cli logs --export ~/logs-export.txt
 synced-lyrics-cli update
+
+# Playlists (M3U import/export), manual queue, duplicates, lyrics bundle
+synced-lyrics-cli playlist import ~/playlists/favs.m3u
+synced-lyrics-cli playlist export favourites ~/favs.m3u
+synced-lyrics-cli playlist show favourites
+synced-lyrics-cli queue add "~/Music/Artist/Album/01. Song.flac"
+synced-lyrics-cli queue list
+synced-lyrics-cli duplicates            # list groups (keeper marked)
+synced-lyrics-cli duplicates --apply   # move extras into _Duplicates/
+synced-lyrics-cli bundle export ~/lyrics-bundle.tar
+synced-lyrics-cli bundle import ~/lyrics-bundle.tar --dest ~/Music
+
+# Per-folder coverage + richer find filters/sorts
+synced-lyrics-cli status --by-folder /mnt/data/Music
+synced-lyrics-cli find --genre rock --year 1990s --sort plays --desc
+synced-lyrics-cli find --status word-synced --min-bitrate 1000
+
+# Measure loudness for ReplayGain playback (stores LUFS in the library DB)
+synced-lyrics-cli replaygain scan ~/Music
+synced-lyrics-cli replaygain show "~/Music/Artist/Album/01. Song.flac"
 
 # Library database backup / restore
 synced-lyrics-cli backup ~/backups/

@@ -299,6 +299,7 @@ pub(crate) fn apply_settings_to_ui(window: &MainWindow, settings: &AppSettings) 
     window.set_crossfade_secs(CROSSFADE_STEPS[crossfade_index as usize]);
     window.set_crossfade_label(crossfade_label(CROSSFADE_STEPS[crossfade_index as usize]).into());
     window.set_settings_prefer_word_sync(settings.prefer_word_sync);
+    window.set_settings_replay_gain(settings.replay_gain_enabled);
     let sleep_index = sleep_timer_index(settings.sleep_timer_mins);
     window.set_sleep_timer_index(sleep_index);
     window.set_sleep_timer_mins(settings.sleep_timer_mins);
@@ -374,6 +375,15 @@ pub(crate) fn format_provider_quota_texts(
 
 /// Pushes every provider's live rate limit and remaining quota into the window.
 pub(crate) fn refresh_provider_quotas(window: &MainWindow) {
+    // "Chosen" download counts (batch history) only feed the Settings cards;
+    // skip the DB read entirely on the once-a-second dialog refresh paths.
+    let chosen: std::collections::HashMap<String, i64> = if window.get_active_tab() == 4 {
+        crate::library_model::open_database()
+            .and_then(|db| db.provider_download_counts().map_err(|e| e.to_string()))
+            .unwrap_or_default()
+    } else {
+        std::collections::HashMap::new()
+    };
     for snapshot in provider_quota_snapshots() {
         let (limit_text, remaining_text, exhausted) = format_provider_quota_texts(&snapshot);
         match snapshot.provider {
@@ -381,51 +391,85 @@ pub(crate) fn refresh_provider_quotas(window: &MainWindow) {
                 window.set_quota_lrclib_limit(limit_text.into());
                 window.set_quota_lrclib_remaining(remaining_text.into());
                 window.set_quota_lrclib_exhausted(exhausted);
+                window.set_quota_lrclib_chosen(
+                    format!("Chosen {}x", chosen.get("LRCLib").copied().unwrap_or(0)).into(),
+                );
             }
             ProviderName::Musixmatch => {
                 window.set_quota_musixmatch_limit(limit_text.into());
                 window.set_quota_musixmatch_remaining(remaining_text.into());
                 window.set_quota_musixmatch_exhausted(exhausted);
+                window.set_quota_musixmatch_chosen(
+                    format!("Chosen {}x", chosen.get("Musixmatch").copied().unwrap_or(0)).into(),
+                );
             }
             ProviderName::Netease => {
                 window.set_quota_netease_limit(limit_text.into());
                 window.set_quota_netease_remaining(remaining_text.into());
                 window.set_quota_netease_exhausted(exhausted);
+                window.set_quota_netease_chosen(
+                    format!("Chosen {}x", chosen.get("NetEase").copied().unwrap_or(0)).into(),
+                );
             }
             ProviderName::Megalobiz => {
                 window.set_quota_megalobiz_limit(limit_text.into());
                 window.set_quota_megalobiz_remaining(remaining_text.into());
                 window.set_quota_megalobiz_exhausted(exhausted);
+                window.set_quota_megalobiz_chosen(
+                    format!("Chosen {}x", chosen.get("Megalobiz").copied().unwrap_or(0)).into(),
+                );
             }
             ProviderName::Genius => {
                 window.set_quota_genius_limit(limit_text.into());
                 window.set_quota_genius_remaining(remaining_text.into());
                 window.set_quota_genius_exhausted(exhausted);
+                window.set_quota_genius_chosen(
+                    format!("Chosen {}x", chosen.get("Genius").copied().unwrap_or(0)).into(),
+                );
             }
             ProviderName::Lrcmux => {
                 window.set_quota_lrcmux_limit(limit_text.into());
                 window.set_quota_lrcmux_remaining(remaining_text.into());
                 window.set_quota_lrcmux_exhausted(exhausted);
+                window.set_quota_lrcmux_chosen(
+                    format!("Chosen {}x", chosen.get("LRCmux").copied().unwrap_or(0)).into(),
+                );
             }
             ProviderName::BetterLyrics => {
                 window.set_quota_betterlyrics_limit(limit_text.into());
                 window.set_quota_betterlyrics_remaining(remaining_text.into());
                 window.set_quota_betterlyrics_exhausted(exhausted);
+                window.set_quota_betterlyrics_chosen(
+                    format!(
+                        "Chosen {}x",
+                        chosen.get("BetterLyrics").copied().unwrap_or(0)
+                    )
+                    .into(),
+                );
             }
             ProviderName::Amll => {
                 window.set_quota_amll_limit(limit_text.into());
                 window.set_quota_amll_remaining(remaining_text.into());
                 window.set_quota_amll_exhausted(exhausted);
+                window.set_quota_amll_chosen(
+                    format!("Chosen {}x", chosen.get("AMLL").copied().unwrap_or(0)).into(),
+                );
             }
             ProviderName::Unison => {
                 window.set_quota_unison_limit(limit_text.into());
                 window.set_quota_unison_remaining(remaining_text.into());
                 window.set_quota_unison_exhausted(exhausted);
+                window.set_quota_unison_chosen(
+                    format!("Chosen {}x", chosen.get("Unison").copied().unwrap_or(0)).into(),
+                );
             }
             ProviderName::QqMusic => {
                 window.set_quota_qqmusic_limit(limit_text.into());
                 window.set_quota_qqmusic_remaining(remaining_text.into());
                 window.set_quota_qqmusic_exhausted(exhausted);
+                window.set_quota_qqmusic_chosen(
+                    format!("Chosen {}x", chosen.get("QQ Music").copied().unwrap_or(0)).into(),
+                );
             }
         }
     }
@@ -519,6 +563,7 @@ pub(crate) fn wire_settings_and_updates(window: &MainWindow) {
                 crossfade_secs: w.get_crossfade_secs(),
                 prefer_word_sync: w.get_settings_prefer_word_sync(),
                 sleep_timer_mins: w.get_sleep_timer_mins(),
+                replay_gain_enabled: w.get_settings_replay_gain(),
             };
             let status = match save_settings(&settings) {
                 Ok(()) => "Saved".to_string(),

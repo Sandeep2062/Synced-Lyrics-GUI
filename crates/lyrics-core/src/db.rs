@@ -2,7 +2,7 @@ use crate::model::{LyricsStatus, Track};
 use crate::providers::{ProviderLyrics, ProviderName};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -66,6 +66,59 @@ pub struct HistoryEntry {
     pub provider: Option<String>,
     pub details: String,
     pub created_at: f64,
+}
+
+/// Richer per-track metadata captured at scan time (tags the core `Track`
+/// row intentionally does not carry). Lives in its own table so rescans can
+/// refresh word-timing/file facts without churning the tracks table, and so
+/// ReplayGain loudness survives rescans (scanner rows carry `None` there).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct TrackMetadata {
+    pub audio_path: String,
+    pub genre: Option<String>,
+    pub year: Option<i32>,
+    pub bitrate_kbps: Option<u32>,
+    pub file_size_bytes: Option<u64>,
+    pub has_word_timings: bool,
+    pub loudness_lufs: Option<f64>,
+}
+
+/// One saved playlist with its track count.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlaylistInfo {
+    pub id: i64,
+    pub name: String,
+    pub track_count: usize,
+}
+
+/// One duplicate group: same normalized artist+title in multiple copies.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DuplicateGroup {
+    pub key: String,
+    pub artist: String,
+    pub title: String,
+    pub keeper: String,
+    pub extras: Vec<String>,
+}
+
+/// Result for one resolved (or planned, in dry-run) duplicate group.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DuplicateResolution {
+    pub keeper: String,
+    /// `(from, to)` pairs for every extra copy moved (or planned).
+    pub moved: Vec<(String, String)>,
+}
+
+fn move_file(src: &Path, dest: &Path) -> Result<(), RepositoryError> {
+    match std::fs::rename(src, dest) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            // Cross-device fallback: copy, then remove the source.
+            std::fs::copy(src, dest)?;
+            std::fs::remove_file(src)?;
+            Ok(())
+        }
+    }
 }
 
 pub struct LibraryDb {
@@ -240,6 +293,18 @@ impl LibraryDb {
             .prepare("DELETE FROM tracks WHERE audio_path = ?1")?;
         for path in paths {
             statement.execute(params![path])?;
+            let _ = self.connection.execute(
+                "DELETE FROM track_metadata WHERE audio_path = ?1",
+                params![path],
+            );
+            let _ = self.connection.execute(
+                "DELETE FROM playlist_tracks WHERE audio_path = ?1",
+                params![path],
+            );
+            let _ = self.connection.execute(
+                "DELETE FROM queue_items WHERE audio_path = ?1",
+                params![path],
+            );
         }
         Ok(())
     }
@@ -457,6 +522,424 @@ impl LibraryDb {
             .query_map(params![limit as i64], |row| row.get(0))?
             .collect::<Result<Vec<String>, _>>()?;
         Ok(paths)
+    }
+
+    /// Play counts per audio path from the `play` history rows.
+    pub fn play_counts(&self) -> Result<std::collections::HashMap<String, i64>, RepositoryError> {
+        let mut statement = self.connection.prepare(
+            "SELECT audio_path, COUNT(*) FROM history WHERE action = 'play'
+             GROUP BY audio_path",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?
+            .collect::<Result<std::collections::HashMap<_, _>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Upsert scanner-captured metadata. Tag-derived fields use COALESCE so
+    /// an incremental rescan that skipped tag probing (mtime match) cannot
+    /// erase genre/year/bitrate; loudness is likewise preserved until a
+    /// ReplayGain scan overwrites it. Word timings and file size always
+    /// reflect the latest scan.
+    pub fn upsert_track_metadata(&self, metadata: &[TrackMetadata]) -> Result<(), RepositoryError> {
+        let transaction = self.connection.unchecked_transaction()?;
+        for row in metadata {
+            transaction.execute(
+                r#"
+                INSERT INTO track_metadata
+                    (audio_path, genre, year, bitrate_kbps, file_size_bytes, has_word_timings, loudness_lufs)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                ON CONFLICT(audio_path) DO UPDATE SET
+                    genre = COALESCE(excluded.genre, track_metadata.genre),
+                    year = COALESCE(excluded.year, track_metadata.year),
+                    bitrate_kbps = COALESCE(excluded.bitrate_kbps, track_metadata.bitrate_kbps),
+                    file_size_bytes = COALESCE(excluded.file_size_bytes, track_metadata.file_size_bytes),
+                    has_word_timings = excluded.has_word_timings,
+                    loudness_lufs = COALESCE(excluded.loudness_lufs, track_metadata.loudness_lufs)
+                "#,
+                params![
+                    row.audio_path,
+                    row.genre,
+                    row.year,
+                    row.bitrate_kbps,
+                    row.file_size_bytes,
+                    row.has_word_timings as i64,
+                    row.loudness_lufs,
+                ],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Convenience: upsert tracks and their scanner metadata together.
+    pub fn upsert_scan(
+        &self,
+        tracks: &[Track],
+        metadata: &[TrackMetadata],
+    ) -> Result<(), RepositoryError> {
+        self.upsert_tracks(tracks)?;
+        self.upsert_track_metadata(metadata)
+    }
+
+    pub fn track_metadata_map(
+        &self,
+    ) -> Result<std::collections::HashMap<String, TrackMetadata>, RepositoryError> {
+        let mut statement = self.connection.prepare(
+            "SELECT audio_path, genre, year, bitrate_kbps, file_size_bytes,
+                    COALESCE(has_word_timings, 0) != 0, loudness_lufs
+             FROM track_metadata",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(TrackMetadata {
+                    audio_path: row.get(0)?,
+                    genre: row.get(1)?,
+                    year: row.get(2)?,
+                    bitrate_kbps: row.get(3)?,
+                    file_size_bytes: row.get(4)?,
+                    has_word_timings: row.get(5).unwrap_or(false),
+                    loudness_lufs: row.get(6)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.audio_path.clone(), row))
+            .collect())
+    }
+
+    /// Store a measured integrated loudness for one track (ReplayGain scan).
+    pub fn set_track_loudness(
+        &self,
+        audio_path: &str,
+        loudness_lufs: f64,
+    ) -> Result<(), RepositoryError> {
+        self.connection.execute(
+            r#"
+            INSERT INTO track_metadata (audio_path, loudness_lufs) VALUES (?1, ?2)
+            ON CONFLICT(audio_path) DO UPDATE SET loudness_lufs = excluded.loudness_lufs
+            "#,
+            params![audio_path, loudness_lufs],
+        )?;
+        Ok(())
+    }
+
+    /// Completed batch downloads attributed per provider label — the
+    /// "chosen N times" provider insight shown in Settings/doctor.
+    pub fn provider_download_counts(
+        &self,
+    ) -> Result<std::collections::HashMap<String, i64>, RepositoryError> {
+        let mut statement = self.connection.prepare(
+            "SELECT provider, COUNT(*) FROM batch_job_items
+             WHERE provider IS NOT NULL AND status = 'completed'
+             GROUP BY provider",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?
+            .collect::<Result<std::collections::HashMap<_, _>, _>>()?;
+        Ok(rows)
+    }
+
+    // -- Playlists -------------------------------------------------------
+
+    pub fn create_playlist(&self, name: &str) -> Result<i64, RepositoryError> {
+        self.connection.execute(
+            "INSERT INTO playlists (name) VALUES (?1)
+             ON CONFLICT(name) DO NOTHING",
+            params![name],
+        )?;
+        let id: i64 = self.connection.query_row(
+            "SELECT id FROM playlists WHERE name = ?1",
+            params![name],
+            |row| row.get(0),
+        )?;
+        Ok(id)
+    }
+
+    pub fn list_playlists(&self) -> Result<Vec<PlaylistInfo>, RepositoryError> {
+        let mut statement = self.connection.prepare(
+            "SELECT p.id, p.name, COUNT(t.audio_path)
+             FROM playlists p LEFT JOIN playlist_tracks t ON t.playlist_id = p.id
+             GROUP BY p.id ORDER BY p.name COLLATE NOCASE",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(PlaylistInfo {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    track_count: row.get::<_, i64>(2)? as usize,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn playlist_id_by_name(&self, name: &str) -> Result<Option<i64>, RepositoryError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT id FROM playlists WHERE name = ?1 COLLATE NOCASE")?;
+        let id = statement
+            .query_row(params![name], |row| row.get::<_, i64>(0))
+            .optional()?;
+        Ok(id)
+    }
+
+    pub fn playlist_tracks(&self, playlist_id: i64) -> Result<Vec<String>, RepositoryError> {
+        let mut statement = self.connection.prepare(
+            "SELECT audio_path FROM playlist_tracks
+             WHERE playlist_id = ?1 ORDER BY position",
+        )?;
+        let rows = statement
+            .query_map(params![playlist_id], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn playlist_add_track(
+        &self,
+        playlist_id: i64,
+        audio_path: &str,
+    ) -> Result<(), RepositoryError> {
+        let next: i64 = self.connection.query_row(
+            "SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_tracks WHERE playlist_id = ?1",
+            params![playlist_id],
+            |row| row.get(0),
+        )?;
+        self.connection.execute(
+            "INSERT INTO playlist_tracks (playlist_id, position, audio_path) VALUES (?1, ?2, ?3)",
+            params![playlist_id, next, audio_path],
+        )?;
+        Ok(())
+    }
+
+    pub fn playlist_remove_track(
+        &self,
+        playlist_id: i64,
+        audio_path: &str,
+    ) -> Result<(), RepositoryError> {
+        self.connection.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id = ?1 AND audio_path = ?2",
+            params![playlist_id, audio_path],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_playlist(&self, playlist_id: i64) -> Result<(), RepositoryError> {
+        self.connection.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id = ?1",
+            params![playlist_id],
+        )?;
+        self.connection
+            .execute("DELETE FROM playlists WHERE id = ?1", params![playlist_id])?;
+        Ok(())
+    }
+
+    // -- Manual play queue ------------------------------------------------
+
+    pub fn queue_paths(&self) -> Result<Vec<String>, RepositoryError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT audio_path FROM queue_items ORDER BY position")?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Append (moving an already-queued track to the tail), so the queue
+    /// never holds the same path twice.
+    pub fn queue_push(&self, audio_path: &str) -> Result<(), RepositoryError> {
+        self.connection.execute(
+            "DELETE FROM queue_items WHERE audio_path = ?1",
+            params![audio_path],
+        )?;
+        let next: i64 = self.connection.query_row(
+            "SELECT COALESCE(MAX(position), -1) + 1 FROM queue_items",
+            [],
+            |row| row.get(0),
+        )?;
+        self.connection.execute(
+            "INSERT INTO queue_items (position, audio_path) VALUES (?1, ?2)",
+            params![next, audio_path],
+        )?;
+        Ok(())
+    }
+
+    pub fn queue_remove(&self, audio_path: &str) -> Result<(), RepositoryError> {
+        self.connection.execute(
+            "DELETE FROM queue_items WHERE audio_path = ?1",
+            params![audio_path],
+        )?;
+        Ok(())
+    }
+
+    pub fn queue_clear(&self) -> Result<(), RepositoryError> {
+        self.connection.execute("DELETE FROM queue_items", [])?;
+        Ok(())
+    }
+
+    /// Remove and return the head of the manual queue, if any.
+    pub fn queue_pop_front(&self) -> Result<Option<String>, RepositoryError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT audio_path FROM queue_items ORDER BY position LIMIT 1")?;
+        let head = statement
+            .query_row([], |row| row.get::<_, String>(0))
+            .optional()?;
+        if let Some(path) = &head {
+            self.connection.execute(
+                "DELETE FROM queue_items WHERE audio_path = ?1",
+                params![path],
+            )?;
+        }
+        Ok(head)
+    }
+
+    /// Groups of tracks sharing normalized artist+title (the same recording
+    /// in multiple copies/formats), with the recommended keeper first.
+    pub fn duplicate_groups(&self) -> Result<Vec<DuplicateGroup>, RepositoryError> {
+        let tracks = self.tracks()?;
+        let metadata = self.track_metadata_map()?;
+        let mut groups: std::collections::HashMap<String, Vec<Track>> =
+            std::collections::HashMap::new();
+        for track in tracks {
+            let key = format!(
+                "{}|{}",
+                crate::matching::normalize_title(&track.artist),
+                crate::matching::normalize_title(&track.title)
+            );
+            groups.entry(key).or_default().push(track);
+        }
+        let ext_rank = |path: &str| -> i64 {
+            let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+            match ext.as_str() {
+                "flac" | "wav" | "wave" | "ape" | "wv" | "aiff" | "aif" | "alac" => 4,
+                "m4a" | "aac" | "ogg" | "oga" | "opus" => 3,
+                "mp3" | "wma" => 2,
+                _ => 1,
+            }
+        };
+        let status_rank = |status: LyricsStatus| match status {
+            LyricsStatus::Synced => 2,
+            LyricsStatus::Plain | LyricsStatus::Suspicious => 1,
+            LyricsStatus::Missing => 0,
+        };
+        let mut result = Vec::new();
+        for (key, mut copies) in groups {
+            if copies.len() < 2 {
+                continue;
+            }
+            copies.sort_by(|a, b| {
+                let score = |t: &Track| {
+                    let meta = metadata.get(&t.audio_path);
+                    (
+                        ext_rank(&t.audio_path),
+                        status_rank(t.status),
+                        meta.and_then(|m| m.bitrate_kbps).unwrap_or(0),
+                        meta.and_then(|m| m.file_size_bytes).unwrap_or(0),
+                    )
+                };
+                score(b).cmp(&score(a))
+            });
+            let keeper = copies[0].clone();
+            result.push(DuplicateGroup {
+                key,
+                artist: keeper.artist.clone(),
+                title: keeper.title.clone(),
+                keeper: keeper.audio_path.clone(),
+                extras: copies[1..].iter().map(|t| t.audio_path.clone()).collect(),
+            });
+        }
+        result.sort_by(|a, b| a.key.cmp(&b.key));
+        Ok(result)
+    }
+
+    /// Move duplicate extras out of the library into `_Duplicates` folders
+    /// (sidecar lyrics travel with their audio; nothing is deleted that
+    /// can't be moved back by hand), then fix the DB rows by deleting the
+    /// old paths and rescanning the affected roots. With `dry_run`, only
+    /// the plan is computed.
+    pub fn resolve_duplicates(
+        &self,
+        dry_run: bool,
+        dest_root: Option<&Path>,
+    ) -> Result<Vec<DuplicateResolution>, RepositoryError> {
+        let groups = self.duplicate_groups()?;
+        let registered = self.directories()?;
+        let mut resolutions = Vec::new();
+        let mut moved_old_paths: Vec<String> = Vec::new();
+        let mut affected_roots: Vec<PathBuf> = Vec::new();
+        for group in &groups {
+            let mut moved = Vec::new();
+            for extra in &group.extras {
+                let src = PathBuf::from(extra);
+                // Destination: <root>/_Duplicates/<path relative to root>,
+                // or <dest_root>/<relative> when a root was given.
+                let (root_dir, rel) = match registered
+                    .iter()
+                    .filter_map(|dir| {
+                        src.strip_prefix(dir)
+                            .ok()
+                            .map(|rel| (PathBuf::from(dir), rel.to_path_buf()))
+                    })
+                    .max_by_key(|(dir, _)| dir.as_os_str().len())
+                {
+                    Some(pair) => pair,
+                    None => (
+                        src.parent()
+                            .and_then(|p| p.parent())
+                            .map(Path::to_path_buf)
+                            .unwrap_or_else(|| PathBuf::from(".")),
+                        PathBuf::from(src.file_name().unwrap_or_default()),
+                    ),
+                };
+                let base = dest_root
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| root_dir.join("_Duplicates"));
+                let dest = base.join(&rel);
+                if !dry_run {
+                    if let Some(parent) = dest.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    move_file(&src, &dest)?;
+                    // Sidecar lyrics travel with the audio.
+                    if let Ok(Some(track)) = self.track(&src.to_string_lossy()) {
+                        let sidecar = PathBuf::from(&track.lrc_path);
+                        if sidecar.is_file() {
+                            let sidecar_dest =
+                                dest.with_extension(sidecar.extension().unwrap_or_default());
+                            let _ = move_file(&sidecar, &sidecar_dest);
+                        }
+                    }
+                    moved_old_paths.push(extra.clone());
+                    if !affected_roots.contains(&root_dir) {
+                        affected_roots.push(root_dir);
+                    }
+                }
+                moved.push((extra.clone(), dest.to_string_lossy().into_owned()));
+            }
+            resolutions.push(DuplicateResolution {
+                keeper: group.keeper.clone(),
+                moved,
+            });
+        }
+        if !dry_run && !moved_old_paths.is_empty() {
+            self.delete_tracks(&moved_old_paths)?;
+            let existing = self.get_tracks_map()?;
+            for root in &affected_roots {
+                if let Ok(result) =
+                    crate::scanner::scan_directory_incremental(root, Some(&existing))
+                {
+                    self.upsert_scan(&result.changed_tracks, &result.metadata)?;
+                }
+            }
+        }
+        Ok(resolutions)
     }
 
     pub fn cached_lyrics(
@@ -792,6 +1275,31 @@ impl LibraryDb {
                  cached_at INTEGER NOT NULL,
                  expires_at INTEGER NOT NULL,
                  PRIMARY KEY (audio_path, provider)
+             );
+             CREATE TABLE IF NOT EXISTS track_metadata (
+                 audio_path TEXT PRIMARY KEY,
+                 genre TEXT,
+                 year INTEGER,
+                 bitrate_kbps INTEGER,
+                 file_size_bytes INTEGER,
+                 has_word_timings INTEGER NOT NULL DEFAULT 0,
+                 loudness_lufs REAL
+             );
+             CREATE TABLE IF NOT EXISTS playlists (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 name TEXT NOT NULL UNIQUE,
+                 created_at INTEGER NOT NULL DEFAULT (unixepoch())
+             );
+             CREATE TABLE IF NOT EXISTS playlist_tracks (
+                 playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+                 position INTEGER NOT NULL,
+                 audio_path TEXT NOT NULL,
+                 PRIMARY KEY (playlist_id, position)
+             );
+             CREATE INDEX IF NOT EXISTS idx_playlist_tracks_playlist ON playlist_tracks(playlist_id, position);
+             CREATE TABLE IF NOT EXISTS queue_items (
+                 position INTEGER PRIMARY KEY,
+                 audio_path TEXT NOT NULL
              );
              CREATE TABLE IF NOT EXISTS batch_jobs (
                  id INTEGER PRIMARY KEY AUTOINCREMENT,

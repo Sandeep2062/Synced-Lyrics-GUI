@@ -17,16 +17,18 @@
 //! editor remain GUI-only by design.
 
 use lyrics_core::{
-    app_data_dir, app_log_path, apply_offset_tag, apply_offset_to_lrc, apply_tag_suggestion,
-    clear_embedded_lyrics, collect_all_candidates_with_preference, compute_health_summary,
-    download_track_dry_run, download_track_with_options, embed_lyrics_in_audio_tags,
-    embedded_lyrics, identify_track, library_db_path, load_settings, panic_log_path,
-    provider_quota_snapshots, save_settings, scan_audio_paths_incremental,
-    scan_directory_incremental, write_atomic_with_backup, AmllProvider, AppSettings,
-    BetterLyricsProvider, DownloadEvent, DownloadMode, DownloadOptions, DownloadOutcome,
-    GeniusProvider, HealthCategory, LibraryDb, LrclibProvider, LrcmuxProvider, LyricsProvider,
-    LyricsStatus, MegalobizProvider, MusixmatchProvider, NeteaseProvider, ProviderLyrics,
-    ProviderName, QqMusicProvider, ScoredCandidate, Track, UnisonProvider,
+    app_data_dir, app_log_path, apply_offset_tag, apply_offset_to_lrc, apply_tag_patch,
+    apply_tag_suggestion, clear_embedded_lyrics, collect_all_candidates_with_preference,
+    compute_health_summary, download_track_dry_run, download_track_with_options,
+    embed_lyrics_in_audio_tags, embedded_lyrics, format_number_pair, identify_track,
+    library_db_path, load_settings, measure_loudness, panic_log_path, parse_m3u,
+    provider_quota_snapshots, read_cover_image, read_tags, read_tar, safe_arcname, save_settings,
+    scan_audio_paths_incremental, scan_directory_incremental, write_atomic_with_backup, write_m3u,
+    write_tags, write_tar, AmllProvider, AppSettings, BetterLyricsProvider, CoverAction,
+    DownloadEvent, DownloadMode, DownloadOptions, DownloadOutcome, GeniusProvider, HealthCategory,
+    LibraryDb, LrclibProvider, LrcmuxProvider, LyricsProvider, LyricsStatus, MegalobizProvider,
+    MusixmatchProvider, NeteaseProvider, ProviderLyrics, ProviderName, QqMusicProvider,
+    ScoredCandidate, Track, TrackMetadata, UnisonProvider,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -52,6 +54,7 @@ COMMANDS:
   search                     Query providers for one artist/title (chooser parity)
   find [query...]            Search the library database (no scan)
   identify <file...>         Suggest corrected tags (--apply writes them)
+  tags <audio-file>          Show audio tags, or edit them with --set/--cover
   health [dir...]            Lyrics-health audit (--apply/--offset-only fix safe issues)
   show <audio-file>          Print a track's current lyrics (sidecar or embedded)
   write <audio-file>         Write lyrics from --lyrics-text/--lyrics-file/stdin
@@ -63,6 +66,12 @@ COMMANDS:
   settings [show|get|set]    View/change shared settings (secrets never printed)
   logs                       Tail app.log (--export <path> writes history+log export)
   update                     Check GitHub for a newer release (install via GUI)
+  playlist <action>          list|create|import|export|show|add|remove|delete (.m3u)
+  queue [list|add|remove|clear]
+                             Manual play queue (consumed by GUI playback)
+  duplicates [--apply]       List duplicate groups (or move extras to _Duplicates)
+  bundle export|import       Lyrics .tar bundle export/import (portable .lrc set)
+  replaygain scan|show       Measure per-track loudness (LUFS) for ReplayGain
   backup [destination]       Consistent backup of library.sqlite3 (VACUUM INTO)
   restore <backup> --yes     Restore library.sqlite3 from a backup
 
@@ -73,6 +82,7 @@ OPTIONS:
                        upgrade-plain  plain lyrics only, upgrade to synced
                        fix-suspicious suspicious lyrics only
                        replace-all    every track
+                       word-sync      line/plain lyrics -> word-timed only
   --provider <name>  limit download/search to one provider (lrclib, musixmatch,
                      netease, megalobiz, genius, lrcmux, betterlyrics, amll,
                      unison, qqmusic) or 'all' (default)
@@ -100,6 +110,20 @@ OPTIONS:
   --lyrics-text <s>  write: lyrics text directly
   --lyrics-file <p>  write: read lyrics from a text file (else stdin)
   --offset-ms <ms>   offset: shift amount (alternative to positional <ms>)
+  --set <key=value>  tags: set a field (title, artist, album, album-artist,
+                       composer, genre, year, track=7/12, disc=1/2, comment,
+                       compilation=true); empty value clears the field
+  --cover <image>    tags: replace the embedded cover art with an image file
+  --remove-cover     tags: remove the embedded cover art
+  --by-folder        status: per-folder coverage breakdown
+  --dest <path>      duplicates/bundle: destination root
+  --name <name>      playlist import: playlist name (default: file stem)
+  --force            replaygain: re-measure tracks that already have loudness
+  --genre <text>     find: genre substring filter
+  --year <spec>      find: year filter (1999 | 1990-1999 | 1990s)
+  --min-bitrate <k>  find: minimum bitrate in kbps
+  --sort <field>     find: title|artist|album|duration|year|genre|bitrate|size|plays
+  --desc             find: descending sort
   --help             show this text
 
 EXAMPLES:
@@ -111,6 +135,16 @@ EXAMPLES:
   synced-lyrics-cli settings set lrclib.enabled false
   synced-lyrics-cli settings get prefer_word_sync
   synced-lyrics-cli offset '~/Music/Artist/Album/01. Song.flac' -250
+  synced-lyrics-cli tags '~/Music/01. Song.mp3' --set track=1/12 --set album-artist='Nils Frahm'
+  synced-lyrics-cli tags '~/Music/01. Song.mp3' --json
+  synced-lyrics-cli playlist import ~/playlists/favs.m3u
+  synced-lyrics-cli playlist export favourites ~/favs.m3u
+  synced-lyrics-cli queue add '~/Music/Artist/Album/01. Song.flac'
+  synced-lyrics-cli duplicates
+  synced-lyrics-cli duplicates --apply
+  synced-lyrics-cli bundle export ~/lyrics-bundle.tar
+  synced-lyrics-cli status --by-folder /mnt/data/Music
+  synced-lyrics-cli find --genre rock --year 1990s --sort plays --desc
   synced-lyrics-cli doctor --json
   synced-lyrics-cli search --artist \"Cold Hart\" --title Anxiety --text best
   synced-lyrics-cli find cold hart --status missing
@@ -129,6 +163,7 @@ fn parse_mode(value: &str) -> Option<DownloadMode> {
         "upgrade-plain" => Some(DownloadMode::UpgradePlain),
         "fix-suspicious" => Some(DownloadMode::FixSuspicious),
         "replace-all" => Some(DownloadMode::ReplaceAll),
+        "word-sync" | "upgrade-word-sync" | "word" => Some(DownloadMode::UpgradeWordSync),
         _ => None,
     }
 }
@@ -203,6 +238,18 @@ struct Cli {
     lyrics_text: Option<String>,
     lyrics_file: Option<String>,
     offset_ms: Option<i64>,
+    tag_sets: Vec<String>,
+    cover_path: Option<String>,
+    remove_cover: bool,
+    by_folder: bool,
+    dest: Option<String>,
+    playlist_name: Option<String>,
+    force: bool,
+    genre: Option<String>,
+    year_spec: Option<String>,
+    min_bitrate: Option<u32>,
+    sort_field: Option<String>,
+    desc: bool,
 }
 
 impl Default for Cli {
@@ -235,6 +282,18 @@ impl Default for Cli {
             lyrics_text: None,
             lyrics_file: None,
             offset_ms: None,
+            tag_sets: Vec::new(),
+            cover_path: None,
+            remove_cover: false,
+            by_folder: false,
+            dest: None,
+            playlist_name: None,
+            force: false,
+            genre: None,
+            year_spec: None,
+            min_bitrate: None,
+            sort_field: None,
+            desc: false,
         }
     }
 }
@@ -258,6 +317,23 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
             "--apply" => cli.apply = true,
             "--unset" => cli.unset = true,
             "--offset-only" => cli.offset_only = true,
+            "--by-folder" => cli.by_folder = true,
+            "--force" => cli.force = true,
+            "--desc" => cli.desc = true,
+            "--dest" => cli.dest = Some(take_value("--dest")?),
+            "--name" => cli.playlist_name = Some(take_value("--name")?),
+            "--genre" => cli.genre = Some(take_value("--genre")?),
+            "--year" => cli.year_spec = Some(take_value("--year")?),
+            "--sort" => cli.sort_field = Some(take_value("--sort")?),
+            "--min-bitrate" => {
+                let value = take_value("--min-bitrate")?;
+                cli.min_bitrate = Some(
+                    value
+                        .trim()
+                        .parse::<u32>()
+                        .map_err(|_| "--min-bitrate needs a number (kbps)")?,
+                );
+            }
             "--rank" => {
                 let value = take_value("--rank")?;
                 cli.rank = value
@@ -286,6 +362,9 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
                         .map_err(|_| "--offset-ms needs an integer number of milliseconds")?,
                 );
             }
+            "--set" => cli.tag_sets.push(take_value("--set")?),
+            "--cover" => cli.cover_path = Some(take_value("--cover")?),
+            "--remove-cover" => cli.remove_cover = true,
             "--mode" => {
                 let value = take_value("--mode")?;
                 cli.mode_set = true;
@@ -345,6 +424,9 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
                 cli.mode = parse_mode(value)
                     .ok_or_else(|| format!("unknown --mode '{value}' (see --help)"))?;
             }
+            other if other.starts_with("--set=") => {
+                cli.tag_sets.push(other["--set=".len()..].to_string());
+            }
             other if other.starts_with("--provider=") => {
                 let value = &other["--provider=".len()..];
                 if value != "all" {
@@ -373,9 +455,9 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
     let command = command.ok_or_else(|| "no command given (see --help)".to_string())?;
     match command.as_str() {
         "scan" | "status" | "download" | "fetch" | "apply" | "doctor" | "providers" | "search"
-        | "find" | "identify" | "health" | "show" | "write" | "offset" | "favorite"
+        | "find" | "identify" | "tags" | "health" | "show" | "write" | "offset" | "favorite"
         | "favourite" | "delete-lyrics" | "directories" | "settings" | "logs" | "update"
-        | "backup" | "restore" => {}
+        | "playlist" | "queue" | "duplicates" | "bundle" | "replaygain" | "backup" | "restore" => {}
         other => return Err(format!("unknown command '{other}' (see --help)")),
     }
     cli.command = command;
@@ -404,7 +486,7 @@ fn scan_folders(db: &LibraryDb, dirs: &[PathBuf], quiet: bool) -> Result<Vec<Tra
         let result = scan_directory_incremental(&absolute, Some(&existing))
             .map_err(|e| format!("scan of {} failed: {e:?}", dir.display()))?;
         if !result.changed_tracks.is_empty() {
-            db.upsert_tracks(&result.changed_tracks)
+            db.upsert_scan(&result.changed_tracks, &result.metadata)
                 .map_err(|e| e.to_string())?;
         }
         for track in &result.all_tracks {
@@ -1313,6 +1395,7 @@ fn settings_to_json(s: &AppSettings) -> Value {
         "crossfade_secs": s.crossfade_secs,
         "prefer_word_sync": s.prefer_word_sync,
         "sleep_timer_mins": s.sleep_timer_mins,
+        "replay_gain_enabled": s.replay_gain_enabled,
     })
 }
 
@@ -1354,6 +1437,7 @@ fn settings_get(s: &AppSettings, key: &str) -> Result<Value, String> {
         "crossfade_secs" => json!(s.crossfade_secs),
         "prefer_word_sync" => json!(s.prefer_word_sync),
         "sleep_timer_mins" | "sleep_timer" => json!(s.sleep_timer_mins),
+        "replay_gain_enabled" | "replaygain" | "replay_gain" => json!(s.replay_gain_enabled),
         _ => {
             return Err(format!(
                 "unknown setting '{key}' (try: lrclib.enabled, musixmatch_api_key, lrclib_base_url, request_interval_secs, retry_days, scan_on_startup, backup_before_overwrite, embed_lyrics_in_tags, prefer_word_sync, volume, muted, playback_speed, crossfade_secs, sleep_timer_mins, is_dark)"
@@ -1493,6 +1577,9 @@ fn settings_set(s: &mut AppSettings, key: &str, value: &str) -> Result<(), Strin
                 return Err("sleep_timer_mins must be -1, 0 or 1..720".to_string());
             }
             s.sleep_timer_mins = parsed;
+        }
+        "replay_gain_enabled" | "replaygain" | "replay_gain" => {
+            s.replay_gain_enabled = parse_bool_value(trimmed)?
         }
         _ => return Err(format!("unknown setting '{key}' (see `settings show`)")),
     }
@@ -1833,7 +1920,7 @@ fn run_update(cli: &Cli) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn providers_report(settings: &AppSettings, as_json: bool) -> Value {
+fn providers_report(settings: &AppSettings, as_json: bool, chosen: &HashMap<String, i64>) -> Value {
     let snapshots = provider_quota_snapshots();
     let rows: Vec<Value> = ProviderName::ALL
         .iter()
@@ -1848,6 +1935,7 @@ fn providers_report(settings: &AppSettings, as_json: bool) -> Value {
                 "requests_per_minute": s.requests_per_minute(),
                 "daily_used": s.daily_used(),
                 "minute_remaining": s.minute_remaining(),
+                "downloads_chosen": chosen.get(name.label()).copied().unwrap_or(0),
                 "cooldown_seconds": s.cooldown_seconds(),
                 "daily_reset_seconds": s.daily_reset_seconds(),
                 "daily_limit_exhausted": s.daily_limit_exhausted(),
@@ -1860,12 +1948,13 @@ fn providers_report(settings: &AppSettings, as_json: bool) -> Value {
         for row in &rows {
             let enabled = row["enabled"].as_bool().unwrap_or(false);
             println!(
-                "{:<14} {} limit {}/min · used today {} · remaining {} · cooldown {}",
+                "{:<14} {} limit {}/min · used today {} · remaining {} · chosen {}× · cooldown {}",
                 row["provider"].as_str().unwrap_or(""),
                 if enabled { "[on ]" } else { "[off]" },
                 row["requests_per_minute"],
                 row["daily_used"],
                 row["minute_remaining"],
+                row["downloads_chosen"],
                 row["cooldown_seconds"]
                     .as_u64()
                     .map(|s| format!("{s}s"))
@@ -1886,7 +1975,8 @@ fn run_doctor(cli: &Cli) -> Result<ExitCode, String> {
         .integrity_check()
         .unwrap_or_else(|e| format!("error: {e}"));
     let directories = db.directories().unwrap_or_default();
-    let providers = providers_report(&settings, true);
+    let chosen = db.provider_download_counts().unwrap_or_default();
+    let providers = providers_report(&settings, true, &chosen);
     let file_size = |path: &Path| std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let report = json!({
         "version": env!("CARGO_PKG_VERSION"),
@@ -1934,7 +2024,7 @@ fn run_doctor(cli: &Cli) -> Result<ExitCode, String> {
             "Logs:           app.log {} bytes · panic.log {} bytes",
             report["app_log_bytes"], report["panic_log_bytes"]
         );
-        providers_report(&settings, false);
+        providers_report(&settings, false, &chosen);
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -2036,14 +2126,66 @@ fn run_search(cli: &Cli) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn parse_year_spec(spec: &str) -> Result<(i32, i32), String> {
+    let trimmed = spec.trim();
+    if let Some(decade) = trimmed.strip_suffix('s') {
+        if decade.len() == 4 {
+            if let Ok(start) = decade.parse::<i32>() {
+                return Ok((start, start + 9));
+            }
+        }
+    }
+    if let Some((lo, hi)) = trimmed.split_once('-') {
+        let lo: i32 = lo
+            .trim()
+            .parse()
+            .map_err(|_| format!("invalid --year '{spec}'"))?;
+        let hi: i32 = hi
+            .trim()
+            .parse()
+            .map_err(|_| format!("invalid --year '{spec}'"))?;
+        return Ok((lo.min(hi), lo.max(hi)));
+    }
+    let year: i32 = trimmed
+        .parse()
+        .map_err(|_| format!("invalid --year '{spec}' (try 1999, 1990-1999 or 1990s)"))?;
+    Ok((year, year))
+}
+
+fn is_lossless_track(t: &Track, metadata: &HashMap<String, TrackMetadata>) -> bool {
+    let lossless_ext = t.audio_path.rsplit('.').next().is_some_and(|ext| {
+        matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "flac" | "wav" | "wave" | "ape" | "wv" | "aiff" | "aif" | "alac"
+        )
+    });
+    lossless_ext
+        || metadata
+            .get(&t.audio_path)
+            .and_then(|m| m.bitrate_kbps)
+            .is_some_and(|kbps| kbps >= 800)
+}
+
 fn run_find(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
     let mut tracks = db.tracks().unwrap_or_default();
+    let metadata = db.track_metadata_map().unwrap_or_default();
+    let play_counts = db.play_counts().unwrap_or_default();
+    let has_word = |t: &Track| {
+        metadata
+            .get(&t.audio_path)
+            .is_some_and(|m| m.has_word_timings)
+    };
     match cli.status_filter.to_ascii_lowercase().as_str() {
         "all" | "" => {}
         "missing" => tracks.retain(|t| t.status == LyricsStatus::Missing),
         "plain" => tracks.retain(|t| t.status == LyricsStatus::Plain),
         "synced" => tracks.retain(|t| t.status == LyricsStatus::Synced),
         "suspicious" => tracks.retain(|t| t.status == LyricsStatus::Suspicious),
+        "word-synced" | "word" => tracks.retain(|t| has_word(t)),
+        "line-synced" => tracks.retain(|t| t.status == LyricsStatus::Synced && !has_word(t)),
+        "lossless" => tracks.retain(|t| is_lossless_track(t, &metadata)),
+        "frequent" => tracks.retain(|t| play_counts.get(&t.audio_path).copied().unwrap_or(0) >= 5),
+        "unplayed" => tracks.retain(|t| play_counts.get(&t.audio_path).copied().unwrap_or(0) == 0),
         "favorite" | "favorites" => {
             let favs: HashSet<String> = db
                 .favorite_paths()
@@ -2083,6 +2225,32 @@ fn run_find(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
         }
         other => return Err(format!("unknown --status '{other}' (see --help)")),
     }
+    if let Some(genre) = &cli.genre {
+        let needle = lyrics_core::matching::normalize_title(genre);
+        tracks.retain(|t| {
+            metadata
+                .get(&t.audio_path)
+                .and_then(|m| m.genre.as_deref())
+                .is_some_and(|g| lyrics_core::matching::normalize_title(g).contains(&needle))
+        });
+    }
+    if let Some(spec) = &cli.year_spec {
+        let (lo, hi) = parse_year_spec(spec)?;
+        tracks.retain(|t| {
+            metadata
+                .get(&t.audio_path)
+                .and_then(|m| m.year)
+                .is_some_and(|year| (lo..=hi).contains(&year))
+        });
+    }
+    if let Some(min_bitrate) = cli.min_bitrate {
+        tracks.retain(|t| {
+            metadata
+                .get(&t.audio_path)
+                .and_then(|m| m.bitrate_kbps)
+                .is_some_and(|kbps| kbps >= min_bitrate)
+        });
+    }
     let query_text = cli
         .query
         .clone()
@@ -2090,9 +2258,58 @@ fn run_find(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
     let needle = lyrics_core::matching::normalize_title(&query_text);
     if !needle.is_empty() {
         tracks.retain(|t| {
-            let hay = format!("{} {} {} {}", t.artist, t.title, t.album, t.audio_path);
+            let genre = metadata
+                .get(&t.audio_path)
+                .and_then(|m| m.genre.as_deref())
+                .unwrap_or("");
+            let hay = format!(
+                "{} {} {} {} {}",
+                t.artist, t.title, t.album, genre, t.audio_path
+            );
             lyrics_core::matching::normalize_title(&hay).contains(&needle)
         });
+    }
+    if let Some(field) = &cli.sort_field {
+        let meta = |t: &Track| metadata.get(&t.audio_path);
+        match field.to_ascii_lowercase().as_str() {
+            "title" => tracks.sort_by(|a, b| a.title.cmp(&b.title)),
+            "artist" => tracks.sort_by(|a, b| a.artist.cmp(&b.artist)),
+            "album" => tracks.sort_by(|a, b| a.album.cmp(&b.album)),
+            "duration" => tracks.sort_by(|a, b| {
+                a.duration_seconds
+                    .unwrap_or(0.0)
+                    .partial_cmp(&b.duration_seconds.unwrap_or(0.0))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            }),
+            "year" => tracks.sort_by_key(|t| {
+                meta(t).and_then(|m| m.year).unwrap_or(0)
+            }),
+            "genre" => tracks.sort_by(|a, b| {
+                meta(a)
+                    .and_then(|m| m.genre.as_deref())
+                    .unwrap_or("")
+                    .cmp(meta(b).and_then(|m| m.genre.as_deref()).unwrap_or(""))
+            }),
+            "bitrate" => tracks.sort_by_key(|t| {
+                meta(t).and_then(|m| m.bitrate_kbps).unwrap_or(0)
+            }),
+            "size" => tracks.sort_by_key(|t| {
+                meta(t).and_then(|m| m.file_size_bytes).unwrap_or(0)
+            }),
+            "plays" => tracks.sort_by_key(|t| {
+                play_counts.get(&t.audio_path).copied().unwrap_or(0)
+            }),
+            other => {
+                return Err(format!(
+                    "unknown --sort '{other}' (title|artist|album|duration|year|genre|bitrate|size|plays)"
+                ))
+            }
+        }
+        if cli.desc {
+            tracks.reverse();
+        }
+    } else if cli.desc {
+        tracks.reverse();
     }
     if cli.limit > 0 {
         tracks.truncate(cli.limit);
@@ -2101,10 +2318,17 @@ fn run_find(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
         let rows: Vec<Value> = tracks
             .iter()
             .map(|t| {
+                let meta = metadata.get(&t.audio_path);
                 json!({
                     "artist": t.artist, "title": t.title, "album": t.album,
                     "status": status_name(t.status),
                     "duration_seconds": t.duration_seconds,
+                    "genre": meta.and_then(|m| m.genre.clone()),
+                    "year": meta.and_then(|m| m.year),
+                    "bitrate_kbps": meta.and_then(|m| m.bitrate_kbps),
+                    "file_size_bytes": meta.and_then(|m| m.file_size_bytes),
+                    "has_word_timings": meta.is_some_and(|m| m.has_word_timings),
+                    "plays": play_counts.get(&t.audio_path).copied().unwrap_or(0),
                     "audio_path": t.audio_path, "lrc_path": t.lrc_path,
                 })
             })
@@ -2566,6 +2790,124 @@ fn run_backup(cli: &Cli) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn run_tags(cli: &Cli) -> Result<ExitCode, String> {
+    let Some(source) = cli.positionals.first() else {
+        return Err("tags needs an audio file path".to_string());
+    };
+    let path = PathBuf::from(source);
+    if !path.is_file() {
+        return Err(format!("audio file not found: {source}"));
+    }
+
+    let mut tags = read_tags(&path).map_err(|error| error.to_string())?;
+    let cover = if cli.remove_cover {
+        CoverAction::Remove
+    } else if let Some(cover_path) = &cli.cover_path {
+        CoverAction::Replace {
+            data: read_cover_image(Path::new(cover_path))?,
+        }
+    } else {
+        CoverAction::Keep
+    };
+    let edits = !cli.tag_sets.is_empty() || cover != CoverAction::Keep;
+
+    if edits {
+        for assignment in &cli.tag_sets {
+            apply_tag_patch(&mut tags, assignment)?;
+        }
+        write_tags(&path, &tags, &cover).map_err(|error| error.to_string())?;
+
+        // Keep the shared library row in step when this file is tracked:
+        // cleared fields keep the row's previous display values, matching
+        // what a GUI rescan shows via its filename fallbacks.
+        if let Ok(db) = open_database() {
+            let canonical = path
+                .canonicalize()
+                .unwrap_or_else(|_| path.clone())
+                .to_string_lossy()
+                .into_owned();
+            if let Ok(Some(mut track)) = db.track(&canonical).or_else(|_| db.track(source)) {
+                if !tags.title.trim().is_empty() {
+                    track.title = tags.title.trim().to_string();
+                }
+                if !tags.artist.trim().is_empty() {
+                    track.artist = tags.artist.trim().to_string();
+                }
+                if !tags.album.trim().is_empty() {
+                    track.album = tags.album.trim().to_string();
+                }
+                track.mtime = std::fs::metadata(&path)
+                    .and_then(|metadata| metadata.modified())
+                    .ok()
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|age| age.as_secs_f64());
+                let _ = db.upsert_tracks(std::slice::from_ref(&track));
+                let mut metadata = db
+                    .track_metadata_map()
+                    .ok()
+                    .and_then(|mut map| map.remove(&track.audio_path))
+                    .unwrap_or_default();
+                metadata.audio_path = track.audio_path.clone();
+                metadata.genre =
+                    (!tags.genre.trim().is_empty()).then(|| tags.genre.trim().to_string());
+                metadata.year = tags.year.map(|year| year as i32);
+                let _ = db.upsert_track_metadata(&[TrackMetadata {
+                    has_word_timings: metadata.has_word_timings,
+                    loudness_lufs: metadata.loudness_lufs,
+                    ..metadata
+                }]);
+            }
+        }
+
+        tags = read_tags(&path).map_err(|error| error.to_string())?;
+    }
+
+    if cli.json {
+        println!(
+            "{}",
+            json!({
+                "path": source,
+                "tags": serde_json::to_value(&tags).unwrap_or(Value::Null),
+            })
+        );
+    } else {
+        let mut lines: Vec<String> = Vec::new();
+        fn show(lines: &mut Vec<String>, label: &str, value: &str) {
+            if !value.trim().is_empty() {
+                lines.push(format!("{label}: {}", value.trim()));
+            }
+        }
+        show(&mut lines, "Title", &tags.title);
+        show(&mut lines, "Artist", &tags.artist);
+        show(&mut lines, "Album", &tags.album);
+        show(&mut lines, "Album Artist", &tags.album_artist);
+        show(&mut lines, "Composer", &tags.composer);
+        show(&mut lines, "Genre", &tags.genre);
+        if let Some(year) = tags.year {
+            lines.push(format!("Year: {year}"));
+        }
+        let track = format_number_pair(tags.track_number, tags.track_total);
+        show(&mut lines, "Track", &track);
+        let disc = format_number_pair(tags.disc_number, tags.disc_total);
+        show(&mut lines, "Disc", &disc);
+        show(&mut lines, "Comment", &tags.comment);
+        if tags.compilation {
+            lines.push("Compilation: true".to_string());
+        }
+        match &tags.cover {
+            Some(cover) => lines.push(format!("Cover: {}", cover.display_text())),
+            None => lines.push("Cover: (none)".to_string()),
+        }
+        if lines.iter().all(|line| line.starts_with("Cover:")) {
+            lines.insert(0, "(no tags set)".to_string());
+        }
+        for line in lines {
+            println!("{line}");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 fn run_restore(cli: &Cli) -> Result<ExitCode, String> {
     let Some(source) = cli.positionals.first() else {
         return Err("restore needs a backup file path".to_string());
@@ -2608,13 +2950,799 @@ fn run_restore(cli: &Cli) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn run_status_by_folder(
+    cli: &Cli,
+    tracks: &[Track],
+    roots: &[PathBuf],
+) -> Result<ExitCode, String> {
+    let root_strings: Vec<String> = roots
+        .iter()
+        .map(|root| {
+            root.canonicalize()
+                .unwrap_or_else(|_| root.clone())
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    let mut folders: HashMap<String, (usize, usize, usize, usize, usize)> = HashMap::new();
+    for track in tracks {
+        let mut folder = "(other)".to_string();
+        for root in &root_strings {
+            let prefix = format!("{root}/");
+            if let Some(rel) = track.audio_path.strip_prefix(&prefix) {
+                folder = rel
+                    .split('/')
+                    .next()
+                    .map(str::to_string)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| "(root files)".to_string());
+                if folder.contains('.') && !rel.contains('/') {
+                    folder = "(root files)".to_string();
+                }
+                break;
+            }
+        }
+        let entry = folders.entry(folder).or_default();
+        entry.0 += 1;
+        match track.status {
+            LyricsStatus::Synced => entry.1 += 1,
+            LyricsStatus::Plain => entry.2 += 1,
+            LyricsStatus::Missing => entry.3 += 1,
+            LyricsStatus::Suspicious => entry.4 += 1,
+        }
+    }
+    let mut rows: Vec<(String, usize, usize, usize, usize, usize)> = folders
+        .into_iter()
+        .map(|(folder, (total, synced, plain, missing, suspicious))| {
+            (folder, total, synced, plain, missing, suspicious)
+        })
+        .collect();
+    rows.sort_by(|a, b| b.4.cmp(&a.4).then_with(|| a.0.cmp(&b.0)));
+    if cli.json {
+        let values: Vec<Value> = rows
+            .iter()
+            .map(|(folder, total, synced, plain, missing, suspicious)| {
+                json!({"folder": folder, "total": total, "synced": synced, "plain": plain, "missing": missing, "suspicious": suspicious})
+            })
+            .collect();
+        println!("{}", json!({"folders": values}));
+    } else {
+        for (folder, total, synced, plain, missing, suspicious) in &rows {
+            println!(
+                "{folder}: {total} track(s) · synced {synced} · plain {plain} · missing {missing} · suspicious {suspicious}"
+            );
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn resolve_playlist(db: &LibraryDb, reference: &str) -> Result<(i64, String), String> {
+    if let Ok(id) = reference.trim().parse::<i64>() {
+        if let Some(info) = db
+            .list_playlists()
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|p| p.id == id)
+        {
+            return Ok((info.id, info.name));
+        }
+    }
+    match db
+        .playlist_id_by_name(reference)
+        .map_err(|e| e.to_string())?
+    {
+        Some(id) => Ok((id, reference.to_string())),
+        None => Err(format!("playlist not found: {reference}")),
+    }
+}
+
+fn run_playlist(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
+    let action = cli
+        .positionals
+        .first()
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| "list".to_string());
+    match action.as_str() {
+        "list" | "ls" | "show-all" => {
+            let playlists = db.list_playlists().map_err(|e| e.to_string())?;
+            if cli.json {
+                println!(
+                    "{}",
+                    json!({"playlists": playlists.iter().map(|p| json!({"id": p.id, "name": p.name, "track_count": p.track_count})).collect::<Vec<_>>()})
+                );
+            } else if playlists.is_empty() {
+                println!("no playlists (create one with: playlist create <name>)");
+            } else {
+                for p in &playlists {
+                    println!("{}\t{} ({} track(s))", p.id, p.name, p.track_count);
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "create" => {
+            let name = cli.positionals[1..].join(" ");
+            if name.trim().is_empty() {
+                return Err("playlist create needs a name".to_string());
+            }
+            let id = db.create_playlist(name.trim()).map_err(|e| e.to_string())?;
+            if cli.json {
+                println!("{}", json!({"id": id, "name": name.trim()}));
+            } else {
+                println!("created playlist {id}: {}", name.trim());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "import" => {
+            let Some(file) = cli.positionals.get(1) else {
+                return Err("playlist import needs an .m3u file".to_string());
+            };
+            let path = PathBuf::from(file);
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| format!("could not read {file}: {e}"))?;
+            let base = path
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| PathBuf::from("."));
+            let name = cli.playlist_name.clone().unwrap_or_else(|| {
+                path.file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "Imported playlist".to_string())
+            });
+            let id = db.create_playlist(&name).map_err(|e| e.to_string())?;
+            let (mut imported, mut skipped) = (0usize, 0usize);
+            for candidate in parse_m3u(&text, &base) {
+                match resolve_track(db, &candidate.to_string_lossy()) {
+                    Ok(track) => {
+                        let _ = db.upsert_tracks(std::slice::from_ref(&track));
+                        let _ = db.playlist_add_track(id, &track.audio_path);
+                        imported += 1;
+                    }
+                    Err(error) => {
+                        skipped += 1;
+                        eprintln!("skipping {}: {error}", candidate.display());
+                    }
+                }
+            }
+            if cli.json {
+                println!(
+                    "{}",
+                    json!({"id": id, "name": name, "imported": imported, "skipped": skipped})
+                );
+            } else {
+                println!(
+                    "imported {imported} track(s) into playlist {id} ({name}), skipped {skipped}"
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "export" => {
+            let (Some(reference), Some(out)) = (cli.positionals.get(1), cli.positionals.get(2))
+            else {
+                return Err("playlist export needs <id|name> <out.m3u>".to_string());
+            };
+            let (id, _) = resolve_playlist(db, reference)?;
+            let paths = db.playlist_tracks(id).map_err(|e| e.to_string())?;
+            let track_map = db.get_tracks_map().map_err(|e| e.to_string())?;
+            let rows: Vec<(String, String, PathBuf)> = paths
+                .iter()
+                .map(|path| match track_map.get(path) {
+                    Some(t) => (t.artist.clone(), t.title.clone(), PathBuf::from(path)),
+                    None => (
+                        String::new(),
+                        Path::new(path)
+                            .file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_default(),
+                        PathBuf::from(path),
+                    ),
+                })
+                .collect();
+            let out_path = PathBuf::from(out);
+            if let Some(parent) = out_path.parent() {
+                if !parent.as_os_str().is_empty() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
+                }
+            }
+            let text = write_m3u(&rows, &out_path);
+            std::fs::write(&out_path, text).map_err(|e| format!("could not write {out}: {e}"))?;
+            if cli.json {
+                println!("{}", json!({"exported": out, "tracks": rows.len()}));
+            } else {
+                println!("exported {} track(s) to {out}", rows.len());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "show" => {
+            let Some(reference) = cli.positionals.get(1) else {
+                return Err("playlist show needs <id|name>".to_string());
+            };
+            let (id, name) = resolve_playlist(db, reference)?;
+            let paths = db.playlist_tracks(id).map_err(|e| e.to_string())?;
+            let track_map = db.get_tracks_map().map_err(|e| e.to_string())?;
+            if cli.json {
+                let rows: Vec<Value> = paths
+                    .iter()
+                    .map(|path| match track_map.get(path) {
+                        Some(t) => json!({"artist": t.artist, "title": t.title, "status": status_name(t.status), "audio_path": path}),
+                        None => json!({"artist": null, "title": null, "status": "missing", "audio_path": path}),
+                    })
+                    .collect();
+                println!("{}", json!({"id": id, "name": name, "tracks": rows}));
+            } else {
+                println!("playlist {id} ({name}): {} track(s)", paths.len());
+                for path in &paths {
+                    match track_map.get(path) {
+                        Some(t) => println!(
+                            "{} — {} [{}] {}",
+                            t.artist,
+                            t.title,
+                            status_name(t.status),
+                            path
+                        ),
+                        None => println!("(not in library) {path}"),
+                    }
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "add" => {
+            let Some(reference) = cli.positionals.get(1) else {
+                return Err("playlist add needs <id|name> <file...>".to_string());
+            };
+            if cli.positionals.len() < 3 {
+                return Err("playlist add needs at least one audio file".to_string());
+            }
+            let (id, name) = resolve_playlist(db, reference)?;
+            let (mut added, mut failures) = (0usize, 0usize);
+            for file in &cli.positionals[2..] {
+                match resolve_track(db, file) {
+                    Ok(track) => {
+                        let _ = db.upsert_tracks(std::slice::from_ref(&track));
+                        match db.playlist_add_track(id, &track.audio_path) {
+                            Ok(()) => added += 1,
+                            Err(error) => {
+                                failures += 1;
+                                eprintln!("{file}: {error}");
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        failures += 1;
+                        eprintln!("{file}: {error}");
+                    }
+                }
+            }
+            if cli.json {
+                println!(
+                    "{}",
+                    json!({"playlist": name, "added": added, "failed": failures})
+                );
+            } else {
+                println!("added {added} track(s) to playlist {name}");
+            }
+            Ok(if failures > 0 {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            })
+        }
+        "remove" => {
+            let Some(reference) = cli.positionals.get(1) else {
+                return Err("playlist remove needs <id|name> <file...>".to_string());
+            };
+            if cli.positionals.len() < 3 {
+                return Err("playlist remove needs at least one audio file".to_string());
+            }
+            let (id, name) = resolve_playlist(db, reference)?;
+            let (mut removed, mut missing) = (0usize, 0usize);
+            for file in &cli.positionals[2..] {
+                let before = db.playlist_tracks(id).unwrap_or_default();
+                let mut hit = false;
+                for candidate in [file.clone(), canonical_string(Path::new(file))] {
+                    if before.contains(&candidate) {
+                        let _ = db.playlist_remove_track(id, &candidate);
+                        hit = true;
+                    }
+                }
+                if hit {
+                    removed += 1;
+                } else {
+                    missing += 1;
+                    eprintln!("{file}: not in playlist {name}");
+                }
+            }
+            if cli.json {
+                println!(
+                    "{}",
+                    json!({"playlist": name, "removed": removed, "missing": missing})
+                );
+            } else {
+                println!("removed {removed} track(s) from playlist {name}");
+            }
+            Ok(if missing > 0 {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            })
+        }
+        "delete" | "rm" => {
+            let Some(reference) = cli.positionals.get(1) else {
+                return Err("playlist delete needs <id|name>".to_string());
+            };
+            let (id, name) = resolve_playlist(db, reference)?;
+            let was_dry = cli.dry_run;
+            if !was_dry {
+                db.delete_playlist(id).map_err(|e| e.to_string())?;
+            }
+            if cli.json {
+                println!("{}", json!({"deleted": !was_dry, "id": id, "name": name}));
+            } else if was_dry {
+                println!("would delete playlist {id} ({name})");
+            } else {
+                println!("deleted playlist {id} ({name})");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        other => Err(format!(
+            "unknown playlist action '{other}' (list|create|import|export|show|add|remove|delete)"
+        )),
+    }
+}
+
+fn run_queue(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
+    let action = cli
+        .positionals
+        .first()
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| "list".to_string());
+    match action.as_str() {
+        "list" | "ls" | "show" => {
+            let paths = db.queue_paths().map_err(|e| e.to_string())?;
+            let track_map = db.get_tracks_map().unwrap_or_default();
+            if cli.json {
+                let rows: Vec<Value> = paths
+                    .iter()
+                    .enumerate()
+                    .map(|(index, path)| match track_map.get(path) {
+                        Some(t) => json!({"position": index + 1, "artist": t.artist, "title": t.title, "status": status_name(t.status), "audio_path": path}),
+                        None => json!({"position": index + 1, "artist": null, "title": null, "status": "missing", "audio_path": path}),
+                    })
+                    .collect();
+                println!("{}", json!({"queue": rows}));
+            } else if paths.is_empty() {
+                println!("play queue is empty");
+            } else {
+                for (index, path) in paths.iter().enumerate() {
+                    match track_map.get(path) {
+                        Some(t) => println!(
+                            "{}. {} — {} [{}]",
+                            index + 1,
+                            t.artist,
+                            t.title,
+                            status_name(t.status)
+                        ),
+                        None => println!("{}. (not in library) {path}", index + 1),
+                    }
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "add" => {
+            if cli.positionals.len() < 2 {
+                return Err("queue add needs at least one audio file".to_string());
+            }
+            let (mut added, mut failures) = (0usize, 0usize);
+            for file in &cli.positionals[1..] {
+                match resolve_track(db, file) {
+                    Ok(track) => {
+                        let _ = db.upsert_tracks(std::slice::from_ref(&track));
+                        match db.queue_push(&track.audio_path) {
+                            Ok(()) => added += 1,
+                            Err(error) => {
+                                failures += 1;
+                                eprintln!("{file}: {error}");
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        failures += 1;
+                        eprintln!("{file}: {error}");
+                    }
+                }
+            }
+            if cli.json {
+                println!("{}", json!({"added": added, "failed": failures}));
+            } else {
+                println!("queued {added} track(s)");
+            }
+            Ok(if failures > 0 {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            })
+        }
+        "remove" | "rm" => {
+            if cli.positionals.len() < 2 {
+                return Err("queue remove needs at least one audio file".to_string());
+            }
+            let (mut removed, mut missing) = (0usize, 0usize);
+            for file in &cli.positionals[1..] {
+                let before = db.queue_paths().unwrap_or_default();
+                let mut hit = false;
+                for candidate in [file.clone(), canonical_string(Path::new(file))] {
+                    if before.contains(&candidate) {
+                        let _ = db.queue_remove(&candidate);
+                        hit = true;
+                    }
+                }
+                if hit {
+                    removed += 1;
+                } else {
+                    missing += 1;
+                    eprintln!("{file}: not in queue");
+                }
+            }
+            if cli.json {
+                println!("{}", json!({"removed": removed, "missing": missing}));
+            } else {
+                println!("removed {removed} track(s) from queue");
+            }
+            Ok(if missing > 0 {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            })
+        }
+        "clear" => {
+            if !cli.dry_run {
+                db.queue_clear().map_err(|e| e.to_string())?;
+            }
+            if cli.json {
+                println!("{}", json!({"cleared": !cli.dry_run}));
+            } else {
+                println!(
+                    "{}",
+                    if cli.dry_run {
+                        "would clear play queue"
+                    } else {
+                        "play queue cleared"
+                    }
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "pop" => {
+            let popped = if cli.dry_run {
+                db.queue_paths()
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .next()
+            } else {
+                db.queue_pop_front().map_err(|e| e.to_string())?
+            };
+            if cli.json {
+                println!("{}", json!({"popped": popped}));
+            } else {
+                println!("{}", popped.as_deref().unwrap_or("(queue empty)"));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        other => Err(format!(
+            "unknown queue action '{other}' (list|add|remove|clear|pop)"
+        )),
+    }
+}
+
+fn run_duplicates(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
+    let applying = cli.apply && !cli.dry_run;
+    if cli.apply {
+        let dest = cli.dest.as_deref().map(Path::new);
+        let resolutions = db
+            .resolve_duplicates(cli.dry_run, dest)
+            .map_err(|e| e.to_string())?;
+        let moved_total: usize = resolutions.iter().map(|r| r.moved.len()).sum();
+        if cli.json {
+            println!(
+                "{}",
+                json!({"dry_run": cli.dry_run, "groups": resolutions.len(), "moved": moved_total, "resolutions": resolutions.iter().map(|r| json!({"keeper": r.keeper, "moved": r.moved})).collect::<Vec<_>>()})
+            );
+        } else if cli.dry_run {
+            println!(
+                "would move {moved_total} duplicate file(s) in {} group(s)",
+                resolutions.len()
+            );
+            for resolution in &resolutions {
+                println!("keep: {}", resolution.keeper);
+                for (from, to) in &resolution.moved {
+                    println!("  move: {from} -> {to}");
+                }
+            }
+        } else {
+            println!(
+                "moved {moved_total} duplicate file(s) to _Duplicates ({} group(s))",
+                resolutions.len()
+            );
+        }
+        return Ok(ExitCode::SUCCESS);
+    }
+    let _ = applying;
+    let groups = db.duplicate_groups().map_err(|e| e.to_string())?;
+    if cli.json {
+        println!(
+            "{}",
+            json!({"groups": groups.iter().map(|g| json!({"artist": g.artist, "title": g.title, "keeper": g.keeper, "extras": g.extras})).collect::<Vec<_>>()})
+        );
+    } else if groups.is_empty() {
+        println!("no duplicate artist+title groups found");
+    } else {
+        for group in &groups {
+            println!("{} — {}", group.artist, group.title);
+            println!("  keep:  {}", group.keeper);
+            for extra in &group.extras {
+                println!("  extra: {extra}");
+            }
+        }
+        println!(
+            "{} group(s) — run `duplicates --apply` to move extras into _Duplicates folders",
+            groups.len()
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn bundle_arcname(track: &Track, directories: &[String], seen: &mut HashSet<String>) -> String {
+    let mut best: Option<(usize, String)> = None;
+    for dir in directories {
+        let prefix = format!("{}/", dir.trim_end_matches('/'));
+        if let Some(rel) = track.lrc_path.strip_prefix(&prefix) {
+            if best.as_ref().is_none_or(|(len, _)| prefix.len() > *len) {
+                best = Some((prefix.len(), rel.to_string()));
+            }
+        }
+    }
+    let mut name = best.map(|(_, rel)| rel).unwrap_or_else(|| {
+        Path::new(&track.lrc_path)
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "lyrics.lrc".to_string())
+    });
+    if !seen.insert(name.clone()) {
+        let (stem, ext) = match name.rsplit_once('.') {
+            Some((stem, ext)) => (stem.to_string(), format!(".{ext}")),
+            None => (name.clone(), String::new()),
+        };
+        let mut n = 2;
+        loop {
+            let candidate = format!("{stem}__{n}{ext}");
+            if seen.insert(candidate.clone()) {
+                name = candidate;
+                break;
+            }
+            n += 1;
+        }
+    }
+    name
+}
+
+fn run_bundle(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
+    let action = cli
+        .positionals
+        .first()
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| "export".to_string());
+    match action.as_str() {
+        "export" => {
+            let Some(dest) = cli.positionals.get(1).or(cli.dest.as_ref()) else {
+                return Err("bundle export needs a destination .tar path".to_string());
+            };
+            let dest_path = PathBuf::from(dest);
+            let tracks = db.tracks().unwrap_or_default();
+            let directories = db.directories().unwrap_or_default();
+            let mut seen: HashSet<String> = HashSet::new();
+            let mut entries: Vec<(String, PathBuf)> = Vec::new();
+            for track in &tracks {
+                let source = PathBuf::from(&track.lrc_path);
+                if source.is_file() {
+                    let arcname = bundle_arcname(track, &directories, &mut seen);
+                    entries.push((arcname, source));
+                }
+            }
+            let written = write_tar(&entries, &dest_path)
+                .map_err(|e| format!("could not write bundle {dest}: {e}"))?;
+            let bytes = std::fs::metadata(&dest_path).map(|m| m.len()).unwrap_or(0);
+            if cli.json {
+                println!(
+                    "{}",
+                    json!({"exported": dest, "files": written, "bytes": bytes})
+                );
+            } else {
+                println!("exported {written} lyric file(s) ({bytes} bytes) to {dest}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "import" => {
+            let Some(file) = cli.positionals.get(1) else {
+                return Err("bundle import needs a .tar file".to_string());
+            };
+            let dest_dir = match &cli.dest {
+                Some(dest) => PathBuf::from(dest),
+                None => {
+                    let dirs = db.directories().map_err(|e| e.to_string())?;
+                    match dirs.first() {
+                        Some(first) => PathBuf::from(first),
+                        None => {
+                            return Err(
+                                "no library folders registered — pass --dest <dir>".to_string()
+                            )
+                        }
+                    }
+                }
+            };
+            let handle = std::fs::File::open(file)
+                .map_err(|e| format!("could not open bundle {file}: {e}"))?;
+            let entries =
+                read_tar(handle).map_err(|e| format!("could not read bundle {file}: {e}"))?;
+            let (mut written, mut skipped) = (0usize, 0usize);
+            for (name, contents) in &entries {
+                let Some(safe) = safe_arcname(name) else {
+                    skipped += 1;
+                    eprintln!("skipping unsafe bundle entry: {name}");
+                    continue;
+                };
+                let out = dest_dir.join(&safe);
+                if let Some(parent) = out.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("could not create {}: {e}", parent.display()))?;
+                }
+                std::fs::write(&out, contents)
+                    .map_err(|e| format!("could not write {}: {e}", out.display()))?;
+                written += 1;
+            }
+            let existing = db.get_tracks_map().unwrap_or_default();
+            let scanned = scan_directory_incremental(&dest_dir, Some(&existing))
+                .map_err(|e| format!("rescan of {} failed: {e:?}", dest_dir.display()))?;
+            let _ = db.upsert_scan(&scanned.changed_tracks, &scanned.metadata);
+            if cli.json {
+                println!(
+                    "{}",
+                    json!({"imported": written, "skipped": skipped, "scanned_tracks": scanned.all_tracks.len(), "to": dest_dir.to_string_lossy()})
+                );
+            } else {
+                println!("imported {written} file(s) into {} (skipped {skipped} unsafe), rescan found {} track(s)", dest_dir.display(), scanned.all_tracks.len());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        other => Err(format!("unknown bundle action '{other}' (export|import)")),
+    }
+}
+
+fn run_replaygain(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
+    let action = cli
+        .positionals
+        .first()
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| "scan".to_string());
+    match action.as_str() {
+        "show" => {
+            let files = &cli.positionals[1..];
+            if files.is_empty() {
+                return Err("replaygain show needs at least one audio file".to_string());
+            }
+            let mut failures = 0;
+            let mut rows: Vec<Value> = Vec::new();
+            for file in files {
+                let track = match resolve_track(db, file) {
+                    Ok(track) => track,
+                    Err(error) => {
+                        failures += 1;
+                        eprintln!("{file}: {error}");
+                        continue;
+                    }
+                };
+                let stored = db
+                    .track_metadata_map()
+                    .unwrap_or_default()
+                    .get(&track.audio_path)
+                    .and_then(|m| m.loudness_lufs);
+                let loudness = match stored {
+                    Some(value) => value,
+                    None => match measure_loudness(Path::new(&track.audio_path)) {
+                        Ok(value) => {
+                            let _ = db.set_track_loudness(&track.audio_path, value);
+                            value
+                        }
+                        Err(error) => {
+                            failures += 1;
+                            eprintln!("{file}: {error}");
+                            continue;
+                        }
+                    },
+                };
+                rows.push(json!({"file": file, "loudness_lufs": loudness, "gain_db_to_minus14": (-14.0 - loudness)}));
+                if !cli.json {
+                    println!(
+                        "{}: {:.1} LUFS (gain {:+.1} dB to −14 LUFS)",
+                        file,
+                        loudness,
+                        -14.0 - loudness
+                    );
+                }
+            }
+            if cli.json {
+                println!("{}", json!({"results": rows}));
+            }
+            Ok(if failures > 0 {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            })
+        }
+        "scan" => {
+            let dirs: Vec<PathBuf> = if cli.positionals.len() > 1 {
+                cli.positionals[1..].iter().map(PathBuf::from).collect()
+            } else {
+                vec![PathBuf::from(".")]
+            };
+            let tracks = scan_folders(db, &dirs, cli.json)?;
+            let existing = db.track_metadata_map().unwrap_or_default();
+            let selected: Vec<&Track> = if cli.limit > 0 {
+                tracks.iter().take(cli.limit).collect()
+            } else {
+                tracks.iter().collect()
+            };
+            let (mut measured, mut skipped, mut failed) = (0usize, 0usize, 0usize);
+            for (index, track) in selected.iter().enumerate() {
+                let already = existing
+                    .get(&track.audio_path)
+                    .and_then(|m| m.loudness_lufs)
+                    .is_some();
+                if already && !cli.force {
+                    skipped += 1;
+                    continue;
+                }
+                match measure_loudness(Path::new(&track.audio_path)) {
+                    Ok(lufs) => {
+                        let _ = db.set_track_loudness(&track.audio_path, lufs);
+                        measured += 1;
+                    }
+                    Err(error) => {
+                        failed += 1;
+                        eprintln!("{}: {error}", track.audio_path);
+                    }
+                }
+                if !cli.json && (index + 1) % 100 == 0 {
+                    println!("…{} track(s) processed", index + 1);
+                }
+            }
+            if cli.json {
+                println!(
+                    "{}",
+                    json!({"scanned": selected.len(), "measured": measured, "skipped": skipped, "failed": failed})
+                );
+            } else {
+                println!("replaygain scan done: {measured} measured, {skipped} already measured, {failed} failed");
+            }
+            Ok(if failed > 0 {
+                ExitCode::FAILURE
+            } else {
+                ExitCode::SUCCESS
+            })
+        }
+        other => Err(format!("unknown replaygain action '{other}' (scan|show)")),
+    }
+}
+
 fn run(cli: Cli) -> Result<ExitCode, String> {
     let started = Instant::now();
     match cli.command.as_str() {
         "doctor" => run_doctor(&cli),
         "providers" => {
             let settings = load_settings().map_err(|e| e.to_string())?;
-            let report = providers_report(&settings, cli.json);
+            let chosen = open_database()
+                .and_then(|db| db.provider_download_counts().map_err(|e| e.to_string()))
+                .unwrap_or_default();
+            let report = providers_report(&settings, cli.json, &chosen);
             if cli.json {
                 println!("{report}");
             }
@@ -2626,6 +3754,7 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             run_find(&cli, &db)
         }
         "identify" => run_identify(&cli),
+        "tags" => run_tags(&cli),
         "show" => run_show(&cli),
         "fetch" => {
             let db = open_database()?;
@@ -2661,6 +3790,26 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             run_logs(&cli, &db)
         }
         "update" => run_update(&cli),
+        "playlist" => {
+            let db = open_database()?;
+            run_playlist(&cli, &db)
+        }
+        "queue" => {
+            let db = open_database()?;
+            run_queue(&cli, &db)
+        }
+        "duplicates" => {
+            let db = open_database()?;
+            run_duplicates(&cli, &db)
+        }
+        "bundle" => {
+            let db = open_database()?;
+            run_bundle(&cli, &db)
+        }
+        "replaygain" => {
+            let db = open_database()?;
+            run_replaygain(&cli, &db)
+        }
         "backup" => run_backup(&cli),
         "restore" => run_restore(&cli),
         "health" => {
@@ -2686,12 +3835,15 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
                     Ok(ExitCode::SUCCESS)
                 }
                 "status" => {
-                    if cli.json {
+                    if cli.by_folder {
+                        run_status_by_folder(&cli, &tracks, &dirs_or_dot(&cli))
+                    } else if cli.json {
                         println!("{}", status_counts(&tracks));
+                        Ok(ExitCode::SUCCESS)
                     } else {
                         print_status(&tracks);
+                        Ok(ExitCode::SUCCESS)
                     }
-                    Ok(ExitCode::SUCCESS)
                 }
                 _ => {
                     let settings = load_settings().map_err(|e| e.to_string())?;

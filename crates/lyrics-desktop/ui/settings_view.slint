@@ -10,6 +10,7 @@ component ProviderCard inherits Rectangle {
     in property <string> description: "";
     in property <string> limit-text: "";
     in property <string> remaining-text: "";
+    in property <string> chosen-text: "";
     in property <bool> quota-exhausted: false;
     in property <bool> can-use-only: true;
     callback toggled(bool);
@@ -136,6 +137,15 @@ component ProviderCard inherits Rectangle {
                     min-width: 0px;
                     horizontal-stretch: 1;
                 }
+
+                if root.chosen-text != "": Text {
+                    text: root.chosen-text;
+                    color: Theme.text-dim;
+                    font-size: 10px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
             }
         }
 
@@ -219,6 +229,7 @@ export component SettingsView inherits Rectangle {
     in-out property <bool> is-dark <=> Theme.is-dark;
     in-out property <bool> embed-lyrics-in-tags: false;
     in-out property <bool> prefer-word-sync: true;
+    in-out property <bool> replay-gain: false;
     in-out property <string> data-status: "";
 
     // Live per-provider quota, refreshed by the Rust side once a second. Each
@@ -227,33 +238,43 @@ export component SettingsView inherits Rectangle {
     in-out property <string> quota-lrclib-limit: "Limit: 120/min · Unlimited/day";
     in-out property <string> quota-lrclib-remaining: "Remaining: 120/min";
     in-out property <bool> quota-lrclib-exhausted: false;
+    in-out property <string> quota-lrclib-chosen: "";
     in-out property <string> quota-musixmatch-limit: "Limit: 40/min · Unlimited/day";
     in-out property <string> quota-musixmatch-remaining: "Remaining: 40/min";
     in-out property <bool> quota-musixmatch-exhausted: false;
+    in-out property <string> quota-musixmatch-chosen: "";
     in-out property <string> quota-netease-limit: "Limit: 90/min · Unlimited/day";
     in-out property <string> quota-netease-remaining: "Remaining: 90/min";
     in-out property <bool> quota-netease-exhausted: false;
+    in-out property <string> quota-netease-chosen: "";
     in-out property <string> quota-megalobiz-limit: "Limit: 30/min · 1,000/day";
     in-out property <string> quota-megalobiz-remaining: "Remaining: 30/min · 1,000/day";
     in-out property <bool> quota-megalobiz-exhausted: false;
+    in-out property <string> quota-megalobiz-chosen: "";
     in-out property <string> quota-genius-limit: "Limit: 60/min · Unlimited/day";
     in-out property <string> quota-genius-remaining: "Remaining: 60/min";
     in-out property <bool> quota-genius-exhausted: false;
+    in-out property <string> quota-genius-chosen: "";
     in-out property <string> quota-lrcmux-limit: "Limit: 60/min · Unlimited/day";
     in-out property <string> quota-lrcmux-remaining: "Remaining: 60/min";
     in-out property <bool> quota-lrcmux-exhausted: false;
+    in-out property <string> quota-lrcmux-chosen: "";
     in-out property <string> quota-betterlyrics-limit: "Limit: 60/min · Unlimited/day";
     in-out property <string> quota-betterlyrics-remaining: "Remaining: 60/min";
     in-out property <bool> quota-betterlyrics-exhausted: false;
+    in-out property <string> quota-betterlyrics-chosen: "";
     in-out property <string> quota-amll-limit: "Limit: 60/min · Unlimited/day";
     in-out property <string> quota-amll-remaining: "Remaining: 60/min";
     in-out property <bool> quota-amll-exhausted: false;
+    in-out property <string> quota-amll-chosen: "";
     in-out property <string> quota-unison-limit: "Limit: 60/min · Unlimited/day";
     in-out property <string> quota-unison-remaining: "Remaining: 60/min";
     in-out property <bool> quota-unison-exhausted: false;
+    in-out property <string> quota-unison-chosen: "";
     in-out property <string> quota-qqmusic-limit: "Limit: 60/min · Unlimited/day";
     in-out property <string> quota-qqmusic-remaining: "Remaining: 60/min";
     in-out property <bool> quota-qqmusic-exhausted: false;
+    in-out property <string> quota-qqmusic-chosen: "";
 
     // Shown next to the save button ("Saved", "Saving…") and next to the update
     // button ("Up to date", "v1.2.0 available").
@@ -405,6 +426,7 @@ export component SettingsView inherits Rectangle {
                         description: "Fast, open-source database with community-contributed timestamped LRC lyrics.";
                         limit-text: root.quota-lrclib-limit;
                         remaining-text: root.quota-lrclib-remaining;
+                        chosen-text: root.quota-lrclib-chosen;
                         quota-exhausted: root.quota-lrclib-exhausted;
                         checked <=> root.enable-lrclib;
                         toggled(v) => { root.save-settings(); }
@@ -432,6 +454,7 @@ export component SettingsView inherits Rectangle {
                             : "Disabled: Upstream anonymous desktop token retired by Musixmatch. Enter an API key below to enable.";
                         limit-text: root.quota-musixmatch-limit;
                         remaining-text: root.quota-musixmatch-remaining;
+                        chosen-text: root.quota-musixmatch-chosen;
                         quota-exhausted: root.quota-musixmatch-exhausted;
                         can-use-only: root.musixmatch-key != "";
                         checked: root.musixmatch-key != "" && root.enable-musixmatch;
@@ -465,6 +488,7 @@ export component SettingsView inherits Rectangle {
                         description: "Extensive international and Asian catalog with timestamped synchronized lyrics.";
                         limit-text: root.quota-netease-limit;
                         remaining-text: root.quota-netease-remaining;
+                        chosen-text: root.quota-netease-chosen;
                         quota-exhausted: root.quota-netease-exhausted;
                         checked <=> root.enable-netease;
                         toggled(v) => { root.save-settings(); }
@@ -490,6 +514,7 @@ export component SettingsView inherits Rectangle {
                         description: "Official REST API delivering community-contributed timestamped synchronized LRC files.";
                         limit-text: root.quota-megalobiz-limit;
                         remaining-text: root.quota-megalobiz-remaining;
+                        chosen-text: root.quota-megalobiz-chosen;
                         quota-exhausted: root.quota-megalobiz-exhausted;
                         checked <=> root.enable-megalobiz;
                         toggled(v) => { root.save-settings(); }
@@ -515,6 +540,7 @@ export component SettingsView inherits Rectangle {
                         description: "Massive library for plain lyrics. Uses public web search when no token is set (optional token helps if Cloudflare blocks your network).";
                         limit-text: root.quota-genius-limit;
                         remaining-text: root.quota-genius-remaining;
+                        chosen-text: root.quota-genius-chosen;
                         quota-exhausted: root.quota-genius-exhausted;
                         checked <=> root.enable-genius;
                         toggled(v) => { root.save-settings(); }
@@ -540,6 +566,7 @@ export component SettingsView inherits Rectangle {
                         description: "Aggregates Deezer, KuGou and YouTube Music with word-level karaoke timing when available. Cache hits are free (60/min).";
                         limit-text: root.quota-lrcmux-limit;
                         remaining-text: root.quota-lrcmux-remaining;
+                        chosen-text: root.quota-lrcmux-chosen;
                         quota-exhausted: root.quota-lrcmux-exhausted;
                         checked <=> root.enable-lrcmux;
                         toggled(v) => { root.save-settings(); }
@@ -565,6 +592,7 @@ export component SettingsView inherits Rectangle {
                         description: "Apple-style TTML with syllable timing, served cache-first. Cache misses fall back to other providers.";
                         limit-text: root.quota-betterlyrics-limit;
                         remaining-text: root.quota-betterlyrics-remaining;
+                        chosen-text: root.quota-betterlyrics-chosen;
                         quota-exhausted: root.quota-betterlyrics-exhausted;
                         checked <=> root.enable-betterlyrics;
                         toggled(v) => { root.save-settings(); }
@@ -590,6 +618,7 @@ export component SettingsView inherits Rectangle {
                         description: "Volunteer hand-timed TTML database. Small catalog — most accurate timing where present.";
                         limit-text: root.quota-amll-limit;
                         remaining-text: root.quota-amll-remaining;
+                        chosen-text: root.quota-amll-chosen;
                         quota-exhausted: root.quota-amll-exhausted;
                         checked <=> root.enable-amll;
                         toggled(v) => { root.save-settings(); }
@@ -615,6 +644,7 @@ export component SettingsView inherits Rectangle {
                         description: "Community-submitted TTML and LRC lyrics from Better Lyrics contributors.";
                         limit-text: root.quota-unison-limit;
                         remaining-text: root.quota-unison-remaining;
+                        chosen-text: root.quota-unison-chosen;
                         quota-exhausted: root.quota-unison-exhausted;
                         checked <=> root.enable-unison;
                         toggled(v) => { root.save-settings(); }
@@ -640,6 +670,7 @@ export component SettingsView inherits Rectangle {
                         description: "QQ Music's catalog with word-level QRC timing on many tracks; strong Asian coverage.";
                         limit-text: root.quota-qqmusic-limit;
                         remaining-text: root.quota-qqmusic-remaining;
+                        chosen-text: root.quota-qqmusic-chosen;
                         quota-exhausted: root.quota-qqmusic-exhausted;
                         checked <=> root.enable-qqmusic;
                         toggled(v) => { root.save-settings(); }
@@ -878,6 +909,41 @@ export component SettingsView inherits Rectangle {
 
                             ToggleSwitch {
                                 checked <=> root.prefer-word-sync;
+                                toggled(v) => { root.save-settings(); }
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.divider; }
+
+                    HorizontalLayout {
+                        height: 32px;
+                        alignment: space-between;
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: "ReplayGain"; color: Theme.text-primary; font-size: 12px; font-weight: 600; }
+                            Text { text: "Normalize playback loudness to −14 LUFS using per-track measurements (run `synced-lyrics-cli replaygain scan` first)"; color: Theme.text-dim; font-size: 11px; }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: center;
+
+                            Text {
+                                text: root.replay-gain ? "ON" : "OFF";
+                                color: root.replay-gain ? Theme.status-synced : Theme.text-dim;
+                                font-size: 11px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                                height: 24px;
+                                width: 26px;
+                                horizontal-alignment: right;
+                            }
+
+                            ToggleSwitch {
+                                checked <=> root.replay-gain;
                                 toggled(v) => { root.save-settings(); }
                             }
                         }

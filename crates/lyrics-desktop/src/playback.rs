@@ -519,6 +519,27 @@ pub(crate) fn setup_track_for_playback(
         .unwrap_or(false);
     window.set_current_is_favorite(is_favorite);
 
+    // ReplayGain: stored per-track loudness normalized to −14 LUFS.
+    let replaygain_volume: Option<f32> = if window.get_settings_replay_gain() {
+        let loudness = app_state.lock().ok().and_then(|state| {
+            state
+                .metadata
+                .get(&track.audio_path)
+                .and_then(|m| m.loudness_lufs)
+        });
+        loudness.map(|lufs| {
+            let gain_db = (-14.0 - lufs).clamp(-12.0, 12.0) as f32;
+            let base = if window.get_is_muted() {
+                0.0
+            } else {
+                window.get_volume()
+            };
+            (base * 10f32.powf(gain_db / 20.0)).clamp(0.0, 1.5)
+        })
+    } else {
+        None
+    };
+
     let mut played_ok = false;
     if let Ok(mut eng) = engine.lock() {
         eng.current_path = Some(track.audio_path.clone());
@@ -527,6 +548,9 @@ pub(crate) fn setup_track_for_playback(
                 crate::applog_error!("Audio playback error: {e}");
             } else {
                 played_ok = true;
+                if let Some(volume) = replaygain_volume {
+                    eng.set_volume(volume);
+                }
                 window.set_is_playing(true);
                 window.set_playback_icon("⏸".into());
             }
@@ -709,6 +733,37 @@ pub(crate) fn prefetch_next_track(
     }
 }
 
+/// Pop the head of the manual play queue and resolve it to a library track.
+/// Stale entries (files no longer in the library) are discarded. The DB row
+/// is removed on a worker thread; the in-memory queue is authoritative here.
+fn take_manual_queue_track(state: &mut AppState) -> Option<Track> {
+    while let Some(path) = state.manual_queue.first().cloned() {
+        state.manual_queue.remove(0);
+        let db_path = path.clone();
+        std::thread::spawn(move || {
+            if let Ok(db) = open_database() {
+                let _ = db.queue_remove(&db_path);
+            }
+        });
+        if let Some(idx) = state
+            .all_tracks
+            .iter()
+            .position(|t| same_audio_path(&t.audio_path, &path))
+        {
+            match state
+                .filtered_tracks
+                .iter()
+                .position(|&filtered_idx| filtered_idx == idx)
+            {
+                Some(row) => state.current_filtered_row = Some(row),
+                None => state.current_filtered_row = None,
+            }
+            return state.all_tracks.get(idx).cloned();
+        }
+    }
+    None
+}
+
 pub(crate) fn play_next_track(
     window: &MainWindow,
     app_state: &Arc<Mutex<AppState>>,
@@ -726,32 +781,44 @@ pub(crate) fn play_next_track(
             Err(_) => return,
         };
         let total = s.filtered_tracks.len();
-        // Gapless: an auto-advance lands on the row that was prepared near
-        // the end of the previous track. An explicit Next ignores (and
-        // discards) the preparation and resolves fresh.
-        let prepared_row = if is_auto_advance {
-            s.prepared_next_row.take().filter(|&row| row < total)
-        } else {
+        // Manual queue wins over both the prepared (gapless) row and the
+        // filtered-list advance: it was queued explicitly by the user. The
+        // gapless preloader peeks at the same queue, so on auto-advance the
+        // prepared sink already holds this track's audio.
+        if let Some(manual) = take_manual_queue_track(&mut s) {
             s.prepared_next_row = None;
-            None
-        };
-        let Some(next_row) = prepared_row.or_else(|| {
-            next_queue_index(
-                s.current_filtered_row,
-                total,
-                repeat_mode,
-                shuffle_enabled,
-                is_auto_advance,
-                shuffle_seed(),
-            )
-        }) else {
-            return;
-        };
-        s.current_filtered_row = Some(next_row);
-        s.filtered_tracks
-            .get(next_row)
-            .and_then(|&idx| s.all_tracks.get(idx))
-            .cloned()
+            Some(manual)
+        } else {
+            // Gapless: an auto-advance lands on the row that was prepared near
+            // the end of the previous track. An explicit Next ignores (and
+            // discards) the preparation and resolves fresh.
+            let prepared_row = if is_auto_advance {
+                s.prepared_next_row.take().filter(|&row| row < total)
+            } else {
+                s.prepared_next_row = None;
+                None
+            };
+            let next_row = prepared_row.or_else(|| {
+                next_queue_index(
+                    s.current_filtered_row,
+                    total,
+                    repeat_mode,
+                    shuffle_enabled,
+                    is_auto_advance,
+                    shuffle_seed(),
+                )
+            });
+            match next_row {
+                Some(next_row) => {
+                    s.current_filtered_row = Some(next_row);
+                    s.filtered_tracks
+                        .get(next_row)
+                        .and_then(|&idx| s.all_tracks.get(idx))
+                        .cloned()
+                }
+                None => None,
+            }
+        }
     };
 
     if !is_auto_advance {
@@ -1521,6 +1588,14 @@ pub(crate) fn start_playback_timer(
                     let prepared_path = {
                         let resolved = timer_app_state.lock().map(|mut state| {
                             if state.prepared_next_row.is_none() {
+                                // Manual queue peek: preload its head so a
+                                // gapless adoption lands on the queued track
+                                // (play_next_track pops it). Sentinel row
+                                // marks "manual preparation attempted".
+                                if let Some(manual) = state.manual_queue.first().cloned() {
+                                    state.prepared_next_row = Some(usize::MAX);
+                                    return Some(manual);
+                                }
                                 let row = next_queue_index(
                                     state.current_filtered_row,
                                     state.filtered_tracks.len(),

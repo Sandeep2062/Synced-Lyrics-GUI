@@ -66,6 +66,10 @@ pub struct AppSettings {
     /// minutes value is persisted; the deadline itself is runtime state.
     #[serde(default)]
     pub sleep_timer_mins: i32,
+    /// ReplayGain: apply stored per-track loudness (from `replaygain scan`)
+    /// normalized to −14 LUFS during playback. Default off.
+    #[serde(default)]
+    pub replay_gain_enabled: bool,
 }
 
 fn default_true() -> bool {
@@ -104,6 +108,7 @@ impl Default for AppSettings {
             crossfade_secs: 0.0,
             prefer_word_sync: true,
             sleep_timer_mins: 0,
+            replay_gain_enabled: false,
         }
     }
 }

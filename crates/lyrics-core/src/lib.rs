@@ -1,5 +1,6 @@
 pub mod art;
 pub mod audio;
+pub mod bundle;
 pub mod config;
 pub mod db;
 pub mod diff;
@@ -8,13 +9,16 @@ pub mod fs;
 pub mod golden;
 pub mod health;
 pub mod identify;
+pub mod loudness;
 pub mod lrc;
 pub mod matching;
 pub mod model;
 pub mod panic_hook;
+pub mod playlist;
 pub mod providers;
 pub mod rate_limiter;
 pub mod scanner;
+pub mod tags;
 
 pub use art::{
     artwork_stamp, clear_folder_art_cache, extract_cover_art, extract_cover_art_with_fallback,
@@ -22,12 +26,14 @@ pub use art::{
     ThumbnailStore, THUMBNAIL_MAX_PX,
 };
 pub use audio::{AudioEngine, WaveformStore};
+pub use bundle::{read_tar, safe_arcname, write_tar};
 pub use config::{
     app_data_dir, app_log_path, library_db_path, load_settings, panic_log_path, save_settings,
     AppSettings, ConfigError,
 };
 pub use db::{
-    BatchJobItemDraft, BatchJobItemRecord, BatchJobRecord, HistoryEntry, LibraryDb, RepositoryError,
+    BatchJobItemDraft, BatchJobItemRecord, BatchJobRecord, DuplicateGroup, DuplicateResolution,
+    HistoryEntry, LibraryDb, PlaylistInfo, RepositoryError, TrackMetadata,
 };
 pub use diff::{compute_line_diff, generate_unified_diff, DiffLine, DiffLineType};
 pub use download::{
@@ -52,6 +58,7 @@ pub use identify::{
     rank_lrclib_candidates, track_needs_identification, FilenamePattern, IdentificationSuggestion,
     ParsedFilename, TagWriteError,
 };
+pub use loudness::measure_loudness;
 pub use lrc::{
     apply_offset_tag, audit_lrc, find_active_line_index, find_active_word_index, has_word_timings,
     is_synced, parse_lines, parse_metadata, parse_timestamps, qrc_to_enhanced_lrc,
@@ -64,6 +71,7 @@ pub use matching::{
 };
 pub use model::{DownloadMode, LyricsStatus, Track};
 pub use panic_hook::{log_panic_to_dir, setup_panic_hook};
+pub use playlist::{parse_m3u, write_m3u};
 pub use providers::amll::AmllProvider;
 pub use providers::betterlyrics::BetterLyricsProvider;
 pub use providers::genius::GeniusProvider;
@@ -82,6 +90,10 @@ pub use scanner::{
     collect_audio_paths, embedded_lyrics, scan_audio_paths_incremental, scan_directory,
     scan_directory_incremental, scan_directory_incremental_with_progress, IncrementalScanResult,
     ScanError, ScanSummary,
+};
+pub use tags::{
+    apply_tag_patch, cover_info_for_bytes, format_number_pair, format_size, parse_number_pair,
+    parse_year, read_cover_image, read_tags, write_tags, AudioTags, CoverAction, CoverInfo,
 };
 
 /// Helper trait to acquire a `Mutex` guard, recovering the data even if the mutex

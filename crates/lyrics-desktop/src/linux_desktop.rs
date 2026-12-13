@@ -93,8 +93,16 @@ fn desktop_entry(app_id: &str, exe: &Path) -> String {
          Categories=AudioVideo;Audio;Player;Music;\n\
          StartupWMClass={app_id}\n\
          NoDisplay=false\n\
-         Keywords=lyrics;lrc;music;karaoke;sync;\n\
-         MimeType=audio/flac;audio/mpeg;audio/mp4;audio/ogg;audio/x-wav;\n",
+         Keywords=lyrics;lrc;music;karaoke;sync;tags;metadata;\n\
+         MimeType=audio/flac;audio/mpeg;audio/mp4;audio/ogg;audio/opus;audio/x-wav;\n\
+         Actions=edittags;\n\
+         \n\
+         [Desktop Action edittags]\n\
+         Name=Edit Tags with Synced Lyrics\n\
+         Comment=Open the file in the tag editor\n\
+         Exec={} --edit-tags %F\n\
+         Icon={app_id}\n",
+        exec_path(exe),
         exec_path(exe)
     )
 }
@@ -150,5 +158,10 @@ mod tests {
         assert!(entry.contains("Icon=lyrics-desktop\n"));
         assert!(entry.contains("StartupWMClass=lyrics-desktop\n"));
         assert!(entry.contains("Exec=/usr/bin/lyrics-desktop %F\n"));
+        assert!(entry.contains("Actions=edittags;\n"));
+        assert!(
+            entry.contains("Exec=/usr/bin/lyrics-desktop --edit-tags %F\n"),
+            "the Edit Tags desktop action must launch with --edit-tags: {entry}"
+        );
     }
 }

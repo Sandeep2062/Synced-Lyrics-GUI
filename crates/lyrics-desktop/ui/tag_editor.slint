@@ -1,0 +1,446 @@
+import { Theme } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
+import { IconButton, TextField, ToggleSwitch } from "components.slint";
+
+// Mp3tag-style tag editor for a single audio file. The field set mirrors
+// Mp3tag's left panel (Title … Compilation + cover). Clearing a field
+// clears that tag on save — there is no hidden "keep" state, because this
+// editor always edits exactly one file.
+export component TagEditor inherits Rectangle {
+    background: Theme.scrim-dialog;
+
+    in-out property <string> file-name: "";
+    in-out property <string> file-path: "";
+    in-out property <string> file-info: "";
+    in-out property <string> title: "";
+    in-out property <string> artist: "";
+    in-out property <string> album: "";
+    in-out property <string> album-artist: "";
+    in-out property <string> composer: "";
+    in-out property <string> genre: "";
+    in-out property <string> year: "";
+    in-out property <string> track: "";
+    in-out property <string> disc: "";
+    in-out property <string> comment: "";
+    in-out property <bool> compilation: false;
+    in-out property <image> cover;
+    in-out property <bool> has-cover: false;
+    in-out property <string> cover-info: "";
+    in-out property <bool> is-dirty: false;
+    in-out property <string> status-message: "";
+    in-out property <bool> status-is-error: false;
+
+    callback close();
+    callback save();
+    callback choose-cover();
+    callback remove-cover();
+
+    // Backdrop click closes without saving, like the lyrics editor.
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.close(); }
+    }
+
+    card := Rectangle {
+        width: min(900px, parent.width - 40px);
+        height: min(640px, parent.height - 40px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Theme.bg-dialog;
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.stroke-strong;
+        clip: true;
+
+        // Swallow backdrop clicks
+        TouchArea { width: 100%; height: 100%; }
+
+        VerticalLayout {
+            padding: 18px;
+            spacing: 12px;
+
+            // Header: state line, file name, close.
+            HorizontalLayout {
+                height: 38px;
+                spacing: 12px;
+                cross-axis-alignment: center;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 1px;
+                    Text {
+                        text: root.is-dirty ? "UNSAVED CHANGES" : "EDITING TAGS";
+                        color: root.is-dirty ? Theme.accent-violet : Theme.text-dim;
+                        font-size: 9px;
+                        font-weight: 700;
+                        letter-spacing: 0.7px;
+                    }
+                    Text {
+                        text: root.file-name;
+                        color: Theme.text-primary;
+                        font-size: 14px;
+                        font-weight: 700;
+                        overflow: elide;
+                        min-width: 0px;
+                    }
+                }
+
+                IconButton {
+                    icon: @image-url("../assets/close.svg");
+                    tooltip: "Close tag editor";
+                    button-size: 32px;
+                    icon-size: 14px;
+                    icon-color: Theme.text-muted;
+                    icon-hover-color: Theme.accent-red;
+                    clicked => { root.close(); }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.divider; }
+
+            // Body: fields on the left, cover on the right — Mp3tag's
+            // arrangement, single-file style.
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: 18px;
+
+                ScrollView {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+
+                    VerticalLayout {
+                        padding-right: 6px;
+                        spacing: 9px;
+
+                        VerticalLayout {
+                            spacing: 3px;
+                            Text { text: "Title"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
+                            TextField {
+                                text <=> root.title;
+                                edited => { root.is-dirty = true; }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 3px;
+                            Text { text: "Artist"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
+                            TextField {
+                                text <=> root.artist;
+                                edited => { root.is-dirty = true; }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 3px;
+                            Text { text: "Album"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
+                            TextField {
+                                text <=> root.album;
+                                edited => { root.is-dirty = true; }
+                            }
+                        }
+
+                        // Year | Track | Disc on one row, as in Mp3tag.
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 3px;
+                                Text { text: "Year"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
+                                TextField {
+                                    placeholder: "2018";
+                                    text <=> root.year;
+                                    edited => { root.is-dirty = true; }
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 3px;
+                                Text { text: "Track"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
+                                TextField {
+                                    placeholder: "7/12";
+                                    text <=> root.track;
+                                    edited => { root.is-dirty = true; }
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 3px;
+                                Text { text: "Disc"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
+                                TextField {
+                                    placeholder: "1/2";
+                                    text <=> root.disc;
+                                    edited => { root.is-dirty = true; }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 3px;
+                            Text { text: "Genre"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
+                            TextField {
+                                placeholder: "Modern Classical";
+                                text <=> root.genre;
+                                edited => { root.is-dirty = true; }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 3px;
+                            Text { text: "Album Artist"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
+                            TextField {
+                                text <=> root.album-artist;
+                                edited => { root.is-dirty = true; }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 3px;
+                            Text { text: "Composer"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
+                            TextField {
+                                text <=> root.composer;
+                                edited => { root.is-dirty = true; }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 3px;
+                            Text { text: "Comment"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
+                            TextField {
+                                text <=> root.comment;
+                                edited => { root.is-dirty = true; }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            height: 26px;
+                            spacing: 9px;
+                            cross-axis-alignment: center;
+
+                            ToggleSwitch {
+                                checked <=> root.compilation;
+                                toggled => { root.is-dirty = true; }
+                            }
+                            Text {
+                                text: "Compilation";
+                                color: Theme.text-primary;
+                                font-size: 12px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        Text {
+                            text: "Track and Disc accept \"7/12\" for number/total. Clearing a field removes that tag when you save.";
+                            color: Theme.text-dim;
+                            font-size: 10px;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+
+                // Cover column.
+                VerticalLayout {
+                    width: 300px;
+                    spacing: 8px;
+
+                    Rectangle {
+                        height: 252px;
+                        border-radius: Theme.radius-md;
+                        background: Theme.bg-sunken;
+                        border-width: 1px;
+                        border-color: Theme.stroke-soft;
+                        clip: true;
+
+                        if root.has-cover: Image {
+                            source: root.cover;
+                            width: 100%;
+                            height: 100%;
+                            image-fit: contain;
+                        }
+
+                        if !root.has-cover: VerticalLayout {
+                            alignment: center;
+                            spacing: 8px;
+
+                            HorizontalLayout {
+                                width: 100%;
+                                alignment: center;
+
+                                Image {
+                                    source: @image-url("../assets/music_note.svg");
+                                    width: 44px;
+                                    height: 44px;
+                                    colorize: Theme.text-dim;
+                                }
+                            }
+
+                            Text {
+                                text: "No cover art";
+                                color: Theme.text-dim;
+                                font-size: 12px;
+                                horizontal-alignment: center;
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: root.cover-info;
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        horizontal-alignment: center;
+                        overflow: elide;
+                        min-width: 0px;
+                    }
+
+                    HorizontalLayout {
+                        height: 30px;
+                        spacing: 8px;
+
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            border-radius: 15px;
+                            background: choose_cover_ta.pressed ? Theme.accent-violet-active : (choose_cover_ta.has-hover ? Theme.accent-violet-hover : Theme.accent-violet);
+                            animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                            HorizontalLayout {
+                                alignment: center;
+                                Text {
+                                    text: "Choose cover…";
+                                    color: Theme.text-on-accent;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            choose_cover_ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.choose-cover(); }
+                            }
+                        }
+
+                        if root.has-cover: Rectangle {
+                            horizontal-stretch: 1;
+                            border-radius: 15px;
+                            background: remove_cover_ta.has-hover ? Theme.badge-red-bg : Theme.bg-card;
+                            border-width: 1px;
+                            border-color: remove_cover_ta.has-hover ? Theme.accent-red-strong : Theme.stroke-soft;
+                            animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+                            HorizontalLayout {
+                                alignment: center;
+                                Text {
+                                    text: "Remove cover";
+                                    color: remove_cover_ta.has-hover ? Theme.accent-red : Theme.text-muted;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            remove_cover_ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.remove-cover(); }
+                            }
+                        }
+                    }
+
+                    Rectangle { vertical-stretch: 1; }
+
+                    if root.file-info != "": Text {
+                        text: root.file-info;
+                        color: Theme.text-dim;
+                        font-size: 11px;
+                        horizontal-alignment: center;
+                    }
+
+                    Text {
+                        text: root.file-path;
+                        color: Theme.text-dim;
+                        font-size: 10px;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.divider; }
+
+            // Footer: status on the left, Cancel / Save on the right.
+            HorizontalLayout {
+                height: 34px;
+                spacing: 10px;
+                cross-axis-alignment: center;
+
+                if root.status-message != "": Text {
+                    horizontal-stretch: 1;
+                    text: root.status-message;
+                    color: root.status-is-error ? Theme.status-missing : Theme.status-synced;
+                    font-size: 11px;
+                    font-weight: 600;
+                    overflow: elide;
+                    min-width: 0px;
+                    vertical-alignment: center;
+                }
+
+                if root.status-message == "": Rectangle { horizontal-stretch: 1; }
+
+                Rectangle {
+                    width: 92px;
+                    height: 30px;
+                    border-radius: 15px;
+                    background: cancel_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                    border-width: 1px;
+                    border-color: Theme.stroke-soft;
+                    animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                    HorizontalLayout {
+                        alignment: center;
+                        Text {
+                            text: "Cancel";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    cancel_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.close(); }
+                    }
+                }
+
+                Rectangle {
+                    width: 132px;
+                    height: 30px;
+                    border-radius: 15px;
+                    background: save_ta.pressed ? Theme.accent-violet-active : (save_ta.has-hover ? Theme.accent-violet-hover : (root.is-dirty ? Theme.accent-violet : Theme.bg-card));
+                    border-width: 1px;
+                    border-color: root.is-dirty ? Theme.accent-violet : Theme.stroke-soft;
+                    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+                    HorizontalLayout {
+                        alignment: center;
+                        Text {
+                            text: root.is-dirty ? "Save changes" : "Saved";
+                            color: root.is-dirty ? Theme.text-emphasis : Theme.text-dim;
+                            font-size: 11px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    save_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.save(); }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -77,6 +77,9 @@
   - Per-Track Offset Toolbar: appears under the lyrics only once a track has a non-zero offset, so it never covers a lyric line. Adjust timing on-the-fly (`[`/`]` or `-`/`+` for `±100ms`, `{`/`}` for `±500ms`, `0` to reset) and write directly to `.lrc` with one click (`Shift+S`).
   - Persistent volume and mute state saved to disk across app sessions, plus system-wide **Global Media Keys** (Windows `RegisterHotKey`, Linux MPRIS via `zbus`, macOS `MPRemoteCommandCenter`).
   - Comprehensive keyboard navigation (`Space` play/pause, `S` stop, `Left`/`Right` 10s skip, `N`/`B` or `,`/`.` or `Ctrl+Left`/`Right` prev/next track, `Up`/`Down` volume, `M` mute, `L` lyrics drawer, `Q` queue, `P` mini player, `F` fullscreen, `Ctrl+F` focus search, `1`–`6` switch tabs (Tracks…Logs), `?` shows the shortcuts cheat sheet, `Esc` dismisses).
+- 🏷️ **Mp3tag-Style Tag Editor**:
+  - Right-click any track (or use its tag button) → **Edit Tags…**: Title, Artist, Album, Album Artist, Composer, Genre, Year, Track/Disc (number/total), Comment, Compilation, and embedded cover art (replace/remove, with the size/type info line) — written to the file's ID3/Vorbis/MP4 tags via Lofty, preserving embedded lyrics and every other tag. Clearing a field clears that tag.
+  - The same editor opens from your file manager on every OS: Explorer's **Edit Tags with Synced Lyrics** verb (Windows installer), the Linux **Edit Tags** desktop action, Finder **Open With → Synced Lyrics** (macOS) — all launch `--edit-tags <file>` — and `synced-lyrics-cli tags <file> --set track=7/12 --cover cover.jpg` does it headless.
 - 🏷️ **Track Identification & Optional Audio Tag Embedding**:
   - Identifies mistagged or filename-only tracks without automatically altering your audio files; shows suggested artist, title, and album with confidence score for one-click approval.
   - Optional **"Embed Lyrics in Audio Tags"** setting writes synced/plain lyrics directly into `ID3` / `Vorbis` / `MP4` metadata tags alongside `.lrc` files so lyrics travel with your music to external players.
@@ -106,7 +109,7 @@
   - Real-time provider status pills (🔍 Searching, ✅ Synced found, 📝 Plain found, ❌ Not found / rejection reason, ⏸ Rate limited).
   - Activity log shows why rejected candidates failed (`artist mismatch`, `score X% < Y%`, `bad timing audit`), and clicking any `NOT FOUND`, `KEPT PLAIN`, or `ERROR` row opens **Compare Lyrics Across Providers** directly for manual audition.
   - Live `Elapsed` and `Remaining` (ETA) timers, pause/resume/cancel controls, auto-dismissing completion pill, and native OS desktop notifications when a run finishes.
-- 🖥️ **Headless CLI (`synced-lyrics-cli`)**: ships in every package and shares the GUI's library, settings, cache, and quotas — `scan`, `status`, `download` (all modes, `--provider`, `--workers`, `--json`), `fetch`/`apply` one file, `doctor`, `providers`, `search`, `find`, `identify --apply`, `health --apply`, `show`, `write`, `offset`, `favorite`, `delete-lyrics`, `directories`, `settings`, `logs`, `update` (check), `backup`, `restore`. See the [User Guide](docs/USER_GUIDE.md#headless-cli).
+- 🖥️ **Headless CLI (`synced-lyrics-cli`)**: ships in every package and shares the GUI's library, settings, cache, and quotas — `scan`, `status`, `download` (all modes, `--provider`, `--workers`, `--json`), `fetch`/`apply` one file, `doctor`, `providers`, `search`, `find`, `identify --apply`, `tags` (show/edit with `--set`/`--cover`), `health --apply`, `show`, `write`, `offset`, `favorite`, `delete-lyrics`, `directories`, `settings`, `logs`, `update` (check), `backup`, `restore`. See the [User Guide](docs/USER_GUIDE.md#headless-cli).
 - 👁️ **Live Folder Watcher & "Open With"**: files added to watched folders appear after a short debounce without a manual refresh; launching the app with files/folders on the command line imports them (and plays the first audio file).
 - 📋 **Logs, Diagnostics & Library Backup**: a real Logs tab (Missing/Suspicious/History/Rejected, searchable, exportable) fed from the database; persistent `app.log`/`panic.log` files with rotation; Settings → **Open Data Folder**, **Copy Diagnostics** (no secrets), and **Backup Library** (consistent `VACUUM INTO` snapshot).
 - 🗄️ **Persistent Library & Instant Incremental Scanning**:
@@ -450,7 +453,7 @@ Then navigate to [GitHub Pull Requests](https://github.com/Sandeep2062/Synced-Ly
 <a id="releases"></a>
 ## 🏷️ Installers & Pre-Built Binaries
 
-Pushing a version tag (`git tag v1.7.0 && git push origin v1.7.0`) triggers automated multi-platform GitHub Actions workflows that publish release assets for Windows, macOS, and Linux. Every package also includes the `synced-lyrics-cli` headless binary, and each platform set ships a `SHA256SUMS` file (the in-app updater verifies the GitHub asset digest before installing):
+Pushing a version tag (`git tag v1.8.0 && git push origin v1.8.0`) triggers automated multi-platform GitHub Actions workflows that publish release assets for Windows, macOS, and Linux. Every package also includes the `synced-lyrics-cli` headless binary, and each platform set ships a `SHA256SUMS` file (the in-app updater verifies the GitHub asset digest before installing):
 
 | Platform | Installer | Portable Package | Description |
 | :--- | :--- | :--- | :--- |

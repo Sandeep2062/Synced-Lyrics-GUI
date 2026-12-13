@@ -58,6 +58,8 @@ pub enum TagWriteError {
     NoTag,
     #[error("failed to save tags to audio file: {0}")]
     Save(String),
+    #[error("invalid cover image: {0}")]
+    InvalidCover(String),
 }
 
 /// Parse artist, title, and track number from an audio filename or path.
@@ -617,7 +619,7 @@ pub fn identify_track(
 /// Opens `path`, ensures it has a tag (creating the primary one only when the file
 /// has none, so existing tags and album art survive), applies `edit` to that tag,
 /// and saves it back.
-fn edit_primary_tag(
+pub(crate) fn edit_primary_tag(
     path: &Path,
     edit: impl FnOnce(&mut lofty::tag::Tag),
 ) -> Result<(), TagWriteError> {

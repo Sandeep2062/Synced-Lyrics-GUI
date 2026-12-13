@@ -15,6 +15,9 @@ pub enum DownloadMode {
     UpgradePlain,
     FixSuspicious,
     ReplaceAll,
+    /// Only tracks that already have line-timed (or plain) lyrics but no
+    /// word-level timings: overwrite only with a word-timed candidate.
+    UpgradeWordSync,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -80,6 +83,11 @@ impl Track {
             DownloadMode::UpgradePlain => self.status == LyricsStatus::Plain,
             DownloadMode::FixSuspicious => self.status == LyricsStatus::Suspicious,
             DownloadMode::ReplaceAll => true,
+            // Pre-filter only: tracks that already carry word timings are
+            // skipped inside the download engine before any provider query.
+            DownloadMode::UpgradeWordSync => {
+                matches!(self.status, LyricsStatus::Synced | LyricsStatus::Plain)
+            }
         }
     }
 }

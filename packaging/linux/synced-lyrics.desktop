@@ -8,5 +8,12 @@ Icon=synced-lyrics
 Terminal=false
 Categories=AudioVideo;Audio;Player;Music;
 StartupWMClass=synced-lyrics
-Keywords=lyrics;lrc;music;karaoke;sync;
-MimeType=audio/flac;audio/mpeg;audio/mp4;audio/ogg;audio/x-wav;
+Keywords=lyrics;lrc;music;karaoke;sync;tags;metadata;
+MimeType=audio/flac;audio/mpeg;audio/mp4;audio/ogg;audio/opus;audio/x-wav;
+Actions=edittags;
+
+[Desktop Action edittags]
+Name=Edit Tags with Synced Lyrics
+Comment=Open the file in the tag editor
+Exec=synced-lyrics --edit-tags %F
+Icon=synced-lyrics

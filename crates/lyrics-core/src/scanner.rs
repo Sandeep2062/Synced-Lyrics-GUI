@@ -36,6 +36,9 @@ pub struct IncrementalScanResult {
     pub all_tracks: Vec<Track>,
     pub summary: ScanSummary,
     pub changed_tracks: Vec<Track>,
+    /// Per-track rich metadata (genre/year/bitrate/size/word-timings) for
+    /// every scanned track, to persist via `LibraryDb::upsert_track_metadata`.
+    pub metadata: Vec<crate::db::TrackMetadata>,
 }
 
 pub fn scan_directory(root: impl AsRef<Path>) -> Result<(Vec<Track>, ScanSummary), ScanError> {
@@ -159,6 +162,7 @@ where
     // recognised) so libraries copied from Windows/macOS or written by other
     // tools still register: `Song.LRC`, `song.lrc`, `Song.txt`.
     let (lrc_sidecars, txt_sidecars) = build_sidecar_index(&paths);
+    let mut metadata_rows: Vec<crate::db::TrackMetadata> = Vec::with_capacity(total);
 
     for (index, path) in paths.into_iter().enumerate() {
         on_progress(index, total);
@@ -169,6 +173,7 @@ where
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs_f64());
 
+        let file_size_bytes = std::fs::metadata(&path).map(|m| m.len()).ok();
         let sidecar_path = resolve_sidecar(&path, &lrc_sidecars, &txt_sidecars);
         let lrc_path = sidecar_path
             .clone()
@@ -182,7 +187,7 @@ where
             };
 
             if audio_mtime_matches {
-                let (mut status, mut suspicious_reason) = match &sidecar_path {
+                let (mut status, mut suspicious_reason, has_word_timings) = match &sidecar_path {
                     Some(sidecar) => {
                         lyric_status(sidecar, prev_track.duration_seconds, &prev_track.title)
                     }
@@ -192,7 +197,7 @@ where
                             prev_track.duration_seconds,
                             &prev_track.title,
                         ),
-                        None => (LyricsStatus::Missing, None),
+                        None => (LyricsStatus::Missing, None, false),
                     },
                 };
 
@@ -234,6 +239,18 @@ where
                 if track_changed {
                     changed_tracks.push(track.clone());
                 }
+                metadata_rows.push(crate::db::TrackMetadata {
+                    audio_path: track.audio_path.clone(),
+                    // Tag fields stay None here: the mtime-match path skips
+                    // tag probing, and the DB upsert COALESCEs so previously
+                    // captured genre/year/bitrate are preserved.
+                    genre: None,
+                    year: None,
+                    bitrate_kbps: None,
+                    file_size_bytes,
+                    has_word_timings,
+                    loudness_lufs: None,
+                });
                 tracks.push(track);
                 continue;
             }
@@ -258,11 +275,11 @@ where
 
         let metadata = read_metadata(&path);
         let title = metadata.title.as_deref().unwrap_or(&fallback_title);
-        let (mut status, mut suspicious_reason) = match &sidecar_path {
+        let (mut status, mut suspicious_reason, has_word_timings) = match &sidecar_path {
             Some(sidecar) => lyric_status(sidecar, metadata.duration_seconds, title),
             None => match &metadata.embedded_lyrics {
                 Some(text) => classify_lyrics_text(text, metadata.duration_seconds, title),
-                None => (LyricsStatus::Missing, None),
+                None => (LyricsStatus::Missing, None, false),
             },
         };
 
@@ -303,6 +320,15 @@ where
             audit_approved: approved_prev,
         };
 
+        metadata_rows.push(crate::db::TrackMetadata {
+            audio_path: track.audio_path.clone(),
+            genre: metadata.genre.clone(),
+            year: metadata.year,
+            bitrate_kbps: metadata.bitrate_kbps,
+            file_size_bytes,
+            has_word_timings,
+            loudness_lufs: None,
+        });
         changed_tracks.push(track.clone());
         tracks.push(track);
     }
@@ -313,6 +339,7 @@ where
         all_tracks: tracks,
         summary,
         changed_tracks,
+        metadata: metadata_rows,
     }
 }
 
@@ -375,6 +402,9 @@ struct AudioMetadata {
     artist: Option<String>,
     title: Option<String>,
     album: Option<String>,
+    genre: Option<String>,
+    year: Option<i32>,
+    bitrate_kbps: Option<u32>,
     duration_seconds: Option<f64>,
     embedded_lyrics: Option<String>,
 }
@@ -398,6 +428,9 @@ fn read_metadata(path: &Path) -> AudioMetadata {
             artist: None,
             title: None,
             album: None,
+            genre: None,
+            year: None,
+            bitrate_kbps: None,
             duration_seconds: None,
             embedded_lyrics: None,
         };
@@ -409,6 +442,16 @@ fn read_metadata(path: &Path) -> AudioMetadata {
         artist: tag.and_then(|tag| non_empty(tag.artist())),
         title: tag.and_then(|tag| non_empty(tag.title())),
         album: tag.and_then(|tag| non_empty(tag.album())),
+        genre: tag.and_then(|tag| non_empty(tag.genre())),
+        year: tag
+            .and_then(|tag| tag.year())
+            .filter(|year| *year > 0)
+            .map(|year| year as i32),
+        bitrate_kbps: tagged_file
+            .properties()
+            .audio_bitrate()
+            .filter(|bps| *bps > 0)
+            .map(|bps| (bps / 1000).max(1)),
         duration_seconds: Some(tagged_file.properties().duration().as_secs_f64())
             .filter(|duration| *duration > 0.0),
         embedded_lyrics: tag.and_then(|tag| {
@@ -502,9 +545,9 @@ fn lyric_status(
     path: &Path,
     duration_seconds: Option<f64>,
     title: &str,
-) -> (LyricsStatus, Option<String>) {
+) -> (LyricsStatus, Option<String>, bool) {
     let Ok(contents) = fs::read_to_string(path) else {
-        return (LyricsStatus::Missing, None);
+        return (LyricsStatus::Missing, None, false);
     };
     classify_lyrics_text(&contents, duration_seconds, title)
 }
@@ -513,9 +556,10 @@ fn classify_lyrics_text(
     contents: &str,
     duration_seconds: Option<f64>,
     title: &str,
-) -> (LyricsStatus, Option<String>) {
+) -> (LyricsStatus, Option<String>, bool) {
+    let has_word_timings = crate::lrc::has_word_timings(contents);
     if contents.trim().is_empty() {
-        (LyricsStatus::Missing, None)
+        (LyricsStatus::Missing, None, false)
     } else if crate::lrc::is_synced(contents) {
         let report = crate::lrc::audit_lrc(contents, duration_seconds, title, &[]);
         let suspicious_issues: Vec<_> = report
@@ -534,12 +578,12 @@ fn classify_lyrics_text(
                 .map(|i| i.to_string())
                 .collect::<Vec<_>>()
                 .join(", ");
-            (LyricsStatus::Suspicious, Some(reason))
+            (LyricsStatus::Suspicious, Some(reason), has_word_timings)
         } else {
-            (LyricsStatus::Synced, None)
+            (LyricsStatus::Synced, None, has_word_timings)
         }
     } else {
-        (LyricsStatus::Plain, None)
+        (LyricsStatus::Plain, None, false)
     }
 }
 
