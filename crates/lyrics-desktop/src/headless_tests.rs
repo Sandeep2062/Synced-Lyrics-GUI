@@ -1818,8 +1818,8 @@ fn run_test_browse_and_smart_workflow() {
     );
     assert_eq!(
         h.window.get_tag_editor_batch_track_names().row_count(),
-        0,
-        "single-song mode shows no batch list"
+        3,
+        "the album rows now feed the in-context song picker"
     );
 
     // Album walk: Prev/Next move through the album's songs, stop at the
@@ -1854,6 +1854,49 @@ fn run_test_browse_and_smart_workflow() {
     assert!(
         h.window.get_tag_editor_batch_mode(),
         "Back returns to album batch mode"
+    );
+
+    // Song picker: rows carry full-album indices, the filter narrows by
+    // title/artist without losing positions, and clicking a filtered row
+    // jumps straight to that song (with the picker closing behind it).
+    h.window.invoke_tag_editor_edit_batch_track(1);
+    assert!(h.window.get_tag_editor_in_batch_context());
+    let rows = h.window.get_tag_editor_batch_track_names();
+    assert_eq!(rows.row_count(), 3, "picker lists every song on the album");
+    assert_eq!(
+        rows.row_data(1).map(|r| r.current).unwrap_or(false),
+        true,
+        "the open song is marked current"
+    );
+    h.window.invoke_tag_editor_batch_filter_changed("JAZZ".into());
+    let rows = h.window.get_tag_editor_batch_track_names();
+    assert_eq!(rows.row_count(), 1, "filter narrows to the jazz track");
+    assert_eq!(
+        rows.row_data(0).map(|r| r.index).unwrap_or(-1),
+        2,
+        "filtered rows keep their full-album index"
+    );
+    h.window.set_tag_editor_batch_picker_open(true);
+    h.window.invoke_tag_editor_batch_filter_changed("".into());
+    assert_eq!(
+        h.window.get_tag_editor_batch_track_names().row_count(),
+        3,
+        "clearing the filter restores the full album"
+    );
+    // Direct jump from inside the picker: row 0 re-opens song 1 and the
+    // picker closes behind it.
+    let first = h
+        .window
+        .get_tag_editor_batch_track_names()
+        .row_data(0)
+        .map(|r| r.index)
+        .unwrap_or(-1);
+    assert_eq!(first, 0);
+    h.window.invoke_tag_editor_edit_batch_track(first);
+    assert_eq!(h.window.get_tag_editor_batch_index(), 0, "jump lands on song 1");
+    assert!(
+        !h.window.get_tag_editor_batch_picker_open(),
+        "jumping closes the picker"
     );
     assert!(!h.window.get_tag_editor_in_batch_context());
     assert_eq!(
