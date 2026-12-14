@@ -4641,7 +4641,7 @@ fn run_replaygain(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
             for file in files {
                 let candidate = PathBuf::from(file);
                 if candidate.is_dir() {
-                    match scan_folders(db, &vec![candidate], cli.json) {
+                    match scan_folders(db, &[candidate], cli.json) {
                         Ok(mut found) => tracks.append(&mut found),
                         Err(error) => {
                             failures += 1;
@@ -5020,7 +5020,8 @@ fn run_covers(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
                 );
                 return Ok(ExitCode::SUCCESS);
             }
-            let snapshot = cli_snapshot("cover-manager", &[track.audio_path.clone()])?;
+            let snapshot =
+                cli_snapshot("cover-manager", std::slice::from_ref(&track.audio_path))?;
             replace_embedded_cover(&track.audio_path, &candidate.bytes)?;
             let _ = rescan_and_upsert(db, &track.audio_path);
             let _ = db.add_history_detailed(
