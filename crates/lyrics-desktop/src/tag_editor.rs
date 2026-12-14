@@ -3943,7 +3943,6 @@ pub(crate) fn wire_tag_editor(
                                                     }
                                                 }
                                             }
-                                            ()
                                         },
                                     )
                                 }
