@@ -233,10 +233,9 @@ pub fn track_matches_smart(
             return false;
         }
     }
-    if rules.min_rating > 0 && rating < rules.min_rating {
-        return false;
-    }
-    true
+    // min_rating 0 = any (including unrated); a positive minimum never
+    // matches an unrated track (rating 0).
+    !(rules.min_rating > 0 && rating < rules.min_rating)
 }
 
 /// Evaluate a smart playlist over the whole library, returning matching
