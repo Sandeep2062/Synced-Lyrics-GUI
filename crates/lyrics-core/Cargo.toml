@@ -19,3 +19,15 @@ serde_json.workspace = true
 symphonia.workspace = true
 thiserror.workspace = true
 unicode-normalization.workspace = true
+
+# keyring 3 has NO default credential store: without a platform feature it
+# silently falls back to an in-memory mock (keys "save" fine, then vanish
+# when the process exits). Enable the real store per target.
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { workspace = true, features = ["linux-native-sync-persistent"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { workspace = true, features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { workspace = true, features = ["apple-native"] }

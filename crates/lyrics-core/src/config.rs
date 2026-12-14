@@ -74,6 +74,17 @@ pub struct AppSettings {
     /// normalized to −14 LUFS during playback. Default off.
     #[serde(default)]
     pub replay_gain_enabled: bool,
+    /// Show the translation sidecar line under the original lyric line in
+    /// the player, mini-player and now-playing view. Default off.
+    #[serde(default)]
+    pub show_translation: bool,
+    /// Target language code for lyric auto-translation ("es", "de", ...).
+    #[serde(default = "default_translation_lang")]
+    pub translation_lang: String,
+}
+
+fn default_translation_lang() -> String {
+    "es".to_string()
 }
 
 fn default_true() -> bool {
@@ -114,6 +125,8 @@ impl Default for AppSettings {
             prefer_word_sync: true,
             sleep_timer_mins: 0,
             replay_gain_enabled: false,
+            show_translation: false,
+            translation_lang: "es".to_string(),
         }
     }
 }
@@ -323,9 +336,10 @@ pub fn load_settings() -> Result<AppSettings, ConfigError> {
     } else {
         AppSettings::default()
     };
-    settings.musixmatch_api_key = load_credential("musixmatch-api-key").unwrap_or_default();
-    settings.genius_api_token = load_credential("genius-api-token").unwrap_or_default();
-    settings.acoustid_api_key = load_credential("acoustid-api-key").unwrap_or_default();
+    settings.musixmatch_api_key =
+        pick_credential("musixmatch-api-key", &settings.musixmatch_api_key);
+    settings.genius_api_token = pick_credential("genius-api-token", &settings.genius_api_token);
+    settings.acoustid_api_key = pick_credential("acoustid-api-key", &settings.acoustid_api_key);
     Ok(settings)
 }
 
@@ -334,13 +348,20 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), ConfigError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(ConfigError::Write)?;
     }
-    save_credential("musixmatch-api-key", &settings.musixmatch_api_key)?;
-    save_credential("genius-api-token", &settings.genius_api_token)?;
-    save_credential("acoustid-api-key", &settings.acoustid_api_key)?;
+    // Prefer the OS credential store, but never silently drop a key: when
+    // the store is unavailable (headless box, no secret service, the
+    // keyring mock-store misconfiguration this guards against), the value
+    // stays in settings.json instead so the feature keeps working.
     let mut persisted = settings.clone();
-    persisted.musixmatch_api_key.clear();
-    persisted.genius_api_token.clear();
-    persisted.acoustid_api_key.clear();
+    if store_credential("musixmatch-api-key", &settings.musixmatch_api_key) {
+        persisted.musixmatch_api_key.clear();
+    }
+    if store_credential("genius-api-token", &settings.genius_api_token) {
+        persisted.genius_api_token.clear();
+    }
+    if store_credential("acoustid-api-key", &settings.acoustid_api_key) {
+        persisted.acoustid_api_key.clear();
+    }
     let contents = serde_json::to_string_pretty(&persisted).map_err(ConfigError::Serialize)?;
     fs::write(path, contents).map_err(ConfigError::Write)
 }
@@ -348,6 +369,22 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), ConfigError> {
 fn credential_entry(name: &str) -> Result<keyring::Entry, ConfigError> {
     keyring::Entry::new("synced-lyrics-gui", name)
         .map_err(|error| ConfigError::Credential(error.to_string()))
+}
+
+/// Store a credential, reporting success. An empty value deletes the
+/// entry (success). Failures keep the caller on the settings-file
+/// fallback instead of erroring the whole save.
+fn store_credential(name: &str, value: &str) -> bool {
+    save_credential(name, value).is_ok()
+}
+
+/// The credential-store value when present, otherwise the settings-file
+/// fallback value (only non-empty when the store failed at save time).
+fn pick_credential(name: &str, file_value: &str) -> String {
+    match load_credential(name) {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => file_value.to_string(),
+    }
 }
 
 fn load_credential(name: &str) -> Result<String, ConfigError> {
