@@ -336,7 +336,7 @@ pub fn audit_tag_health(inputs: &[TagHealthInput]) -> (TagHealthStats, Vec<TagHe
         let mut missing_patch = majority_patch.get(&index).cloned().unwrap_or_default();
         if tags.track_number.is_none() {
             if let Some(number) = filename_patch.track_number {
-                missing_patch.track_number = number;
+                missing_patch.track_number = Some(number);
             }
         }
         let fields: [(&str, bool, &str, TagPatch); 7] = [
@@ -465,7 +465,8 @@ pub fn audit_tag_health(inputs: &[TagHealthInput]) -> (TagHealthStats, Vec<TagHe
                     .collect();
                 if let Some(maj) = majority(&artist_values) {
                     if !tags.album_artist.trim().is_empty() && tags.album_artist != maj {
-                        reasons.push(format!("album artist is '{tags.album_artist}', most of the album uses '{maj}'"));
+                        let current_artist = tags.album_artist.as_str();
+                        reasons.push(format!("album artist is '{current_artist}', most of the album uses '{maj}'"));
                         patch.album_artist = Some(maj);
                     }
                 }

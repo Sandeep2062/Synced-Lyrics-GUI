@@ -4409,14 +4409,13 @@ fn write_replaygain_for_tracks(
         groups.entry(key).or_default().push(track.audio_path.clone());
     }
     let mut album_values: HashMap<String, (f64, f64)> = HashMap::new();
-    for (key, members) in &groups {
+    for members in groups.values() {
         let member_paths: Vec<PathBuf> = members.iter().map(PathBuf::from).collect();
         if let Ok(album) = measure_album_loudness(&member_paths) {
             let gain = -14.0 - album.integrated_lufs;
             for member in members {
                 album_values.insert(member.clone(), (gain, album.peak_linear));
             }
-            let _ = key;
         }
     }
     let mut written = 0usize;

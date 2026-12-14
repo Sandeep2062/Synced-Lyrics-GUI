@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Everything the tag editor edits for one file.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AudioTags {
     pub title: String,
     pub artist: String,
@@ -644,7 +644,7 @@ pub fn apply_tag_patch(tags: &mut AudioTags, assignment: &str) -> Result<(), Str
 /// file's current value, `Some(value)` sets it on every file — for text
 /// fields an empty string clears the tag everywhere, for numbers
 /// `Some(None)` clears.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct TagPatch {
     pub title: Option<String>,
     pub artist: Option<String>,
@@ -1825,9 +1825,12 @@ pub fn plan_musicbrainz_release(
                 }
             }
             if let (Some(duration), Some(length_ms)) = (local.duration_secs, track.length_ms) {
-                score +=
-                    crate::matching::score_duration(duration, Some(length_ms as f64 / 1000.0))
-                        * 0.10;
+                score += crate::matching::score_duration(
+                    Some(duration),
+                    Some(length_ms as f64 / 1000.0),
+                )
+                .0
+                    * 0.10;
             } else {
                 score += 0.05;
             }
@@ -2548,7 +2551,7 @@ pub fn embedded_lyrics_preview(path: impl AsRef<Path>) -> Option<String> {
 // ---------------------------------------------------------------------------
 
 /// One file's pre-change state inside an undo snapshot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TagSnapshotEntry {
     pub audio_path: String,
     pub tags: AudioTags,
