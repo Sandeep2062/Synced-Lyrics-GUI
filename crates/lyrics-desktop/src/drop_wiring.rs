@@ -14,7 +14,7 @@
 use crate::art_loader::ArtLoader;
 use crate::library_model::{load_library_into_ui, open_database, AppState};
 use crate::MainWindow;
-use slint::winit_030::event::WindowEvent;
+use slint::winit_030::winit::event::WindowEvent;
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Timer, TimerMode};
 use std::cell::RefCell;
