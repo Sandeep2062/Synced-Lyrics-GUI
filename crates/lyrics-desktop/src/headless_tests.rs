@@ -1867,13 +1867,23 @@ fn run_test_browse_and_smart_workflow() {
         rows.row_data(1).map(|r| r.current).unwrap_or(false),
         "the open song is marked current"
     );
+    // Album order is the library's, not the fixture's insertion order, so
+    // find the jazz row's full-album index before filtering.
+    let jazz_idx = (0..rows.row_count())
+        .find(|&i| {
+            rows.row_data(i)
+                .map(|r| r.label.to_lowercase().contains("jazz"))
+                .unwrap_or(false)
+        })
+        .and_then(|i| rows.row_data(i).map(|r| r.index))
+        .expect("jazz track is in the album list");
     h.window
         .invoke_tag_editor_batch_filter_changed("JAZZ".into());
     let rows = h.window.get_tag_editor_batch_track_names();
     assert_eq!(rows.row_count(), 1, "filter narrows to the jazz track");
     assert_eq!(
         rows.row_data(0).map(|r| r.index).unwrap_or(-1),
-        2,
+        jazz_idx,
         "filtered rows keep their full-album index"
     );
     h.window.set_tag_editor_batch_picker_open(true);
@@ -1883,20 +1893,19 @@ fn run_test_browse_and_smart_workflow() {
         3,
         "clearing the filter restores the full album"
     );
-    // Direct jump from inside the picker: row 0 re-opens song 1 and the
-    // picker closes behind it.
-    let first = h
+    // Direct jump from inside the picker: the current row re-opens and
+    // the picker closes behind it.
+    let target = h
         .window
         .get_tag_editor_batch_track_names()
         .row_data(0)
         .map(|r| r.index)
         .unwrap_or(-1);
-    assert_eq!(first, 0);
-    h.window.invoke_tag_editor_edit_batch_track(first);
+    h.window.invoke_tag_editor_edit_batch_track(target);
     assert_eq!(
         h.window.get_tag_editor_batch_index(),
-        0,
-        "jump lands on song 1"
+        target,
+        "jump lands on the picked song"
     );
     assert!(
         !h.window.get_tag_editor_batch_picker_open(),
