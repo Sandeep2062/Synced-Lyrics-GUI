@@ -1866,6 +1866,25 @@ pub(crate) fn wire_tag_editor(
         });
     }
     {
+        // Batch (album/artist/multi-select) editor: the song list's tag
+        // button opens that one song in the full single-track editor so
+        // its own metadata can differ from the common batch values.
+        let weak = window.as_weak();
+        let loader = Arc::clone(art_loader);
+        let session = Arc::clone(&session);
+        window.on_tag_editor_edit_batch_track(move |row_idx| {
+            let Some(w) = weak.upgrade() else { return };
+            let track = session
+                .lock()
+                .ok()
+                .and_then(|s| s.targets.get(row_idx.max(0) as usize).cloned());
+            match track {
+                Some(track) => open_tag_editor_for_track(&w, track, &loader, &session),
+                None => set_status(&w, "No track selected.", true),
+            }
+        });
+    }
+    {
         let weak = window.as_weak();
         let state = Arc::clone(state);
         let loader = Arc::clone(art_loader);

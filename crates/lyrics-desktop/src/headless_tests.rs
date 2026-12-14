@@ -74,6 +74,7 @@ struct TestHarness {
     health_job_control: Arc<Mutex<Option<ActiveBatchJob>>>,
     _chooser_timer: slint::Timer,
     _editor_timer: slint::Timer,
+    _tag_editor_timer: slint::Timer,
 }
 
 impl TestHarness {
@@ -144,6 +145,8 @@ impl TestHarness {
         );
         crate::library_model::wire_album_and_artist_views(&window, &app_state, &art_loader);
         crate::library_model::wire_browse_and_smart_views(&window, &app_state, &art_loader);
+        let tag_editor_timer =
+            crate::tag_editor::wire_tag_editor(&window, &app_state, &audio, &art_loader);
         crate::settings_wiring::wire_settings_and_updates(&window);
 
         Self {
@@ -158,6 +161,7 @@ impl TestHarness {
             health_job_control,
             _chooser_timer: chooser_timer,
             _editor_timer: editor_timer,
+            _tag_editor_timer: tag_editor_timer,
         }
     }
 }
@@ -1758,6 +1762,38 @@ fn run_test_browse_and_smart_workflow() {
         3,
         "whole library is visible again after deleting the smart playlist"
     );
+
+    // Album tag editor: batch mode lists the album's songs, and picking a
+    // song's tag button switches to editing only that song's metadata.
+    let album_idx = (0..h.window.get_albums().row_count())
+        .find(|&i| {
+            h.window
+                .get_albums()
+                .row_data(i)
+                .map(|a| a.name.as_str() == "Browse Album")
+                .unwrap_or(false)
+        })
+        .expect("Browse Album must be in the albums model") as i32;
+    h.window.invoke_edit_tags_for_album(album_idx);
+    assert!(
+        h.window.get_tag_editor_batch_mode(),
+        "album edit opens in batch mode"
+    );
+    assert_eq!(
+        h.window.get_tag_editor_batch_track_names().row_count(),
+        3,
+        "batch editor lists every song on the album"
+    );
+    h.window.invoke_tag_editor_edit_batch_track(1);
+    assert!(
+        !h.window.get_tag_editor_batch_mode(),
+        "picking a song switches the editor to that song only"
+    );
+    assert_eq!(
+        h.window.get_tag_editor_batch_track_names().row_count(),
+        0,
+        "single-song mode shows no batch list"
+    );
 }
 
 fn run_test_favorite_heart_workflow() {
@@ -1850,6 +1886,27 @@ fn run_test_favorite_heart_workflow() {
     assert!(
         !h.window.get_current_is_favorite(),
         "unfavoriting the playing song clears the bottom-bar heart"
+    );
+    assert!(
+        !h.window
+            .get_tracks()
+            .row_data(row_a as usize)
+            .map(|row| row.is_favorite)
+            .unwrap_or(true),
+        "unfavoriting also clears the heart on the track row itself"
+    );
+
+    // The unfavorite must persist: a reload reads favorites back from the
+    // DB, catching writes that raced or never landed.
+    load_library_into_ui(&h.window, &h.app_state, &h.art_loader);
+    let row_a_reloaded = row_of(&track_a.audio_path);
+    assert!(
+        !h.window
+            .get_tracks()
+            .row_data(row_a_reloaded as usize)
+            .map(|row| row.is_favorite)
+            .unwrap_or(true),
+        "an unfavorited song stays unfavorited after a library reload"
     );
 }
 

@@ -374,13 +374,13 @@ export component PlayerBar inherits Rectangle {
                 }
 
                 IconButton {
-                    icon: @image-url("../assets/heart.svg");
+                    icon: root.current-is-favorite ? @image-url("../assets/heart.svg") : @image-url("../assets/heart_outline.svg");
                     tooltip: root.current-is-favorite ? "Remove from Favorites" : "Add to Favorites";
                     tooltip-above: true;
                     button-size: 26px;
                     icon-size: 14px;
                     icon-color: !root.has-track ? Theme.text-dim : (root.current-is-favorite ? Theme.accent-red-bright : Theme.text-muted);
-                    icon-hover-color: Theme.accent-red-bright;
+                    icon-hover-color: root.current-is-favorite ? Theme.accent-red-bright : Theme.text-primary;
                     hover-border: Theme.accent-red-strong;
                     idle-tint: root.current-is-favorite ? Theme.tint-red : transparent;
                     clicked => { root.toggle-current-favorite(); }

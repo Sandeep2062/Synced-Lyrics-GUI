@@ -934,6 +934,7 @@ export component MainWindow inherits Window {
     callback tag-editor-identify-acoustid();
     callback tag-editor-batch-filename-to-tags();
     callback tag-editor-batch-rename-preview();
+    callback tag-editor-edit-batch-track(int);
 
     // Generic review-before-write preview (batch rename, duplicates cleanup).
     in-out property <bool> preview-open: false;
@@ -1858,6 +1859,7 @@ export component MainWindow inherits Window {
         identify-acoustid => { root.tag-editor-identify-acoustid(); }
         batch-filename-to-tags => { root.tag-editor-batch-filename-to-tags(); }
         batch-rename-preview => { root.tag-editor-batch-rename-preview(); }
+        edit-batch-track(idx) => { root.tag-editor-edit-batch-track(idx); }
     }
 
     if root.smart-dialog-open: SmartPlaylistDialog {
