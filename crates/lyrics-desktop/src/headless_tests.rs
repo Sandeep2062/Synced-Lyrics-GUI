@@ -1868,7 +1868,8 @@ fn run_test_browse_and_smart_workflow() {
         true,
         "the open song is marked current"
     );
-    h.window.invoke_tag_editor_batch_filter_changed("JAZZ".into());
+    h.window
+        .invoke_tag_editor_batch_filter_changed("JAZZ".into());
     let rows = h.window.get_tag_editor_batch_track_names();
     assert_eq!(rows.row_count(), 1, "filter narrows to the jazz track");
     assert_eq!(
@@ -1893,7 +1894,11 @@ fn run_test_browse_and_smart_workflow() {
         .unwrap_or(-1);
     assert_eq!(first, 0);
     h.window.invoke_tag_editor_edit_batch_track(first);
-    assert_eq!(h.window.get_tag_editor_batch_index(), 0, "jump lands on song 1");
+    assert_eq!(
+        h.window.get_tag_editor_batch_index(),
+        0,
+        "jump lands on song 1"
+    );
     assert!(
         !h.window.get_tag_editor_batch_picker_open(),
         "jumping closes the picker"

@@ -427,7 +427,8 @@ pub(crate) fn open_tag_editor_for_track(
     window.set_tag_editor_in_batch_context(false);
     window.set_tag_editor_batch_track_names(slint::ModelRc::new(slint::VecModel::from(Vec::<
         crate::BatchTrackRow,
-    >::new())));
+    >::new(
+    ))));
     window.set_tag_editor_batch_filter("".into());
     window.set_tag_editor_batch_picker_open(false);
     window.set_tag_editor_rename_template("{artist} - {title}".into());
