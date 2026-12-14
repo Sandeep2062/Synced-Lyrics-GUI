@@ -118,13 +118,14 @@ pub fn compute_insights(
         .sum();
 
     let mut streak = 0usize;
+    let today = now_unix.div_euclid(86_400);
     if let Some(latest) = active_day_numbers.iter().max().copied() {
-        let today = now_unix.div_euclid(86_400);
-        let mut day = if latest == today || latest == today - 1 {
-            latest
-        } else {
-            latest
-        };
+        // A "current" streak only counts when the last play was today
+        // or yesterday; older activity is history, not a streak.
+        let mut day = latest;
+        if latest < today - 1 {
+            day = latest + 1; // first iteration misses -> streak stays 0
+        }
         loop {
             if active_day_numbers.contains(&day) {
                 streak += 1;
