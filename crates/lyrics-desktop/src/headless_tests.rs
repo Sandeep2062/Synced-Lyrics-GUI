@@ -1592,6 +1592,18 @@ fn run_test_scoped_batch_from_album_and_artist() {
     );
     assert_eq!(h.window.get_batch_total_count(), 1);
     h.window.invoke_batch_close();
+
+    // Album auto-translate with no lyrics anywhere: every song is skipped
+    // (no network involved) and the status line says so.
+    h.window.invoke_translate_album(album_idx as i32);
+    drain_until(&h.window, Duration::from_secs(15), |w| {
+        w.get_lyrics_action_status().contains("0 translated")
+    });
+    assert!(
+        h.window.get_lyrics_action_status().contains("2 skipped"),
+        "both lyric-less songs are skipped: {}",
+        h.window.get_lyrics_action_status()
+    );
 }
 
 /// The player-bar heart must follow the playing track: favoriting the
@@ -1650,6 +1662,8 @@ fn run_test_browse_and_smart_workflow() {
         meta(&jazz_synced, "Jazz", 1965),
     ])
     .unwrap();
+    db.record_play(&rock_synced.audio_path).unwrap();
+    db.record_play(&rock_synced.audio_path).unwrap();
     drop(db);
     load_library_into_ui(&h.window, &h.app_state, &h.art_loader);
 
@@ -1665,6 +1679,16 @@ fn run_test_browse_and_smart_workflow() {
         loud_row.is_some(),
         "measured loudness is exposed on track rows"
     );
+
+    // Play counts ride on the rows too (the PLAYS column).
+    let played_row = (0..h.window.get_tracks().row_count()).find(|&i| {
+        h.window
+            .get_tracks()
+            .row_data(i)
+            .map(|r| r.path.as_str() == rock_synced.audio_path && r.play_count == 2)
+            .unwrap_or(false)
+    });
+    assert!(played_row.is_some(), "play counts are exposed on track rows");
 
     // Library health strip is populated.
     assert!(
@@ -1793,6 +1817,67 @@ fn run_test_browse_and_smart_workflow() {
         h.window.get_tag_editor_batch_track_names().row_count(),
         0,
         "single-song mode shows no batch list"
+    );
+
+    // Album walk: Prev/Next move through the album's songs, stop at the
+    // ends, refuse while edits are unsaved, and Back returns to batch.
+    assert!(
+        h.window.get_tag_editor_in_batch_context(),
+        "a song opened from the album list carries batch context"
+    );
+    assert_eq!(h.window.get_tag_editor_batch_index(), 1);
+    assert_eq!(h.window.get_tag_editor_batch_total(), 3);
+    h.window.invoke_tag_editor_batch_next();
+    assert_eq!(h.window.get_tag_editor_batch_index(), 2, "Next walks forward");
+    h.window.invoke_tag_editor_batch_next();
+    assert_eq!(
+        h.window.get_tag_editor_batch_index(),
+        2,
+        "Next stops at the last song"
+    );
+    h.window.set_tag_editor_is_dirty(true);
+    h.window.invoke_tag_editor_batch_prev();
+    assert_eq!(
+        h.window.get_tag_editor_batch_index(),
+        2,
+        "navigation refuses while edits are unsaved"
+    );
+    h.window.set_tag_editor_is_dirty(false);
+    h.window.invoke_tag_editor_batch_back();
+    assert!(
+        h.window.get_tag_editor_batch_mode(),
+        "Back returns to album batch mode"
+    );
+    assert!(!h.window.get_tag_editor_in_batch_context());
+    assert_eq!(
+        h.window.get_tag_editor_batch_track_names().row_count(),
+        3,
+        "batch list is back with every song"
+    );
+
+    // Browse detail: "Smart playlist" turns the Rock genre group into a
+    // smart playlist and lands on Tracks filtered by it.
+    h.window.invoke_browse_mode_changed(0);
+    let rock_group_idx = (0..h.window.get_browse_groups().row_count())
+        .find(|&i| {
+            h.window
+                .get_browse_groups()
+                .row_data(i)
+                .map(|g| g.name.as_str() == "Rock")
+                .unwrap_or(false)
+        })
+        .expect("Rock group exists") as i32;
+    h.window.invoke_select_browse_group(rock_group_idx);
+    h.window.invoke_create_smart_from_browse();
+    assert_eq!(h.window.get_active_tab(), 0, "lands on the Tracks tab");
+    assert!(
+        h.window.get_selected_playlist() < 0,
+        "a smart playlist is the active filter"
+    );
+    assert_eq!(
+        h.window.get_tracks().row_count(),
+        2,
+        "the genre smart playlist contains exactly the rock tracks"
     );
 }
 

@@ -1543,6 +1543,7 @@ fn settings_to_json(s: &AppSettings) -> Value {
         "prefer_word_sync": s.prefer_word_sync,
         "sleep_timer_mins": s.sleep_timer_mins,
         "replay_gain_enabled": s.replay_gain_enabled,
+        "measure_loudness_on_scan": s.measure_loudness_on_scan,
         "write_replaygain_tags": s.write_replaygain_tags,
         "watch_auto_lyrics": s.watch_auto_lyrics,
         "watch_auto_covers": s.watch_auto_covers,
@@ -1592,6 +1593,9 @@ fn settings_get(s: &AppSettings, key: &str) -> Result<Value, String> {
         "prefer_word_sync" => json!(s.prefer_word_sync),
         "sleep_timer_mins" | "sleep_timer" => json!(s.sleep_timer_mins),
         "replay_gain_enabled" | "replaygain" | "replay_gain" => json!(s.replay_gain_enabled),
+        "measure_loudness_on_scan" | "measure_loudness.scan" => {
+            json!(s.measure_loudness_on_scan)
+        }
         "write_replaygain_tags" | "write_replaygain" => json!(s.write_replaygain_tags),
         "watch_auto_lyrics" | "watch.auto_lyrics" => json!(s.watch_auto_lyrics),
         "watch_auto_covers" | "watch.auto_covers" => json!(s.watch_auto_covers),
@@ -1743,6 +1747,9 @@ fn settings_set(s: &mut AppSettings, key: &str, value: &str) -> Result<(), Strin
         }
         "replay_gain_enabled" | "replaygain" | "replay_gain" => {
             s.replay_gain_enabled = parse_bool_value(trimmed)?
+        }
+        "measure_loudness_on_scan" | "measure_loudness.scan" => {
+            s.measure_loudness_on_scan = parse_bool_value(trimmed)?
         }
         "write_replaygain_tags" | "write_replaygain" => {
             s.write_replaygain_tags = parse_bool_value(trimmed)?

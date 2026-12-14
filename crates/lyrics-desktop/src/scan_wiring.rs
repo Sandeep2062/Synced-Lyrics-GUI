@@ -12,6 +12,64 @@ use std::time::Duration;
 // Background Startup Scan
 // ---------------------------------------------------------------------------
 
+/// Optional loudness backfill after a scan (Settings → "Measure loudness
+/// on scan"): measure up to 25 tracks that have no stored loudness yet on
+/// a background thread, then reload so the LUFS column picks them up.
+/// Bounded per scan so a refresh never becomes a full-library decode
+/// marathon; repeat scans converge as measured tracks drop out.
+fn spawn_loudness_backfill(
+    window: &MainWindow,
+    app_state: &Arc<Mutex<AppState>>,
+    art_loader: &Arc<ArtLoader>,
+) {
+    let enabled = lyrics_core::load_settings()
+        .map(|s| s.measure_loudness_on_scan)
+        .unwrap_or(false);
+    if !enabled {
+        return;
+    }
+    let weak = window.as_weak();
+    let state = Arc::clone(app_state);
+    let cache = Arc::clone(art_loader);
+    thread::spawn(move || {
+        let Ok(db) = open_database() else { return };
+        let meta = db.track_metadata_map().unwrap_or_default();
+        let missing: Vec<String> = db
+            .tracks()
+            .unwrap_or_default()
+            .iter()
+            .filter(|t| {
+                meta.get(&t.audio_path)
+                    .and_then(|m| m.loudness_lufs)
+                    .is_none()
+            })
+            .take(25)
+            .map(|t| t.audio_path.clone())
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let mut done = 0usize;
+        for path in &missing {
+            if let Ok(lufs) = lyrics_core::measure_loudness(std::path::Path::new(path)) {
+                let _ = db.set_track_loudness(path, lufs);
+                done += 1;
+            }
+        }
+        crate::applog_info!(
+            "Loudness backfill measured {done}/{} missing track(s)",
+            missing.len()
+        );
+        if done > 0 {
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(w) = weak.upgrade() {
+                    load_library_into_ui(&w, &state, &cache);
+                }
+            });
+        }
+    });
+}
+
 pub(crate) fn spawn_startup_scan(
     window: &MainWindow,
     app_state: &Arc<Mutex<AppState>>,
@@ -67,6 +125,7 @@ pub(crate) fn spawn_startup_scan(
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = event_loop.upgrade() {
                         load_library_into_ui(&w, &state, &cache);
+                        spawn_loudness_backfill(&w, &state, &cache);
                     }
                 });
             }
@@ -165,6 +224,7 @@ pub(crate) fn wire_add_directory(
                 if let Some(w) = event_loop.upgrade() {
                     art_loader.reset_after_scan();
                     load_library_into_ui(&w, &state, &art_loader);
+                    spawn_loudness_backfill(&w, &state, &art_loader);
                     w.set_directories_scanning(false);
                     w.set_directories_scan_status(SharedString::from(scan_status));
                 }
@@ -299,6 +359,7 @@ pub(crate) fn wire_refresh(
                 if let Some(w) = el.upgrade() {
                     art_loader.reset_after_scan();
                     load_library_into_ui(&w, &st, &ac);
+                    spawn_loudness_backfill(&w, &st, &ac);
                     w.set_directories_scanning(false);
                     w.set_directories_scan_status(SharedString::from(scan_status));
                     w.set_refresh_progress(1.0);
