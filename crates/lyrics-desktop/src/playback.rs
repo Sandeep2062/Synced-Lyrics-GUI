@@ -570,6 +570,11 @@ pub(crate) fn setup_track_for_playback(
         .map(|state| state.favorite_paths.contains(&track.audio_path))
         .unwrap_or(false);
     window.set_current_is_favorite(is_favorite);
+    let rating = app_state
+        .lock()
+        .map(|state| state.ratings.get(&track.audio_path).copied().unwrap_or(0))
+        .unwrap_or(0);
+    window.set_current_rating(rating);
 
     // ReplayGain: stored per-track loudness normalized to −14 LUFS. The
     // queue drawer's Normalize toggle applies the same gain per track

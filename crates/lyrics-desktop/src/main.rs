@@ -215,6 +215,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // -----------------------------------------------------------------------
     wire_search_and_filters(&window, &app_state, &art_loader);
     wire_favorites(&window, &app_state, &art_loader);
+    wire_ratings(&window, &app_state, &art_loader);
     wire_track_selection(&window, &app_state, &art_loader);
     crate::logs_wiring::wire_logs_view(&window);
 

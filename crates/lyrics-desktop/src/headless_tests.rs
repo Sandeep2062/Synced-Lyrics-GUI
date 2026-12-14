@@ -126,6 +126,7 @@ impl TestHarness {
         );
         crate::library_model::wire_search_and_filters(&window, &app_state, &art_loader);
         crate::library_model::wire_favorites(&window, &app_state, &art_loader);
+        crate::library_model::wire_ratings(&window, &app_state, &art_loader);
         crate::lyrics_sync::wire_lyrics_sync(
             &window,
             &app_state,
@@ -2058,6 +2059,89 @@ fn run_test_favorite_heart_workflow() {
             .map(|row| row.is_favorite)
             .unwrap_or(true),
         "an unfavorited song stays unfavorited after a library reload"
+    );
+
+    // Star ratings ride the same synchronous path: set on the playing
+    // song's row, they light the player-bar stars, clear when another
+    // song plays, and survive a library reload (db is the source of
+    // truth). Clearing (0) removes the rating everywhere.
+    let row_of = |path: &str| {
+        (0..h.window.get_tracks().row_count())
+            .find(|&i| {
+                h.window
+                    .get_tracks()
+                    .row_data(i)
+                    .map(|row| row.path.as_str() == path)
+                    .unwrap_or(false)
+            })
+            .expect("track must be listed") as i32
+    };
+    let row_a = row_of(&track_a.audio_path);
+    let row_b = row_of(&track_b.audio_path);
+
+    assert_eq!(h.window.get_current_rating(), 0, "A starts unrated");
+    h.window.invoke_set_rating(row_a, 5);
+    assert_eq!(
+        h.window.get_current_rating(),
+        5,
+        "rating the playing song lights the player-bar stars"
+    );
+    assert_eq!(
+        h.window
+            .get_tracks()
+            .row_data(row_a as usize)
+            .map(|row| row.rating)
+            .unwrap_or(-1),
+        5,
+        "the rated row shows its stars"
+    );
+
+    h.window.invoke_play_track(row_b);
+    assert_eq!(
+        h.window.get_current_rating(),
+        0,
+        "stars clear when an unrated song plays"
+    );
+    h.window.invoke_set_rating(row_b, 2);
+
+    // ★ Rated filter (index 10) shows only rated tracks.
+    h.window.invoke_filter_changed(10);
+    let listed: Vec<String> = (0..h.window.get_tracks().row_count())
+        .filter_map(|i| h.window.get_tracks().row_data(i).map(|r| r.path.to_string()))
+        .collect();
+    assert_eq!(listed.len(), 2, "both tracks are rated, so both list");
+    h.window.invoke_filter_changed(0);
+
+    // Rating must persist across a reload, like favorites.
+    load_library_into_ui(&h.window, &h.app_state, &h.art_loader);
+    let row_a_reloaded = row_of(&track_a.audio_path);
+    assert_eq!(
+        h.window
+            .get_tracks()
+            .row_data(row_a_reloaded as usize)
+            .map(|row| row.rating)
+            .unwrap_or(-1),
+        5,
+        "a 5-star rating survives a library reload"
+    );
+
+    // Clearing works: player-bar stars update too.
+    h.window.invoke_play_track(row_a_reloaded);
+    h.window.invoke_set_current_rating(0);
+    assert_eq!(h.window.get_current_rating(), 0, "clearing empties the stars");
+    assert_eq!(
+        h.window
+            .get_tracks()
+            .row_data(row_a_reloaded as usize)
+            .map(|row| row.rating)
+            .unwrap_or(-1),
+        0,
+        "the row clears as well"
+    );
+    assert_eq!(
+        open_database().unwrap().rating_of(&track_a.audio_path).unwrap(),
+        0,
+        "the cleared rating persists in the database"
     );
 }
 

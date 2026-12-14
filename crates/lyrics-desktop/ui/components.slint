@@ -136,6 +136,87 @@ export component IconButton inherits Rectangle {
 }
 
 // ---------------------------------------------------------------------------
+// StarRating — 5-star rating control. Hover previews the value (stars up
+// to the hovered one fill); clicking the current value clears it to 0.
+// Arrow/number keys adjust when focused (FocusScope follows IconButton).
+// ---------------------------------------------------------------------------
+export component StarRating inherits Rectangle {
+    in-out property <int> rating: 0;
+    in property <length> star-size: 15px;
+    in property <bool> enabled: true;
+    callback rated(int);
+
+    private property <int> hover-star: 0;
+    private property <int> shown: root.hover-star > 0 ? root.hover-star : root.rating;
+
+    width: root.star-size * 5 + 8px;
+    height: root.star-size + 4px;
+    vertical-stretch: 1;
+
+    HorizontalLayout {
+        spacing: 2px;
+        alignment: center;
+        for i in 5: Rectangle {
+            width: root.star-size;
+            height: root.star-size;
+
+            Image {
+                width: 100%;
+                height: 100%;
+                source: (i + 1) <= root.shown ? @image-url("../assets/star.svg") : @image-url("../assets/star_outline.svg");
+                colorize: (i + 1) <= root.shown ? Theme.accent-amber : Theme.text-dim;
+                animate colorize { duration: Theme.motion-fast; easing: ease-out; }
+            }
+
+            ta := TouchArea {
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? pointer : default;
+                changed has-hover => {
+                    root.hover-star = self.has-hover ? i + 1 : 0;
+                }
+                clicked => {
+                    root.rating = (i + 1) == root.rating ? 0 : i + 1;
+                    root.rated(root.rating);
+                    key_focus.focus();
+                }
+            }
+        }
+    }
+
+    key_focus := FocusScope {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        enabled: root.enabled;
+        focus-on-tab-navigation: root.enabled;
+        key-pressed(event) => {
+            if event.text == Key.RightArrow || event.text == "+" {
+                root.rating = min(5, root.rating + 1);
+                root.rated(root.rating);
+                return EventResult.accept;
+            }
+            if event.text == Key.LeftArrow || event.text == "-" {
+                root.rating = max(0, root.rating - 1);
+                root.rated(root.rating);
+                return EventResult.accept;
+            }
+            if event.text == "1" || event.text == "2" || event.text == "3" || event.text == "4" || event.text == "5" {
+                root.rating = event.text.to-float() as int;
+                root.rated(root.rating);
+                return EventResult.accept;
+            }
+            if event.text == "0" {
+                root.rating = 0;
+                root.rated(root.rating);
+                return EventResult.accept;
+            }
+            EventResult.reject
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // CoverTile — artwork placeholder tile used across every view.
 // ---------------------------------------------------------------------------
 export component CoverTile inherits Rectangle {

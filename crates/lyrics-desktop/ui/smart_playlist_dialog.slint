@@ -23,6 +23,7 @@ export component SmartPlaylistDialog inherits Rectangle {
     in-out property <string> year-to: "";
     in-out property <string> min-bitrate: "";
     in-out property <string> max-plays: "";
+    in-out property <string> min-rating: "";
     // 0 any, 1 synced, 2 plain, 3 missing, 4 suspicious.
     in-out property <int> status-idx: 0;
     in-out property <bool> favorites-only: false;
@@ -45,6 +46,7 @@ export component SmartPlaylistDialog inherits Rectangle {
         root.year-to = "";
         root.min-bitrate = "";
         root.max-plays = "";
+        root.min-rating = "";
         root.status-idx = 0;
         root.favorites-only = false;
         root.lossless-only = false;
@@ -70,6 +72,12 @@ export component SmartPlaylistDialog inherits Rectangle {
         root.name = "Lossless favorites";
         root.lossless-only = true;
         root.favorites-only = true;
+    }
+
+    function preset-top-rated() {
+        root.clear-form();
+        root.name = "Top rated (4★+)";
+        root.min-rating = "4";
     }
 
     TouchArea {
@@ -114,7 +122,7 @@ export component SmartPlaylistDialog inherits Rectangle {
 
                 HorizontalLayout {
                     spacing: 8px;
-                    for label in ["90s Rock", "Unplayed synced", "Lossless favorites"]: Rectangle {
+                    for label in ["90s Rock", "Unplayed synced", "Lossless favorites", "Top rated"]: Rectangle {
                         height: 26px;
                         border-radius: 13px;
                         background: preset_ta.has-hover ? Theme.accent-violet-soft : Theme.bg-card;
@@ -139,6 +147,8 @@ export component SmartPlaylistDialog inherits Rectangle {
                                     root.preset-90s-rock();
                                 } else if label == "Unplayed synced" {
                                     root.preset-never-played();
+                                } else if label == "Top rated" {
+                                    root.preset-top-rated();
                                 } else {
                                     root.preset-lossless-favorites();
                                 }
@@ -207,6 +217,12 @@ export component SmartPlaylistDialog inherits Rectangle {
                         spacing: 4px;
                         Text { text: "MAX PLAYS"; color: Theme.text-dim; font-size: 10px; font-weight: 700; letter-spacing: 0.6px; }
                         TextField { text <=> root.max-plays; placeholder: "any"; height: 34px; }
+                    }
+                    VerticalLayout {
+                        width: 110px;
+                        spacing: 4px;
+                        Text { text: "MIN RATING (★)"; color: Theme.text-dim; font-size: 10px; font-weight: 700; letter-spacing: 0.6px; }
+                        TextField { text <=> root.min-rating; placeholder: "any"; height: 34px; }
                     }
                 }
 

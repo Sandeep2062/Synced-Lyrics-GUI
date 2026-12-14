@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { ListView, ScrollView } from "std-widgets.slint";
-import { CoverTile, FilterChip, IconButton, StatusPill, TextField } from "components.slint";
+import { CoverTile, FilterChip, IconButton, StarRating, StatusPill, TextField } from "components.slint";
 
 export struct TrackData {
     // The audio file this row is about. Not drawn: it is how a thumbnail that
@@ -23,6 +23,8 @@ export struct TrackData {
     loudness-lufs: float,
     has-loudness: bool,
     play-count: int,
+    // User star rating 0 (unrated) .. 5.
+    rating: int,
 }
 
 export struct PlaylistData {
@@ -104,6 +106,8 @@ export component TracksView inherits Rectangle {
     callback edit-tags(int);
     callback delete-track-lyrics(int);
     callback toggle-favorite(int);
+    // (row index, stars 0..5; 0 clears) — persisted synchronously.
+    callback set-rating(int, int);
     callback search-changed(string);
     callback filter-changed(int);
     callback sort-changed(int, bool);
@@ -207,10 +211,11 @@ export component TracksView inherits Rectangle {
     private property <length> status-column: 130px;
     private property <length> loudness-column: 76px;
     private property <length> play-column: 62px;
+    private property <length> rating-column: 84px;
     // Duration (38px) + 8 icon buttons (26px) + 8 gaps (6px) = 294px.
     private property <length> action-column: 296px;
 
-    private property <[string]> filter-labels: ["All", "Missing", "Plain", "Synced", "Audit", "Favorites", "Recent", "Duplicates", "Word-Sync", "Lossless"];
+    private property <[string]> filter-labels: ["All", "Missing", "Plain", "Synced", "Audit", "Favorites", "Recent", "Duplicates", "Word-Sync", "Lossless", "★ Rated"];
     private property <bool> filtered: root.search-text != "" || root.status-filter != 0;
 
     background: Theme.bg-primary;
@@ -826,6 +831,16 @@ export component TracksView inherits Rectangle {
                     vertical-alignment: center;
                 }
                 Text {
+                    width: root.rating-column;
+                    text: "RATING";
+                    color: Theme.text-dim;
+                    font-size: 11px;
+                    font-weight: 700;
+                    letter-spacing: 0.5px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                Text {
                     width: root.action-column;
                     text: "ACTIONS";
                     color: Theme.text-dim;
@@ -1132,6 +1147,15 @@ export component TracksView inherits Rectangle {
                         font-weight: 500;
                         horizontal-alignment: center;
                         vertical-alignment: center;
+                    }
+
+                    // Star rating: dim outlines until rated, gold when set.
+                    // Clicking the current value clears it.
+                    StarRating {
+                        width: root.rating-column;
+                        star-size: 13px;
+                        rating: track.rating;
+                        rated(v) => { root.set-rating(idx, v); }
                     }
 
                     // Right Column: Duration + Actions

@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { ListView } from "std-widgets.slint";
-import { CoverTile, IconButton, StatusPill, TextField } from "components.slint";
+import { CoverTile, IconButton, StarRating, StatusPill, TextField } from "components.slint";
 import { TrackData } from "tracks_view.slint";
 
 // One browse group (a genre, a year, or a decade) with its counts.
@@ -32,6 +32,7 @@ export component BrowseView inherits Rectangle {
     callback edit-track-tags(int);
     callback edit-track-lyrics(int);
     callback toggle-track-favorite(int);
+    callback set-track-rating(int, int);
     callback queue-track(int);
 
     background: Theme.bg-primary;
@@ -315,6 +316,12 @@ export component BrowseView inherits Rectangle {
                                 width: 100px;
                                 alignment: center;
                                 StatusPill { status: track.status; }
+                            }
+
+                            StarRating {
+                                star-size: 13px;
+                                rating: track.rating;
+                                rated(v) => { root.set-track-rating(idx, v); }
                             }
 
                             IconButton {

@@ -1,6 +1,6 @@
 import { Theme } from "theme.slint";
 import { ListView } from "std-widgets.slint";
-import { CoverTile, IconButton, StatusPill, TextField } from "components.slint";
+import { CoverTile, IconButton, StarRating, StatusPill, TextField } from "components.slint";
 import { TrackData } from "tracks_view.slint";
 
 export struct AlbumData {
@@ -213,6 +213,7 @@ export component AlbumsView inherits Rectangle {
     callback edit-album-track-tags(int);
     callback edit-album-track-lyrics(int);
     callback toggle-album-track-favorite(int);
+    callback set-album-track-rating(int, int);
     callback queue-album-track(int);
     callback fetch-album-cover(int);
     callback fetch-missing-covers();
@@ -636,6 +637,12 @@ export component AlbumsView inherits Rectangle {
                             width: 100px;
                             alignment: center;
                             StatusPill { status: track.status; }
+                        }
+
+                        StarRating {
+                            star-size: 13px;
+                            rating: track.rating;
+                            rated(v) => { root.set-album-track-rating(idx, v); }
                         }
 
                         IconButton {
