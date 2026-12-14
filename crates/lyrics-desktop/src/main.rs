@@ -113,6 +113,9 @@ fn main() -> Result<(), slint::PlatformError> {
     // Load settings into UI
     let settings = load_settings().unwrap_or_default();
     apply_settings_to_ui(&window, &settings);
+    if let Ok(mut state) = app_state.lock() {
+        state.radio_mode = settings.radio_mode;
+    }
     if let Ok(mut eng) = audio.lock() {
         if settings.muted {
             eng.set_volume(0.0);

@@ -238,6 +238,70 @@ pub fn track_matches_smart(
     !(rules.min_rating > 0 && rating < rules.min_rating)
 }
 
+/// Rank "similar" tracks for auto-continue radio: same artist scores
+/// highest, then same genre, same decade, highly rated, and synced
+/// lyrics. The current track and everything in `exclude` (recently
+/// played) are skipped. Returns at most `limit` paths, best first;
+/// ties break by path so the pick is deterministic for a given library.
+pub fn radio_candidates(
+    current: &Track,
+    tracks: &[Track],
+    metadata: &HashMap<String, TrackMetadata>,
+    ratings: &HashMap<String, i32>,
+    exclude: &HashSet<String>,
+    limit: usize,
+) -> Vec<String> {
+    let current_meta = metadata.get(&current.audio_path);
+    let current_genre = current_meta
+        .and_then(|m| m.genre.as_deref())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let current_decade = current_meta
+        .and_then(|m| m.year)
+        .filter(|y| *y > 0)
+        .map(|y| (y / 10) * 10);
+    let mut scored: Vec<(i32, String)> = Vec::new();
+    for track in tracks {
+        if track.audio_path == current.audio_path || exclude.contains(&track.audio_path) {
+            continue;
+        }
+        let mut score = 0i32;
+        if !current.artist.trim().is_empty()
+            && track.artist.eq_ignore_ascii_case(current.artist.trim())
+        {
+            score += 3;
+        }
+        let meta = metadata.get(&track.audio_path);
+        let genre = meta
+            .and_then(|m| m.genre.as_deref())
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if !current_genre.is_empty() && genre == current_genre {
+            score += 2;
+        }
+        if let (Some(want), Some(year)) = (current_decade, meta.and_then(|m| m.year).filter(|y| *y > 0))
+        {
+            if (year / 10) * 10 == want {
+                score += 1;
+            }
+        }
+        if ratings.get(&track.audio_path).copied().unwrap_or(0) >= 4 {
+            score += 1;
+        }
+        if track.status == LyricsStatus::Synced {
+            score += 1;
+        }
+        if score > 0 {
+            scored.push((score, track.audio_path.clone()));
+        }
+    }
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    scored.truncate(limit);
+    scored.into_iter().map(|(_, path)| path).collect()
+}
+
 /// Evaluate a smart playlist over the whole library, returning matching
 /// audio paths in library order.
 pub fn evaluate_smart(
@@ -388,6 +452,35 @@ mod tests {
             &rules,
         );
         assert_eq!(paths.len(), 1);
+    }
+
+    #[test]
+    fn radio_ranks_same_artist_genre_and_rated_first() {
+        let tracks = vec![
+            track("/m/cur.mp3", "Alpha", "", LyricsStatus::Synced),
+            track("/m/same-artist.mp3", "Alpha", "", LyricsStatus::Plain),
+            track("/m/same-genre.mp3", "Beta", "", LyricsStatus::Plain),
+            track("/m/unrelated.mp3", "Gamma", "", LyricsStatus::Missing),
+            track("/m/recent.mp3", "Alpha", "", LyricsStatus::Synced),
+        ];
+        let metadata: HashMap<String, TrackMetadata> = [
+            meta("/m/cur.mp3", "Rock", 1992, 320),
+            meta("/m/same-genre.mp3", "Rock", 2005, 320),
+        ]
+        .into_iter()
+        .collect();
+        let ratings: HashMap<String, i32> = [("/m/same-genre.mp3".to_string(), 5)]
+            .into_iter()
+            .collect();
+        let exclude: HashSet<String> = ["/m/recent.mp3".to_string()].into_iter().collect();
+        let picks = radio_candidates(&tracks[0], &tracks, &metadata, &ratings, &exclude, 10);
+        // same-artist (3) outranks same-genre+rated (2+1); unrelated (0)
+        // and excluded/recent never appear.
+        assert_eq!(picks.first().map(String::as_str), Some("/m/same-artist.mp3"));
+        assert!(picks.contains(&"/m/same-genre.mp3".to_string()));
+        assert!(!picks.contains(&"/m/unrelated.mp3".to_string()));
+        assert!(!picks.contains(&"/m/recent.mp3".to_string()));
+        assert!(!picks.contains(&"/m/cur.mp3".to_string()));
     }
 
     #[test]

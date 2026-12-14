@@ -1844,8 +1844,18 @@ fn finish_batch_worker(
         if let Some(w) = el.upgrade() {
             w.set_batch_logs(ModelRc::new(VecModel::from(logs)));
             w.set_batch_stats(stats.clone());
-            w.set_batch_progress(1.0);
-            w.set_batch_progress_text(format!("{}/{}", stats.processed, total_candidates).into());
+            // Report the fraction actually processed — never a forced
+            // 100%: stopping mid-run used to jump the bar (and the big
+            // percentage) to 100% while the text said e.g. "3/40".
+            // A genuine completion has processed == total, so it still
+            // lands on exactly 100%.
+            let fraction = if total_candidates == 0 {
+                0.0
+            } else {
+                stats.processed as f32 / total_candidates as f32
+            };
+            w.set_batch_progress(fraction);
+            w.set_batch_progress_text(format!("{} / {}", stats.processed, total_candidates).into());
             let stopped_for_limit = stop_phase.is_some();
             w.set_batch_current_track(
                 if stopped_for_limit {
@@ -2045,7 +2055,7 @@ fn run_batch_download_worker(
         let _ = slint::invoke_from_event_loop(move || {
             if let Some(w) = el.upgrade() {
                 w.set_batch_logs(ModelRc::new(VecModel::from(logs_clone)));
-                w.set_batch_progress(1.0);
+                w.set_batch_progress(0.0);
                 w.set_batch_progress_text("0 / 0".into());
                 w.set_batch_phase_text("Completed: No matching tracks found".into());
                 w.set_batch_current_track("No tracks to download".into());

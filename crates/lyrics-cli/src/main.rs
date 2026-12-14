@@ -32,7 +32,8 @@ use lyrics_core::{
     measure_album_loudness, measure_loudness, measure_loudness_detailed, media_server_report,
     optimize_embedded_cover, panic_log_path, parse_m3u, parse_online_playlist,
     plain_lines_from_text, plan_musicbrainz_release, plan_organize, provider_quota_snapshots,
-    read_cover_image, read_tags, read_tar, rename_audio_file, render_filename_template,
+    folder_cover_art, read_cover_bytes, read_cover_image, read_tags, read_tar,
+    rename_audio_file, render_filename_template, sniff_image_mime,
     replace_embedded_cover, restore_operation, restore_tag_snapshot, safe_arcname,
     save_rename_undo, save_settings, scan_audio_paths_incremental, scan_directory_incremental,
     search_musicbrainz_releases, tag_export_rows, tags_to_csv, tags_to_json,
@@ -90,6 +91,7 @@ COMMANDS:
                              versions, newest first
   covers [list] <file>       Cover candidates (MusicBrainz/Discogs/folder);
                              covers apply <file> <n> | covers optimize <files...>
+                             covers extract <file> [out] (default: cover.<ext> beside file)
   release-tag <file...>      Match files to one MusicBrainz release (--release-id
                              or --artist/--album search; --apply writes)
   organize <root>            Move files into a folder template under <root>
@@ -1544,6 +1546,7 @@ fn settings_to_json(s: &AppSettings) -> Value {
         "prefer_word_sync": s.prefer_word_sync,
         "sleep_timer_mins": s.sleep_timer_mins,
         "replay_gain_enabled": s.replay_gain_enabled,
+        "radio_mode": s.radio_mode,
         "measure_loudness_on_scan": s.measure_loudness_on_scan,
         "write_replaygain_tags": s.write_replaygain_tags,
         "watch_auto_lyrics": s.watch_auto_lyrics,
@@ -1594,6 +1597,7 @@ fn settings_get(s: &AppSettings, key: &str) -> Result<Value, String> {
         "prefer_word_sync" => json!(s.prefer_word_sync),
         "sleep_timer_mins" | "sleep_timer" => json!(s.sleep_timer_mins),
         "replay_gain_enabled" | "replaygain" | "replay_gain" => json!(s.replay_gain_enabled),
+        "radio_mode" | "radio" => json!(s.radio_mode),
         "measure_loudness_on_scan" | "measure_loudness.scan" => {
             json!(s.measure_loudness_on_scan)
         }
@@ -1748,6 +1752,9 @@ fn settings_set(s: &mut AppSettings, key: &str, value: &str) -> Result<(), Strin
         }
         "replay_gain_enabled" | "replaygain" | "replay_gain" => {
             s.replay_gain_enabled = parse_bool_value(trimmed)?
+        }
+        "radio_mode" | "radio" => {
+            s.radio_mode = parse_bool_value(trimmed)?;
         }
         "measure_loudness_on_scan" | "measure_loudness.scan" => {
             s.measure_loudness_on_scan = parse_bool_value(trimmed)?
@@ -4993,6 +5000,7 @@ fn run_covers(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
     let action = match first.as_deref() {
         Some("apply") => "apply",
         Some("optimize") => "optimize",
+        Some("extract") => "extract",
         Some("list") | Some("ls") | None => "list",
         Some(_) => "list",
     };
@@ -5034,6 +5042,46 @@ fn run_covers(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
             println!(
                 "applied cover #{} [{}] {} to {}",
                 n, candidate.source, candidate.label, track.audio_path
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        "extract" => {
+            let Some(file) = cli.positionals.get(1) else {
+                return Err("covers extract needs <file> [out path]".to_string());
+            };
+            let track = resolve_track(db, file)?;
+            let bytes = read_cover_bytes(&track.audio_path)
+                .or_else(|| folder_cover_art(Path::new(&track.audio_path)));
+            let Some(bytes) = bytes.filter(|b| !b.is_empty()) else {
+                return Err(format!("no cover art in {}", track.audio_path));
+            };
+            let extension = match sniff_image_mime(&bytes) {
+                Some("image/png") => "png",
+                Some("image/webp") => "webp",
+                Some("image/gif") => "gif",
+                Some("image/bmp") => "bmp",
+                _ => "jpg",
+            };
+            let destination = cli.positionals.get(2).map(PathBuf::from).unwrap_or_else(|| {
+                Path::new(&track.audio_path)
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join(format!("cover.{extension}"))
+            });
+            if cli.dry_run {
+                println!(
+                    "would extract {} bytes of cover art to {}",
+                    bytes.len(),
+                    destination.display()
+                );
+                return Ok(ExitCode::SUCCESS);
+            }
+            std::fs::write(&destination, &bytes)
+                .map_err(|e| format!("could not write {}: {e}", destination.display()))?;
+            println!(
+                "extracted {} bytes of cover art to {}",
+                bytes.len(),
+                destination.display()
             );
             Ok(ExitCode::SUCCESS)
         }

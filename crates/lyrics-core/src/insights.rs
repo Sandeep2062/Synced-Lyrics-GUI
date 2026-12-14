@@ -37,6 +37,35 @@ pub struct ListeningInsights {
     pub unplayed_albums: Vec<String>,
 }
 
+/// Per-day play counts for the last `days` days ending today (UTC),
+/// zero-filled, oldest first. Each entry is `(day_number, plays)` where
+/// `day_number = unix_ts / 86400` — the same bucketing insights use for
+/// streaks. Powers the listening-activity sparkline/heatmap.
+pub fn daily_play_counts(
+    play_events: &[(String, i64)],
+    now_unix: i64,
+    days: usize,
+) -> Vec<(i64, i32)> {
+    if days == 0 {
+        return Vec::new();
+    }
+    let today = now_unix.div_euclid(86_400);
+    let start = today - days as i64 + 1;
+    let mut counts: HashMap<i64, i32> = HashMap::new();
+    for (_, played_at) in play_events {
+        let day = played_at.div_euclid(86_400);
+        if (start..=today).contains(&day) {
+            *counts.entry(day).or_default() += 1;
+        }
+    }
+    (start..=today).map(|day| (day, counts.get(&day).copied().unwrap_or(0))).collect()
+}
+
+/// Total plays on the busiest day in a `(day, count)` series (0 when empty).
+pub fn busiest_day(series: &[(i64, i32)]) -> i32 {
+    series.iter().map(|(_, count)| *count).max().unwrap_or(0)
+}
+
 fn top_ranked(
     counts: &HashMap<String, i64>,
     detail_of: &dyn Fn(&str) -> String,
@@ -233,5 +262,24 @@ mod tests {
         assert_eq!(insights.top_artists[0].label, "Band");
         // duration 180s × 3 plays / 60 = 9 minutes.
         assert!((insights.estimated_minutes - 9.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn daily_counts_are_zero_filled_and_windowed() {
+        let now = 200 * 86_400 + 3600;
+        let events = vec![
+            ("/a.flac".to_string(), now),
+            ("/a.flac".to_string(), now - 86_400),
+            ("/b.flac".to_string(), now - 86_400),
+            ("/c.flac".to_string(), now - 30 * 86_400), // outside a 7-day window
+        ];
+        let week = daily_play_counts(&events, now, 7);
+        assert_eq!(week.len(), 7);
+        assert_eq!(week.first().map(|d| d.0), Some(200 - 6));
+        assert_eq!(week.last().map(|d| d.1), Some(1));
+        assert_eq!(week[5].1, 2);
+        assert_eq!(busiest_day(&week), 2);
+        assert_eq!(busiest_day(&[]), 0);
+        assert!(daily_play_counts(&events, now, 0).is_empty());
     }
 }

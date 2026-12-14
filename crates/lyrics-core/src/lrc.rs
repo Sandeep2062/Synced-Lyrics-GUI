@@ -834,9 +834,42 @@ pub fn audit_lrc(
             }
         }
     } else {
-        // Fall back to heuristics only if no reference exists, and mark that as low-confidence.
+        // No reference lyrics: first try the file against itself. In a
+        // well-formed enhanced LRC each line's first word starts at (or
+        // just after) the line timestamp; a constant gap across many
+        // lines means the line tags were shifted relative to the word
+        // tags (or vice versa). This needs no audio and no reference.
         let lines = parse_lines(text);
         let meta = parse_metadata(text);
+        let mut word_line_diffs: Vec<f64> = lines
+            .iter()
+            .filter_map(|line| {
+                line.words
+                    .first()
+                    .map(|word| word.timestamp_seconds - line.timestamp_seconds)
+            })
+            .collect();
+        let mut word_line_offset = None;
+        if word_line_diffs.len() >= 4 {
+            word_line_diffs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
+            let mid = word_line_diffs.len() / 2;
+            let median = if word_line_diffs.len() % 2 == 0 {
+                (word_line_diffs[mid - 1] + word_line_diffs[mid]) / 2.0
+            } else {
+                word_line_diffs[mid]
+            };
+            let q1 = word_line_diffs[word_line_diffs.len() / 4];
+            let q3 = word_line_diffs[word_line_diffs.len() * 3 / 4];
+            let spread = (q3 - q1).abs();
+            if spread <= 0.6 && median.abs() > 0.5 {
+                word_line_offset = Some(median);
+            }
+        }
+        if let Some(offset) = word_line_offset {
+            estimated_offset_seconds = Some(offset);
+            issues.push(LrcIssue::Offset(offset));
+        }
+        // Heuristics below only run when the self-check found nothing.
 
         // Heuristic 1: first line starts before 0 (e.g. unadjusted raw timestamp minus offset < -0.5s)
         let mut first_starts_before_zero = false;
@@ -868,19 +901,21 @@ pub fn audit_lrc(
             }
         }
 
-        if first_starts_before_zero {
-            if let Some(offset) = est_heuristic_offset {
+        if word_line_offset.is_none() {
+            if first_starts_before_zero {
+                if let Some(offset) = est_heuristic_offset {
+                    if offset.abs() > 0.5 {
+                        estimated_offset_seconds = Some(offset);
+                        issues.push(LrcIssue::Offset(offset));
+                        low_confidence_offset = true;
+                    }
+                }
+            } else if let Some(offset) = intro_silence_offset {
                 if offset.abs() > 0.5 {
                     estimated_offset_seconds = Some(offset);
                     issues.push(LrcIssue::Offset(offset));
                     low_confidence_offset = true;
                 }
-            }
-        } else if let Some(offset) = intro_silence_offset {
-            if offset.abs() > 0.5 {
-                estimated_offset_seconds = Some(offset);
-                issues.push(LrcIssue::Offset(offset));
-                low_confidence_offset = true;
             }
         }
     }
@@ -1721,6 +1756,38 @@ mod tests {
             "[00:00.00]<00:00.00>Blinding<00:00.52> <00:01.04>Lights<00:01.56> <00:02.08>-\n\
              [00:04.69]<00:04.69>I've<00:04.99> been"
         );
+    }
+
+    #[test]
+    fn audit_detects_systematic_word_vs_line_shift() {
+        // Line tags sit 1.5 s before every first word tag: the lines
+        // were written shifted. No reference candidates needed.
+        let shifted = "[00:01.00]<00:02.50>one <00:03.00>two\n\
+            [00:05.00]<00:06.50>three <00:07.00>four\n\
+            [00:09.00]<00:10.50>five <00:11.00>six\n\
+            [00:13.00]<00:14.50>seven <00:15.00>eight";
+        let report = audit_lrc(shifted, Some(30.0), "Song", &[]);
+        let estimated = report
+            .estimated_offset_seconds
+            .expect("shifted word/line timings estimate an offset");
+        assert!((estimated - 1.5).abs() < 0.01, "got {estimated}");
+        assert!(report.issues.iter().any(|i| matches!(i, LrcIssue::Offset(_))));
+
+        // Aligned word timings produce no estimate.
+        let aligned = "[00:01.00]<00:01.00>one <00:01.50>two\n\
+            [00:05.00]<00:05.00>three <00:05.50>four\n\
+            [00:09.00]<00:09.00>five <00:09.50>six\n\
+            [00:13.00]<00:13.00>seven <00:13.50>eight";
+        let report = audit_lrc(aligned, Some(30.0), "Song", &[]);
+        assert_eq!(report.estimated_offset_seconds, None);
+
+        // Wildly inconsistent gaps (spread too wide) are not a shift.
+        let scattered = "[00:01.00]<00:01.50>one <00:02.00>two\n\
+            [00:05.00]<00:07.00>three <00:07.50>four\n\
+            [00:09.00]<00:15.00>five <00:15.50>six\n\
+            [00:13.00]<00:13.20>seven <00:13.70>eight";
+        let report = audit_lrc(scattered, Some(30.0), "Song", &[]);
+        assert_eq!(report.estimated_offset_seconds, None);
     }
 
     #[test]

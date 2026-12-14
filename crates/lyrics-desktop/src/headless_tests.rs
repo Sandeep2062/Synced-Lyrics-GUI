@@ -561,10 +561,48 @@ fn run_test_batch_download_modal_lifecycle() {
     h.window.invoke_batch_pause_resume();
     assert!(!h.window.get_batch_is_paused());
 
-    // Stop
+    // Stop: the bar must NOT jump to 100% and the summary must say
+    // "stopped", not "completed" — the worker publishes the true
+    // processed fraction when it winds down.
     h.window.invoke_batch_stop();
     assert!(!h.window.get_batch_is_running());
     assert!(h.window.get_batch_is_finished());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let settled = |text: &str| {
+        let t = text.to_lowercase();
+        t.contains("stopped") || t.contains("completed")
+    };
+    while std::time::Instant::now() < deadline && !settled(&h.window.get_batch_current_track()) {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let current = h.window.get_batch_current_track().to_lowercase();
+    assert!(
+        settled(&current),
+        "the run settles into a stopped/completed report, got: {current}"
+    );
+    // The bar and its "done / total" text must agree — a forced 100%
+    // beside "0 / 1" is exactly the bug this guards.
+    let text = h.window.get_batch_progress_text().to_string();
+    let (done, total): (f32, f32) = {
+        let parts: Vec<f32> = text
+            .split('/')
+            .map(|p| p.trim().parse::<f32>().unwrap_or(0.0))
+            .collect();
+        (parts.first().copied().unwrap_or(0.0), parts.get(1).copied().unwrap_or(0.0))
+    };
+    let expect = if total > 0.0 { done / total } else { 0.0 };
+    let progress = h.window.get_batch_progress();
+    assert!(
+        (progress - expect).abs() < 0.001,
+        "progress {progress} must equal the reported fraction {expect} (text: {text})"
+    );
+    if current.contains("stopped") {
+        assert_ne!(
+            h.window.get_batch_phase_text().to_lowercase().contains("complete:"),
+            true,
+            "a stopped run must not claim 'complete' in its phase line"
+        );
+    }
 
     // Close
     h.window.invoke_batch_close();
@@ -2197,6 +2235,19 @@ fn run_test_favorite_heart_workflow() {
         track_a.audio_path.as_str(),
         "play-by-path actually starts the picked song"
     );
+
+    // Radio toggle flips both mirrors (player-bar pill + AppState the
+    // auto-advance reads); the settings write happens on a worker.
+    let before = h.window.get_radio_mode();
+    h.window.invoke_toggle_radio();
+    assert_eq!(h.window.get_radio_mode(), !before, "pill reflects the toggle");
+    assert_eq!(
+        h.app_state.lock().unwrap().radio_mode,
+        !before,
+        "AppState mirrors the toggle for auto-advance"
+    );
+    h.window.invoke_toggle_radio();
+    assert_eq!(h.window.get_radio_mode(), before, "toggling again restores");
 }
 
 /// Drives the Lyrics Editor end to end: both modes, every line action, the mode

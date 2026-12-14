@@ -115,6 +115,11 @@ pub struct AppSettings {
     /// and then organized with the tag editor's organizer. Empty = off.
     #[serde(default)]
     pub inbox_dir: String,
+    /// Auto-continue radio: when playback reaches the end of the queue /
+    /// filtered list, keep playing similar tracks (same artist/genre/
+    /// decade, highly rated) instead of stopping. Default off.
+    #[serde(default)]
+    pub radio_mode: bool,
 }
 
 fn default_translation_lang() -> String {
@@ -168,6 +173,7 @@ impl Default for AppSettings {
             watch_auto_covers: false,
             watch_auto_loudness: false,
             inbox_dir: String::new(),
+            radio_mode: false,
         }
     }
 }

@@ -76,7 +76,9 @@ pub use identify::{
     rank_lrclib_candidates, track_needs_identification, FilenamePattern, IdentificationSuggestion,
     ParsedFilename, TagWriteError,
 };
-pub use insights::{compute_insights, InsightRank, ListeningInsights};
+pub use insights::{
+    busiest_day, compute_insights, daily_play_counts, InsightRank, ListeningInsights,
+};
 pub use loudness::{
     measure_album_loudness, measure_loudness, measure_loudness_detailed, LoudnessMeasurement,
 };
@@ -121,7 +123,7 @@ pub use scanner::{
     scan_directory_incremental_with_backfill, scan_directory_incremental_with_progress,
     IncrementalScanResult, ScanError, ScanSummary,
 };
-pub use smart::{evaluate_smart, track_matches_smart, SmartRules};
+pub use smart::{evaluate_smart, radio_candidates, track_matches_smart, SmartRules};
 pub use tag_health::{
     apply_tag_health_patch, audit_tag_health, load_tag_health_inputs, TagHealthCategory,
     TagHealthInput, TagHealthIssue, TagHealthStats,
@@ -137,6 +139,7 @@ pub use tags::{
     optimize_cover_bytes, optimize_embedded_cover, parse_number_pair, parse_year,
     plan_batch_rename, plan_musicbrainz_release, prune_tag_snapshots, read_cover_bytes,
     read_cover_image, read_replay_gain, read_tags, rename_audio_file, render_filename_template,
+    sniff_image_mime,
     replace_embedded_cover, restore_tag_snapshot, save_rename_undo, search_musicbrainz_releases,
     snapshot_dirs, tag_export_rows, tags_to_csv, tags_to_json, write_replay_gain, write_tags,
     write_tags_patch, AcoustIdMatch, AudioTags, BatchRenameItem, ContentDuplicateGroup,
