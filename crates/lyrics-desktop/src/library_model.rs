@@ -1067,10 +1067,13 @@ pub(crate) fn refresh_recent_strip(window: &MainWindow, state: &AppState, art_lo
                 artist: track.artist.clone().into(),
                 cover: cover.unwrap_or_default(),
                 has_cover,
+                // Recents without a history row yet are in-session plays
+                // whose DB write is still in flight — by definition the
+                // freshest, so label them as such rather than blank.
                 when: last_played
                     .get(&track.audio_path)
                     .map(|&ts| format_relative_time(ts))
-                    .unwrap_or_default()
+                    .unwrap_or_else(|| "just now".to_string())
                     .into(),
                 plays: state
                     .play_counts
