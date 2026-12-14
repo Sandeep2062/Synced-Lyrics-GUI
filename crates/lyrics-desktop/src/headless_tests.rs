@@ -2156,51 +2156,45 @@ fn run_test_favorite_heart_workflow() {
         "the cleared rating persists in the database"
     );
 
-    // Recently played strip: after playing A then B (in this workflow),
-    // recents are distinct, newest first, and a card click (play by path)
-    // brings that song to the front again.
-    let recent_paths: Vec<String> = (0..h.window.get_recent_tracks().row_count())
+    // Recently played strip: distinct songs, newest first, and a card
+    // click (play by path) starts that song. Recents are seeded directly
+    // (headless CI has no audio device, so the played_ok path that bumps
+    // recents in-session never fires there); the strip builder itself is
+    // what is exercised here.
+    {
+        let mut state = h.app_state.lock().unwrap();
+        crate::library_model::note_track_played(&mut state, &track_a.audio_path);
+        crate::library_model::note_track_played(&mut state, &track_b.audio_path);
+        crate::library_model::refresh_recent_strip(&h.window, &state, &h.art_loader);
+    }
+    let recent_rows: Vec<(String, String)> = (0..h.window.get_recent_tracks().row_count())
         .filter_map(|i| {
             h.window
                 .get_recent_tracks()
                 .row_data(i)
-                .map(|r| r.path.to_string())
+                .map(|r| (r.path.to_string(), r.when.to_string()))
         })
         .collect();
-    assert!(
-        recent_paths.len() >= 2,
-        "the strip lists the played songs (got {recent_paths:?})"
+    assert_eq!(
+        recent_rows.len(),
+        2,
+        "the strip lists both played songs (got {recent_rows:?})"
     );
     assert_eq!(
-        recent_paths[0], track_a.audio_path,
+        recent_rows[0].0, track_b.audio_path,
         "the most recently played song leads the strip"
     );
-    let mut deduped = recent_paths.clone();
-    deduped.dedup();
-    assert_eq!(
-        deduped.len(),
-        recent_paths.len(),
-        "each song appears once in the strip"
+    assert!(
+        !recent_rows[0].1.is_empty(),
+        "cards carry a relative-time label"
     );
 
+    // Playing a strip card by path re-stamps the now-playing state.
     h.window
-        .invoke_play_by_path(track_b.audio_path.clone().into());
-    let recent_paths: Vec<String> = (0..h.window.get_recent_tracks().row_count())
-        .filter_map(|i| {
-            h.window
-                .get_recent_tracks()
-                .row_data(i)
-                .map(|r| r.path.to_string())
-        })
-        .collect();
-    assert_eq!(
-        recent_paths.first().map(String::as_str),
-        Some(track_b.audio_path.as_str()),
-        "playing a strip card moves it to the front"
-    );
+        .invoke_play_by_path(track_a.audio_path.clone().into());
     assert_eq!(
         h.window.get_playing_path().as_str(),
-        track_b.audio_path.as_str(),
+        track_a.audio_path.as_str(),
         "play-by-path actually starts the picked song"
     );
 }
