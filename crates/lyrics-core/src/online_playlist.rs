@@ -65,7 +65,7 @@ fn json_string(value: &serde_json::Value, keys: &[&str]) -> String {
             })
             .collect::<Vec<_>>()
             .join(", "),
-        Some(other) => json_string(other, &["name"]).replace("", ""),
+        Some(other) => json_string(other, &["name"]),
         None => String::new(),
     }
 }
