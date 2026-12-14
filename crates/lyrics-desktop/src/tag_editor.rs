@@ -26,7 +26,7 @@ use lyrics_core::{
     lookup_musicbrainz_match, measure_album_loudness, measure_loudness_detailed, optimize_embedded_cover,
     parse_filename, parse_number_pair, parse_year, plan_batch_rename, plan_musicbrainz_release,
     plan_organize, prune_tag_snapshots, read_cover_image, read_replay_gain, read_tags,
-    rename_audio_file, render_filename_template, replace_embedded_cover, restore_tag_snapshot,
+    rename_audio_file, render_filename_template, restore_tag_snapshot,
     save_rename_undo, search_musicbrainz_releases, write_replay_gain, write_tags,
     write_tags_patch, AcoustIdMatch, AudioTags, BatchRenameItem, CoverAction, CoverCandidate,
     FingerprintRecord, LyricsStatus, MusicBrainzMatch, MusicBrainzReleaseLocalTrack,
