@@ -2107,7 +2107,12 @@ fn run_test_favorite_heart_workflow() {
     // ★ Rated filter (index 10) shows only rated tracks.
     h.window.invoke_filter_changed(10);
     let listed: Vec<String> = (0..h.window.get_tracks().row_count())
-        .filter_map(|i| h.window.get_tracks().row_data(i).map(|r| r.path.to_string()))
+        .filter_map(|i| {
+            h.window
+                .get_tracks()
+                .row_data(i)
+                .map(|r| r.path.to_string())
+        })
         .collect();
     assert_eq!(listed.len(), 2, "both tracks are rated, so both list");
     h.window.invoke_filter_changed(0);
@@ -2128,7 +2133,11 @@ fn run_test_favorite_heart_workflow() {
     // Clearing works: player-bar stars update too.
     h.window.invoke_play_track(row_a_reloaded);
     h.window.invoke_set_current_rating(0);
-    assert_eq!(h.window.get_current_rating(), 0, "clearing empties the stars");
+    assert_eq!(
+        h.window.get_current_rating(),
+        0,
+        "clearing empties the stars"
+    );
     assert_eq!(
         h.window
             .get_tracks()
@@ -2139,7 +2148,10 @@ fn run_test_favorite_heart_workflow() {
         "the row clears as well"
     );
     assert_eq!(
-        open_database().unwrap().rating_of(&track_a.audio_path).unwrap(),
+        open_database()
+            .unwrap()
+            .rating_of(&track_a.audio_path)
+            .unwrap(),
         0,
         "the cleared rating persists in the database"
     );
@@ -2148,7 +2160,12 @@ fn run_test_favorite_heart_workflow() {
     // recents are distinct, newest first, and a card click (play by path)
     // brings that song to the front again.
     let recent_paths: Vec<String> = (0..h.window.get_recent_tracks().row_count())
-        .filter_map(|i| h.window.get_recent_tracks().row_data(i).map(|r| r.path.to_string()))
+        .filter_map(|i| {
+            h.window
+                .get_recent_tracks()
+                .row_data(i)
+                .map(|r| r.path.to_string())
+        })
         .collect();
     assert!(
         recent_paths.len() >= 2,
@@ -2166,9 +2183,15 @@ fn run_test_favorite_heart_workflow() {
         "each song appears once in the strip"
     );
 
-    h.window.invoke_play_by_path(track_b.audio_path.clone().into());
+    h.window
+        .invoke_play_by_path(track_b.audio_path.clone().into());
     let recent_paths: Vec<String> = (0..h.window.get_recent_tracks().row_count())
-        .filter_map(|i| h.window.get_recent_tracks().row_data(i).map(|r| r.path.to_string()))
+        .filter_map(|i| {
+            h.window
+                .get_recent_tracks()
+                .row_data(i)
+                .map(|r| r.path.to_string())
+        })
         .collect();
     assert_eq!(
         recent_paths.first().map(String::as_str),

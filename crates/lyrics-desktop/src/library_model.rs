@@ -302,12 +302,7 @@ impl AppState {
                                 .is_some_and(|kbps| kbps >= 800)
                     }
                     // 10 = ★ Rated (any star rating).
-                    10 => self
-                        .ratings
-                        .get(&track.audio_path)
-                        .copied()
-                        .unwrap_or(0)
-                        > 0,
+                    10 => self.ratings.get(&track.audio_path).copied().unwrap_or(0) > 0,
                     _ => true,
                 }
             })
@@ -1037,11 +1032,7 @@ pub(crate) fn format_relative_time(ts: i64) -> String {
 /// recents that are still in the library, newest first, capped at 12.
 /// Called on every library load and after each play (via
 /// `note_track_played` callers) so the strip never goes stale.
-pub(crate) fn refresh_recent_strip(
-    window: &MainWindow,
-    state: &AppState,
-    art_loader: &ArtLoader,
-) {
+pub(crate) fn refresh_recent_strip(window: &MainWindow, state: &AppState, art_loader: &ArtLoader) {
     // Last-play timestamp per path (play_events is newest-first history).
     let last_played: HashMap<String, i64> = {
         let db = open_database().ok();

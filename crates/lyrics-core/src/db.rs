@@ -721,9 +721,9 @@ impl LibraryDb {
 
     /// Every rated path → stars, for the UI row models and smart rules.
     pub fn ratings_map(&self) -> Result<std::collections::HashMap<String, i32>, RepositoryError> {
-        let mut statement =
-            self.connection
-                .prepare("SELECT audio_path, rating FROM ratings")?;
+        let mut statement = self
+            .connection
+            .prepare("SELECT audio_path, rating FROM ratings")?;
         let rows = statement
             .query_map([], |row| {
                 Ok((row.get::<_, String>(0)?, row.get::<_, i32>(1)?))
