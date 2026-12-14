@@ -22,6 +22,8 @@ export component ArtistsView inherits Rectangle {
     callback select-artist(int);
     callback download-artist(int);
     callback play-track(int);
+    callback edit-artist-tags(int);
+    callback edit-artist-track-tags(int);
 
     background: Theme.bg-primary;
 
@@ -151,6 +153,28 @@ export component ArtistsView inherits Rectangle {
 
                     VerticalLayout {
                         alignment: center;
+                        spacing: 8px;
+                        Rectangle {
+                            width: 190px;
+                            height: 36px;
+                            border-radius: 18px;
+                            background: ae_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.stroke-strong;
+                            animate background { duration: Theme.motion-fast; easing: ease-out; }
+                            HorizontalLayout {
+                                alignment: center;
+                                spacing: 7px;
+                                Text {
+                                    text: "Edit Tags (Artist)";
+                                    color: Theme.text-primary;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            ae_ta := TouchArea { mouse-cursor: pointer; clicked => { root.edit-artist-tags(root.selected-artist-index); } }
+                        }
                         Rectangle {
                             width: 190px;
                             height: 36px;
@@ -253,6 +277,16 @@ export component ArtistsView inherits Rectangle {
                                 width: 100px;
                                 alignment: center;
                                 StatusPill { status: track.status; }
+                            }
+
+                            IconButton {
+                                icon: @image-url("../assets/tag.svg");
+                                tooltip: "Edit tags";
+                                button-size: 30px;
+                                icon-size: 13px;
+                                icon-color: Theme.text-muted;
+                                hover-border: Theme.stroke-strong;
+                                clicked => { root.edit-artist-track-tags(idx); }
                             }
 
                             IconButton {

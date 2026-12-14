@@ -101,6 +101,48 @@ pub struct DuplicateGroup {
     pub extras: Vec<String>,
 }
 
+/// One cached Chromaprint fingerprint + AcoustID identification result.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FingerprintRecord {
+    pub audio_path: String,
+    pub fingerprint: String,
+    pub duration_secs: u32,
+    pub acoustid_id: String,
+    pub recording_id: String,
+    pub match_title: String,
+    pub match_artist: String,
+    pub score: f64,
+    pub checked_at: i64,
+}
+
+impl FingerprintRecord {
+    /// Why this fingerprint disagrees with the track's tags, if it does:
+    /// a confident AcoustID match (score ≥ 0.8) whose title or artist
+    /// doesn't normalize to the tagged values.
+    pub fn mismatch_reason(&self, track: &Track) -> Option<String> {
+        if self.score < 0.8 || self.match_title.trim().is_empty() {
+            return None;
+        }
+        let title_differs = crate::matching::normalize_title(&self.match_title)
+            != crate::matching::normalize_title(&track.title);
+        let artist_differs = !self.match_artist.trim().is_empty()
+            && crate::matching::normalize_title(&self.match_artist)
+                != crate::matching::normalize_title(&track.artist);
+        if title_differs || artist_differs {
+            Some(format!(
+                "Fingerprint matches '{} — {}' (AcoustID {}%) but tags say '{} — {}'",
+                self.match_artist,
+                self.match_title,
+                (self.score * 100.0).round() as i32,
+                track.artist,
+                track.title
+            ))
+        } else {
+            None
+        }
+    }
+}
+
 /// Result for one resolved (or planned, in dry-run) duplicate group.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DuplicateResolution {
@@ -308,6 +350,10 @@ impl LibraryDb {
             let _ = self
                 .connection
                 .execute("DELETE FROM favorites WHERE audio_path = ?1", params![path]);
+            let _ = self.connection.execute(
+                "DELETE FROM fingerprints WHERE audio_path = ?1",
+                params![path],
+            );
         }
         Ok(())
     }
@@ -834,6 +880,64 @@ impl LibraryDb {
         Ok(())
     }
 
+    /// Cache one fingerprint identification (or a bare fingerprint with
+    /// no AcoustID match yet — empty match fields).
+    pub fn upsert_fingerprint(&self, record: &FingerprintRecord) -> Result<(), RepositoryError> {
+        self.connection.execute(
+            "INSERT INTO fingerprints (audio_path, fingerprint, duration_secs, acoustid_id, recording_id, match_title, match_artist, score, checked_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(audio_path) DO UPDATE SET
+                 fingerprint = excluded.fingerprint,
+                 duration_secs = excluded.duration_secs,
+                 acoustid_id = excluded.acoustid_id,
+                 recording_id = excluded.recording_id,
+                 match_title = excluded.match_title,
+                 match_artist = excluded.match_artist,
+                 score = excluded.score,
+                 checked_at = excluded.checked_at",
+            params![
+                record.audio_path,
+                record.fingerprint,
+                record.duration_secs,
+                record.acoustid_id,
+                record.recording_id,
+                record.match_title,
+                record.match_artist,
+                record.score,
+                record.checked_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Every cached fingerprint record, keyed by audio path.
+    pub fn fingerprint_map(
+        &self,
+    ) -> Result<std::collections::HashMap<String, FingerprintRecord>, RepositoryError> {
+        let mut statement = self.connection.prepare(
+            "SELECT audio_path, fingerprint, duration_secs, acoustid_id, recording_id, match_title, match_artist, score, checked_at FROM fingerprints",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(FingerprintRecord {
+                audio_path: row.get(0)?,
+                fingerprint: row.get(1)?,
+                duration_secs: row.get(2)?,
+                acoustid_id: row.get(3)?,
+                recording_id: row.get(4)?,
+                match_title: row.get(5)?,
+                match_artist: row.get(6)?,
+                score: row.get(7)?,
+                checked_at: row.get(8)?,
+            })
+        })?;
+        let mut map = std::collections::HashMap::new();
+        for row in rows {
+            let record = row?;
+            map.insert(record.audio_path.clone(), record);
+        }
+        Ok(map)
+    }
+
     pub fn queue_remove(&self, audio_path: &str) -> Result<(), RepositoryError> {
         self.connection.execute(
             "DELETE FROM queue_items WHERE audio_path = ?1",
@@ -898,14 +1002,16 @@ impl LibraryDb {
             if copies.len() < 2 {
                 continue;
             }
+            // Keeper first: highest bitrate wins (then largest file, best
+            // container, lyrics present) — the duplicates cleanup promise.
             copies.sort_by(|a, b| {
                 let score = |t: &Track| {
                     let meta = metadata.get(&t.audio_path);
                     (
-                        ext_rank(&t.audio_path),
-                        status_rank(t.status),
                         meta.and_then(|m| m.bitrate_kbps).unwrap_or(0),
                         meta.and_then(|m| m.file_size_bytes).unwrap_or(0),
+                        ext_rank(&t.audio_path),
+                        status_rank(t.status),
                     )
                 };
                 score(b).cmp(&score(a))
@@ -1004,6 +1110,74 @@ impl LibraryDb {
             }
         }
         Ok(resolutions)
+    }
+
+    /// Move fingerprint-duplicate extras into `_Duplicates` folders (same
+    /// rules as `resolve_duplicates`: sidecars travel, DB rows are fixed
+    /// by deleting the old paths and rescanning the affected roots).
+    /// With `dry_run`, only the `(from, to)` plan is returned.
+    pub fn resolve_content_duplicates(
+        &self,
+        extras: &[String],
+        dry_run: bool,
+    ) -> Result<Vec<(String, String)>, RepositoryError> {
+        let registered = self.directories()?;
+        let mut moved: Vec<(String, String)> = Vec::new();
+        let mut moved_old_paths: Vec<String> = Vec::new();
+        let mut affected_roots: Vec<PathBuf> = Vec::new();
+        for extra in extras {
+            let src = PathBuf::from(extra);
+            let (root_dir, rel) = match registered
+                .iter()
+                .filter_map(|dir| {
+                    src.strip_prefix(dir)
+                        .ok()
+                        .map(|rel| (PathBuf::from(dir), rel.to_path_buf()))
+                })
+                .max_by_key(|(dir, _)| dir.as_os_str().len())
+            {
+                Some(pair) => pair,
+                None => (
+                    src.parent()
+                        .and_then(|p| p.parent())
+                        .map(Path::to_path_buf)
+                        .unwrap_or_else(|| PathBuf::from(".")),
+                    PathBuf::from(src.file_name().unwrap_or_default()),
+                ),
+            };
+            let dest = root_dir.join("_Duplicates").join(&rel);
+            if !dry_run {
+                if let Some(parent) = dest.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                move_file(&src, &dest)?;
+                if let Ok(Some(track)) = self.track(&src.to_string_lossy()) {
+                    let sidecar = PathBuf::from(&track.lrc_path);
+                    if sidecar.is_file() {
+                        let sidecar_dest =
+                            dest.with_extension(sidecar.extension().unwrap_or_default());
+                        let _ = move_file(&sidecar, &sidecar_dest);
+                    }
+                }
+                moved_old_paths.push(extra.clone());
+                if !affected_roots.contains(&root_dir) {
+                    affected_roots.push(root_dir);
+                }
+            }
+            moved.push((extra.clone(), dest.to_string_lossy().into_owned()));
+        }
+        if !dry_run && !moved_old_paths.is_empty() {
+            self.delete_tracks(&moved_old_paths)?;
+            let existing = self.get_tracks_map()?;
+            for root in &affected_roots {
+                if let Ok(result) =
+                    crate::scanner::scan_directory_incremental(root, Some(&existing))
+                {
+                    self.upsert_scan(&result.changed_tracks, &result.metadata)?;
+                }
+            }
+        }
+        Ok(moved)
     }
 
     pub fn cached_lyrics(
@@ -1394,7 +1568,18 @@ impl LibraryDb {
                  updated_at INTEGER NOT NULL DEFAULT (unixepoch()),
                  UNIQUE(job_id, audio_path)
              );
-             CREATE INDEX IF NOT EXISTS idx_batch_job_items_job_status ON batch_job_items(job_id, status);",
+             CREATE INDEX IF NOT EXISTS idx_batch_job_items_job_status ON batch_job_items(job_id, status);
+             CREATE TABLE IF NOT EXISTS fingerprints (
+                 audio_path TEXT PRIMARY KEY,
+                 fingerprint TEXT NOT NULL,
+                 duration_secs INTEGER NOT NULL DEFAULT 0,
+                 acoustid_id TEXT NOT NULL DEFAULT '',
+                 recording_id TEXT NOT NULL DEFAULT '',
+                 match_title TEXT NOT NULL DEFAULT '',
+                 match_artist TEXT NOT NULL DEFAULT '',
+                 score REAL NOT NULL DEFAULT 0,
+                 checked_at INTEGER NOT NULL DEFAULT 0
+             );",
         )?;
 
         // Migration: add columns if they don't exist (safe for existing DBs)

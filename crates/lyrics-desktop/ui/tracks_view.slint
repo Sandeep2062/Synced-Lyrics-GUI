@@ -107,6 +107,9 @@ export component TracksView inherits Rectangle {
     callback add-to-queue(int);
     callback create-playlist-from-filter();
     callback resolve-duplicates();
+    callback export-library-tags();
+    callback undo-tag-changes();
+    callback identify-selected-acoustid();
     in-out property <[PlaylistData]> playlists: [];
     in-out property <int> selected-playlist: -1;
 
@@ -368,6 +371,110 @@ export component TracksView inherits Rectangle {
                 }
             }
 
+            // Export the whole library's tags (CSV/JSON) for audits/backups.
+            Rectangle {
+                height: 28px;
+                y: (parent.height - self.height) / 2;
+                background: export_btn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                border-radius: Theme.radius-sm;
+                border-width: 1px;
+                border-color: Theme.stroke-soft;
+                animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+                export_btn_ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.export-library-tags(); }
+                }
+                HorizontalLayout {
+                    padding-left: 11px;
+                    padding-right: 11px;
+                    spacing: 7px;
+                    alignment: center;
+                    cross-axis-alignment: center;
+                    Text {
+                        text: "⤓";
+                        color: Theme.text-dim;
+                        font-size: 12px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "Export Tags…";
+                        color: Theme.text-primary;
+                        font-size: 11px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // Undo the last batch tag change (snapshot restore), and
+            // fingerprint-identify the multi-selection via AcoustID.
+            Rectangle {
+                height: 28px;
+                y: (parent.height - self.height) / 2;
+                background: undo_btn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                border-radius: Theme.radius-sm;
+                border-width: 1px;
+                border-color: Theme.stroke-soft;
+                animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+                undo_btn_ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.undo-tag-changes(); }
+                }
+                HorizontalLayout {
+                    padding-left: 11px;
+                    padding-right: 11px;
+                    spacing: 7px;
+                    alignment: center;
+                    cross-axis-alignment: center;
+                    Text {
+                        text: "↩";
+                        color: Theme.text-dim;
+                        font-size: 12px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: "Undo Tags";
+                        color: Theme.text-primary;
+                        font-size: 11px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 28px;
+                y: (parent.height - self.height) / 2;
+                background: ident_btn_ta.has-hover ? Theme.accent-violet-soft : Theme.bg-card;
+                border-radius: Theme.radius-sm;
+                border-width: 1px;
+                border-color: Theme.accent-violet;
+                animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+                ident_btn_ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.identify-selected-acoustid(); }
+                }
+                HorizontalLayout {
+                    padding-left: 11px;
+                    padding-right: 11px;
+                    spacing: 7px;
+                    alignment: center;
+                    cross-axis-alignment: center;
+                    Text {
+                        text: "Identify (AcoustID)…";
+                        color: Theme.accent-violet;
+                        font-size: 11px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
             // Summary pill. Capped so a long summary elides instead of pushing
             // into the Sort/Source group at the 960px minimum width.
             if root.summary != "": Rectangle {
@@ -413,7 +520,7 @@ export component TracksView inherits Rectangle {
                 cross-axis-alignment: center;
 
                 Text {
-                    text: "Same recording in multiple copies — resolving moves extras into _Duplicates folders (keeper stays).";
+                    text: "Same recording in multiple copies — preview first; confirming keeps the highest-bitrate copy and moves extras into _Duplicates folders.";
                     color: Theme.text-muted;
                     font-size: 11px;
                     vertical-alignment: center;

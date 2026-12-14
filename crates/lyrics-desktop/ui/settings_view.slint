@@ -208,6 +208,7 @@ export component SettingsView inherits Rectangle {
     in-out property <string> lrclib-url: "https://lrclib.net";
     in-out property <string> musixmatch-key: "";
     in-out property <string> genius-token: "";
+    in-out property <string> acoustid-key: "";
 
     in-out property <bool> enable-lrclib: true;
     in-out property <bool> enable-musixmatch: true;
@@ -741,6 +742,16 @@ export component SettingsView inherits Rectangle {
                         TextField {
                             placeholder: "Leave empty to use the public Genius web search";
                             text <=> root.genius-token;
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text { text: "AcoustID API Key (fingerprint identification, optional)"; color: Theme.text-muted; font-size: 12px; }
+                        TextField {
+                            password: true;
+                            placeholder: "Free key from acoustid.org — enables Identify by fingerprint in the tag editor";
+                            text <=> root.acoustid-key;
                         }
                     }
 

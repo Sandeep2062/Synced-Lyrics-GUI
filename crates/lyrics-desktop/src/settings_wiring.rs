@@ -197,9 +197,10 @@ pub(crate) fn build_diagnostics_report() -> String {
     .collect();
     out.push_str(&format!("Providers enabled: {}\n", enabled.join(", ")));
     out.push_str(&format!(
-        "Musixmatch key configured: {} · Genius token configured: {}\n",
+        "Musixmatch key configured: {} · Genius token configured: {} · AcoustID key configured: {}\n",
         !settings.musixmatch_api_key.trim().is_empty(),
         !settings.genius_api_token.trim().is_empty(),
+        !settings.acoustid_api_key.trim().is_empty(),
     ));
     out.push_str(&format!(
         "Prefer word-sync: {} · Lyrics cache period (retry_days): {} · Backup before overwrite: {} · Embed in tags: {} · Scan on startup: {}\n",
@@ -264,6 +265,7 @@ pub(crate) fn apply_settings_to_ui(window: &MainWindow, settings: &AppSettings) 
     window.set_settings_enable_lrclib(settings.lrclib_enabled);
     window.set_settings_enable_musixmatch(settings.musixmatch_enabled);
     window.set_settings_musixmatch_key(settings.musixmatch_api_key.clone().into());
+    window.set_settings_acoustid_key(settings.acoustid_api_key.clone().into());
     window.set_settings_enable_netease(settings.netease_enabled);
     window.set_settings_enable_megalobiz(settings.megalobiz_enabled);
     window.set_settings_enable_genius(settings.genius_enabled);
@@ -541,6 +543,7 @@ pub(crate) fn wire_settings_and_updates(window: &MainWindow) {
                 unison_enabled: w.get_settings_enable_unison(),
                 qqmusic_enabled: w.get_settings_enable_qqmusic(),
                 genius_api_token: w.get_settings_genius_token().to_string(),
+                acoustid_api_key: w.get_settings_acoustid_key().to_string(),
                 lrclib_base_url: w.get_settings_lrclib_url().to_string(),
                 request_interval_secs: w.get_settings_request_interval() as f64,
                 retry_days: match w.get_settings_cache_period_idx() {

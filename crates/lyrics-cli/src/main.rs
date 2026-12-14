@@ -16,20 +16,24 @@
 //! backup/restore (library database safety). Playback and the interactive
 //! editor remain GUI-only by design.
 
+#[allow(unused_imports)] // content_duplicate_groups is currently test-only
 use lyrics_core::{
     app_data_dir, app_log_path, apply_offset_tag, apply_offset_to_lrc, apply_tag_patch,
     apply_tag_suggestion, clear_embedded_lyrics, collect_all_candidates_with_preference,
-    compute_health_summary, download_track_dry_run, download_track_with_options,
-    embed_lyrics_in_audio_tags, embedded_lyrics, fetch_cover_art, format_number_pair,
-    identify_track, library_db_path, load_settings, measure_loudness, panic_log_path, parse_m3u,
+    compute_health_summary, content_duplicate_groups, delete_tag_snapshot, download_track_dry_run,
+    download_track_with_options, embed_lyrics_in_audio_tags, embed_sidecar_lyrics, embedded_lyrics,
+    extract_embedded_lyrics_to_sidecar, fetch_cover_art, format_number_pair, identify_track,
+    latest_tag_snapshot, library_db_path, load_settings, load_tag_snapshot, lookup_acoustid,
+    lookup_musicbrainz_match, measure_loudness, panic_log_path, parse_m3u,
     provider_quota_snapshots, read_cover_image, read_tags, read_tar, rename_audio_file,
-    render_filename_template, safe_arcname, save_settings, scan_audio_paths_incremental,
-    scan_directory_incremental, write_atomic_with_backup, write_m3u, write_tags, write_tar,
-    AmllProvider, AppSettings, BetterLyricsProvider, CoverAction, DownloadEvent, DownloadMode,
-    DownloadOptions, DownloadOutcome, GeniusProvider, HealthCategory, LibraryDb, LrclibProvider,
-    LrcmuxProvider, LyricsProvider, LyricsStatus, MegalobizProvider, MusixmatchProvider,
-    NeteaseProvider, ProviderLyrics, ProviderName, QqMusicProvider, ScoredCandidate, Track,
-    TrackMetadata, UnisonProvider,
+    render_filename_template, restore_tag_snapshot, safe_arcname, save_settings,
+    scan_audio_paths_incremental, scan_directory_incremental, tag_export_rows, tags_to_csv,
+    tags_to_json, write_atomic_with_backup, write_m3u, write_tags, write_tar, AmllProvider,
+    AppSettings, BetterLyricsProvider, CoverAction, DownloadEvent, DownloadMode, DownloadOptions,
+    DownloadOutcome, GeniusProvider, HealthCategory, LibraryDb, LrclibProvider, LrcmuxProvider,
+    LyricsProvider, LyricsStatus, MegalobizProvider, MusixmatchProvider, NeteaseProvider,
+    ProviderLyrics, ProviderName, QqMusicProvider, ScoredCandidate, Track, TrackMetadata,
+    UnisonProvider,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -56,6 +60,12 @@ COMMANDS:
   find [query...]            Search the library database (no scan)
   identify <file...>         Suggest corrected tags (--apply writes them)
   tags <audio-file>          Show audio tags, or edit them with --set/--cover
+                             (--acoustid/--musicbrainz identify, --extract-lyrics/
+                             --embed-lyrics move lyrics between tags and sidecar)
+  export-tags [--json] [--export <path>]
+                             Dump every library track's full tags as CSV (or JSON)
+  undo-tags                  Restore the newest tag snapshot (taken automatically
+                             before batch tag changes in the GUI)
   health [dir...]            Lyrics-health audit (--apply/--offset-only fix safe issues)
   show <audio-file>          Print a track's current lyrics (sidecar or embedded)
   write <audio-file>         Write lyrics from --lyrics-text/--lyrics-file/stdin
@@ -246,6 +256,10 @@ struct Cli {
     cover_path: Option<String>,
     remove_cover: bool,
     fetch_cover: bool,
+    acoustid_lookup: bool,
+    musicbrainz_lookup: bool,
+    extract_lyrics: bool,
+    embed_lyrics: bool,
     rename_template: Option<String>,
     by_folder: bool,
     dest: Option<String>,
@@ -292,6 +306,10 @@ impl Default for Cli {
             cover_path: None,
             remove_cover: false,
             fetch_cover: false,
+            acoustid_lookup: false,
+            musicbrainz_lookup: false,
+            extract_lyrics: false,
+            embed_lyrics: false,
             rename_template: None,
             by_folder: false,
             dest: None,
@@ -374,6 +392,10 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
             "--cover" => cli.cover_path = Some(take_value("--cover")?),
             "--remove-cover" => cli.remove_cover = true,
             "--fetch-cover" => cli.fetch_cover = true,
+            "--acoustid" => cli.acoustid_lookup = true,
+            "--musicbrainz" => cli.musicbrainz_lookup = true,
+            "--extract-lyrics" => cli.extract_lyrics = true,
+            "--embed-lyrics" => cli.embed_lyrics = true,
             "--rename-template" => cli.rename_template = Some(take_value("--rename-template")?),
             "--mode" => {
                 let value = take_value("--mode")?;
@@ -470,7 +492,8 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         "scan" | "status" | "download" | "fetch" | "apply" | "doctor" | "providers" | "search"
         | "find" | "identify" | "tags" | "health" | "show" | "write" | "offset" | "favorite"
         | "favourite" | "delete-lyrics" | "directories" | "settings" | "logs" | "update"
-        | "playlist" | "queue" | "duplicates" | "bundle" | "replaygain" | "backup" | "restore" => {}
+        | "playlist" | "queue" | "duplicates" | "bundle" | "replaygain" | "backup" | "restore"
+        | "export-tags" | "undo-tags" => {}
         other => return Err(format!("unknown command '{other}' (see --help)")),
     }
     cli.command = command;
@@ -2824,6 +2847,105 @@ fn run_tags(cli: &Cli) -> Result<ExitCode, String> {
         apply_tag_patch(&mut tags, assignment)?;
     }
 
+    // Identification lookups fill the tag set in memory; the write below
+    // persists them exactly like --set edits.
+    let mut lookup_applied = false;
+    if cli.musicbrainz_lookup {
+        let found = lookup_musicbrainz_match(&tags.artist, &tags.title, &tags.album)?;
+        let Some(found) = found else {
+            return Err(format!(
+                "no MusicBrainz recording matched '{} — {}'",
+                tags.artist, tags.title
+            ));
+        };
+        if !found.title.is_empty() {
+            tags.title = found.title;
+        }
+        if !found.artist.is_empty() {
+            tags.artist = found.artist;
+        }
+        if !found.album.is_empty() {
+            tags.album = found.album;
+        }
+        if !found.album_artist.is_empty() {
+            tags.album_artist = found.album_artist;
+        }
+        if found.year.is_some() {
+            tags.year = found.year;
+        }
+        if found.track_number.is_some() {
+            tags.track_number = found.track_number;
+        }
+        if found.track_total.is_some() {
+            tags.track_total = found.track_total;
+        }
+        if !found.recording_id.is_empty() {
+            tags.musicbrainz_track_id = found.recording_id;
+        }
+        if !found.track_id.is_empty() && tags.musicbrainz_track_id.is_empty() {
+            tags.musicbrainz_track_id = found.track_id;
+        }
+        if !found.release_id.is_empty() {
+            tags.musicbrainz_release_id = found.release_id;
+        }
+        if !found.artist_id.is_empty() {
+            tags.musicbrainz_artist_id = found.artist_id;
+        }
+        if !found.album_artist_id.is_empty() {
+            tags.musicbrainz_album_artist_id = found.album_artist_id;
+        }
+        lookup_applied = true;
+    }
+    if cli.acoustid_lookup {
+        let settings = load_settings().map_err(|e| e.to_string())?;
+        let found = lookup_acoustid(&path, &settings.acoustid_api_key)?;
+        let Some(found) = found else {
+            return Err("AcoustID did not confidently identify this recording".to_string());
+        };
+        if !found.title.is_empty() {
+            tags.title = found.title;
+        }
+        if !found.artist.is_empty() {
+            tags.artist = found.artist;
+        }
+        if !found.album.is_empty() {
+            tags.album = found.album;
+        }
+        if found.year.is_some() {
+            tags.year = found.year;
+        }
+        if found.track_number.is_some() {
+            tags.track_number = found.track_number;
+        }
+        if found.track_total.is_some() {
+            tags.track_total = found.track_total;
+        }
+        if !found.recording_id.is_empty() {
+            tags.musicbrainz_track_id = found.recording_id;
+        }
+        if !found.track_id.is_empty() && tags.musicbrainz_track_id.is_empty() {
+            tags.musicbrainz_track_id = found.track_id;
+        }
+        if !found.release_id.is_empty() {
+            tags.musicbrainz_release_id = found.release_id;
+        }
+        if !found.artist_id.is_empty() {
+            tags.musicbrainz_artist_id = found.artist_id;
+        }
+        if !found.acoustid_id.is_empty() {
+            tags.acoustid_id = found.acoustid_id;
+        }
+        lookup_applied = true;
+    }
+    if cli.extract_lyrics {
+        let sidecar = extract_embedded_lyrics_to_sidecar(&path)?;
+        println!("Extracted embedded lyrics to {}", sidecar.display());
+    }
+    if cli.embed_lyrics {
+        embed_sidecar_lyrics(&path)?;
+        println!("Embedded sidecar lyrics into {}", path.display());
+    }
+
     let cover_requests =
         cli.fetch_cover as usize + cli.cover_path.is_some() as usize + cli.remove_cover as usize;
     if cover_requests > 1 {
@@ -2848,7 +2970,7 @@ fn run_tags(cli: &Cli) -> Result<ExitCode, String> {
     } else {
         CoverAction::Keep
     };
-    let edits = !cli.tag_sets.is_empty() || cover != CoverAction::Keep;
+    let edits = !cli.tag_sets.is_empty() || lookup_applied || cover != CoverAction::Keep;
 
     // Canonical spelling of the current path, captured before any rename
     // so the library row can be found and moved afterwards.
@@ -2967,6 +3089,27 @@ fn run_tags(cli: &Cli) -> Result<ExitCode, String> {
         if tags.compilation {
             lines.push("Compilation: true".to_string());
         }
+        show(
+            &mut lines,
+            "MusicBrainz Track ID",
+            &tags.musicbrainz_track_id,
+        );
+        show(
+            &mut lines,
+            "MusicBrainz Release ID",
+            &tags.musicbrainz_release_id,
+        );
+        show(
+            &mut lines,
+            "MusicBrainz Artist ID",
+            &tags.musicbrainz_artist_id,
+        );
+        show(
+            &mut lines,
+            "MusicBrainz Album Artist ID",
+            &tags.musicbrainz_album_artist_id,
+        );
+        show(&mut lines, "AcoustID", &tags.acoustid_id);
         match &tags.cover {
             Some(cover) => lines.push(format!("Cover: {}", cover.display_text())),
             None => lines.push("Cover: (none)".to_string()),
@@ -2978,6 +3121,45 @@ fn run_tags(cli: &Cli) -> Result<ExitCode, String> {
             println!("{line}");
         }
     }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Dump every library track's full tag set as CSV (default) or JSON
+/// (`--json`), to `--export <path>` or stdout.
+fn run_export_tags(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
+    let tracks = db.tracks().map_err(|e| e.to_string())?;
+    let paths: Vec<String> = tracks.iter().map(|t| t.audio_path.clone()).collect();
+    let rows = tag_export_rows(&paths);
+    let body = if cli.json {
+        tags_to_json(&rows)
+    } else {
+        tags_to_csv(&rows)
+    };
+    match &cli.export_path {
+        Some(destination) => {
+            std::fs::write(destination, &body)
+                .map_err(|error| format!("could not write {destination}: {error}"))?;
+            println!("wrote {} tag row(s) to {destination}", rows.len());
+        }
+        None => print!("{body}"),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Restore the newest GUI tag snapshot (tags + covers), then consume it.
+fn run_undo_tags(_cli: &Cli) -> Result<ExitCode, String> {
+    let root = app_data_dir().map_err(|e| e.to_string())?.join("tag-undo");
+    let Some(dir) = latest_tag_snapshot(&root) else {
+        return Err("no tag snapshot to undo".to_string());
+    };
+    let snapshot = load_tag_snapshot(&dir)?;
+    let restored = restore_tag_snapshot(&dir)?;
+    delete_tag_snapshot(&dir);
+    println!(
+        "restored {restored} file(s) from '{}' snapshot ({})",
+        snapshot.label,
+        dir.display()
+    );
     Ok(ExitCode::SUCCESS)
 }
 
@@ -3515,10 +3697,38 @@ fn run_duplicates(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
             .resolve_duplicates(cli.dry_run, dest)
             .map_err(|e| e.to_string())?;
         let moved_total: usize = resolutions.iter().map(|r| r.moved.len()).sum();
+        // Fingerprint-content pass over whatever remains (or would remain).
+        let planned: HashSet<String> = resolutions
+            .iter()
+            .flat_map(|r| r.moved.iter().map(|(from, _)| from.clone()))
+            .collect();
+        let fingerprints = db.fingerprint_map().unwrap_or_default();
+        let records: Vec<(String, String, u32)> = fingerprints
+            .values()
+            .filter(|record| {
+                !record.fingerprint.is_empty() && !planned.contains(&record.audio_path)
+            })
+            .map(|record| {
+                (
+                    record.audio_path.clone(),
+                    record.fingerprint.clone(),
+                    record.duration_secs,
+                )
+            })
+            .collect();
+        let content_groups = content_duplicate_groups(&records, 0.9);
+        let content_extras: Vec<String> = content_groups
+            .iter()
+            .flat_map(|group| group.extras.clone())
+            .collect();
+        let content_moved = db
+            .resolve_content_duplicates(&content_extras, cli.dry_run)
+            .map_err(|e| e.to_string())?;
+        let content_total = content_moved.len();
         if cli.json {
             println!(
                 "{}",
-                json!({"dry_run": cli.dry_run, "groups": resolutions.len(), "moved": moved_total, "resolutions": resolutions.iter().map(|r| json!({"keeper": r.keeper, "moved": r.moved})).collect::<Vec<_>>()})
+                json!({"dry_run": cli.dry_run, "groups": resolutions.len(), "moved": moved_total, "content_moved": content_total, "resolutions": resolutions.iter().map(|r| json!({"keeper": r.keeper, "moved": r.moved})).collect::<Vec<_>>(), "content": content_moved})
             );
         } else if cli.dry_run {
             println!(
@@ -3537,16 +3747,39 @@ fn run_duplicates(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
                 resolutions.len()
             );
         }
+        if !cli.json && content_total > 0 {
+            println!(
+                "{} fingerprint-content duplicate(s) {}",
+                content_total,
+                if cli.dry_run { "would move" } else { "moved" }
+            );
+            for (from, to) in &content_moved {
+                println!("  move: {from} -> {to}");
+            }
+        }
         return Ok(ExitCode::SUCCESS);
     }
     let _ = applying;
     let groups = db.duplicate_groups().map_err(|e| e.to_string())?;
+    let fingerprints = db.fingerprint_map().unwrap_or_default();
+    let records: Vec<(String, String, u32)> = fingerprints
+        .values()
+        .filter(|record| !record.fingerprint.is_empty())
+        .map(|record| {
+            (
+                record.audio_path.clone(),
+                record.fingerprint.clone(),
+                record.duration_secs,
+            )
+        })
+        .collect();
+    let content_groups = content_duplicate_groups(&records, 0.9);
     if cli.json {
         println!(
             "{}",
-            json!({"groups": groups.iter().map(|g| json!({"artist": g.artist, "title": g.title, "keeper": g.keeper, "extras": g.extras})).collect::<Vec<_>>()})
+            json!({"groups": groups.iter().map(|g| json!({"artist": g.artist, "title": g.title, "keeper": g.keeper, "extras": g.extras})).collect::<Vec<_>>(), "content_groups": content_groups.iter().map(|g| json!({"keeper": g.keeper, "extras": g.extras, "similarity": g.similarity})).collect::<Vec<_>>()})
         );
-    } else if groups.is_empty() {
+    } else if groups.is_empty() && content_groups.is_empty() {
         println!("no duplicate artist+title groups found");
     } else {
         for group in &groups {
@@ -3560,6 +3793,19 @@ fn run_duplicates(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
             "{} group(s) — run `duplicates --apply` to move extras into _Duplicates folders",
             groups.len()
         );
+    }
+    if !cli.json && !content_groups.is_empty() {
+        println!("\nSame audio by fingerprint:");
+        for group in &content_groups {
+            println!(
+                "  keep:  {} ({}% match)",
+                group.keeper,
+                (group.similarity * 100.0).round() as i32
+            );
+            for extra in &group.extras {
+                println!("  extra: {extra}");
+            }
+        }
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -3885,6 +4131,11 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         }
         "backup" => run_backup(&cli),
         "restore" => run_restore(&cli),
+        "export-tags" => {
+            let db = open_database()?;
+            run_export_tags(&cli, &db)
+        }
+        "undo-tags" => run_undo_tags(&cli),
         "health" => {
             let db = open_database()?;
             let tracks = if cli.positionals.is_empty() {

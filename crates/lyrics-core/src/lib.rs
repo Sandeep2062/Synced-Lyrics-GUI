@@ -33,7 +33,7 @@ pub use config::{
 };
 pub use db::{
     BatchJobItemDraft, BatchJobItemRecord, BatchJobRecord, DuplicateGroup, DuplicateResolution,
-    HistoryEntry, LibraryDb, PlaylistInfo, RepositoryError, TrackMetadata,
+    FingerprintRecord, HistoryEntry, LibraryDb, PlaylistInfo, RepositoryError, TrackMetadata,
 };
 pub use diff::{compute_line_diff, generate_unified_diff, DiffLine, DiffLineType};
 pub use download::{
@@ -92,10 +92,16 @@ pub use scanner::{
     ScanError, ScanSummary,
 };
 pub use tags::{
-    apply_tag_patch, cover_info_for_bytes, fetch_cover_art, format_number_pair, format_size,
-    parse_number_pair, parse_year, read_cover_image, read_tags, rename_audio_file,
-    render_filename_template, write_tags, write_tags_patch, AudioTags, CoverAction, CoverInfo,
-    TagPatch,
+    apply_tag_patch, content_duplicate_groups, cover_info_for_bytes, create_tag_snapshot,
+    delete_tag_snapshot, embed_sidecar_lyrics, embedded_lyrics_info, embedded_lyrics_preview,
+    extract_embedded_lyrics_to_sidecar, fetch_cover_art, filename_tag_patch,
+    fingerprint_similarity, fingerprint_with_fpcalc, format_number_pair, format_size,
+    latest_tag_snapshot, load_tag_snapshot, lookup_acoustid, lookup_musicbrainz_match,
+    parse_number_pair, parse_year, plan_batch_rename, prune_tag_snapshots, read_cover_bytes,
+    read_cover_image, read_tags, rename_audio_file, render_filename_template, restore_tag_snapshot,
+    tag_export_rows, tags_to_csv, tags_to_json, write_tags, write_tags_patch, AcoustIdMatch,
+    AudioTags, BatchRenameItem, ContentDuplicateGroup, CoverAction, CoverInfo, EmbeddedLyricsInfo,
+    MusicBrainzMatch, TagExportRow, TagPatch, TagSnapshot, TagSnapshotEntry,
 };
 
 /// Helper trait to acquire a `Mutex` guard, recovering the data even if the mutex
