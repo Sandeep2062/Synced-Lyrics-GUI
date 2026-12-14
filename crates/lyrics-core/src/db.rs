@@ -662,6 +662,25 @@ impl LibraryDb {
     /// erase genre/year/bitrate; loudness is likewise preserved until a
     /// ReplayGain scan overwrites it. Word timings and file size always
     /// reflect the latest scan.
+    /// Audio paths whose tag metadata (genre/year/bitrate) was never
+    /// captured — libraries scanned before metadata capture existed carry
+    /// rows with NULL bitrate (or no row at all). Bitrate doubles as the
+    /// "was probed" marker: virtually every audio file yields one when
+    /// probed, so probed tracks stop showing up here.
+    pub fn paths_missing_tag_metadata(
+        &self,
+    ) -> Result<std::collections::HashSet<String>, RepositoryError> {
+        let mut statement = self.connection.prepare(
+            "SELECT t.audio_path FROM tracks t
+             LEFT JOIN track_metadata m ON m.audio_path = t.audio_path
+             WHERE m.audio_path IS NULL OR m.bitrate_kbps IS NULL",
+        )?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows.into_iter().collect())
+    }
+
     pub fn upsert_track_metadata(&self, metadata: &[TrackMetadata]) -> Result<(), RepositoryError> {
         let transaction = self.connection.unchecked_transaction()?;
         for row in metadata {
@@ -1799,6 +1818,66 @@ fn parse_status(status: &str) -> LyricsStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_missing_tag_metadata_flags_unprobed_tracks_only() {
+        let database = LibraryDb::open_in_memory().unwrap();
+        let mk = |audio_path: &str| Track {
+            audio_path: audio_path.to_string(),
+            lrc_path: Path::new(audio_path)
+                .with_extension("lrc")
+                .to_string_lossy()
+                .into_owned(),
+            artist: "Artist".to_string(),
+            title: "Song".to_string(),
+            album: "Album".to_string(),
+            duration_seconds: Some(180.0),
+            status: LyricsStatus::Synced,
+            mtime: None,
+            last_checked: None,
+            suspicious_reason: None,
+            lyrics_offset_ms: 0,
+            audit_approved: false,
+        };
+        database
+            .upsert_tracks(&[
+                mk("/music/NoRow.mp3"),
+                mk("/music/Unprobed.mp3"),
+                mk("/music/Probed.mp3"),
+            ])
+            .unwrap();
+        // Unprobed: a metadata row from the mtime fast path (size only).
+        database
+            .upsert_track_metadata(&[TrackMetadata {
+                audio_path: "/music/Unprobed.mp3".to_string(),
+                file_size_bytes: Some(1234),
+                ..Default::default()
+            }])
+            .unwrap();
+        // Probed: bitrate captured.
+        database
+            .upsert_track_metadata(&[TrackMetadata {
+                audio_path: "/music/Probed.mp3".to_string(),
+                genre: Some("Rock".to_string()),
+                bitrate_kbps: Some(320),
+                ..Default::default()
+            }])
+            .unwrap();
+
+        let missing = database.paths_missing_tag_metadata().unwrap();
+        assert!(
+            missing.contains("/music/NoRow.mp3"),
+            "no metadata row at all"
+        );
+        assert!(
+            missing.contains("/music/Unprobed.mp3"),
+            "row without bitrate = never probed"
+        );
+        assert!(
+            !missing.contains("/music/Probed.mp3"),
+            "probed tracks are not re-probed"
+        );
+    }
 
     #[test]
     fn prune_missing_tracks_under_removes_only_vanished_paths() {

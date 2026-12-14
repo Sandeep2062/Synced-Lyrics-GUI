@@ -1,7 +1,7 @@
 use crate::art_loader::ArtLoader;
 use crate::library_model::{load_library_into_ui, open_database, AppState};
 use crate::MainWindow;
-use lyrics_core::{scan_directory_incremental, MutexExt};
+use lyrics_core::{scan_directory_incremental_with_backfill, MutexExt};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
@@ -28,9 +28,15 @@ pub(crate) fn spawn_startup_scan(
                 return Ok(());
             }
             let existing_map = db.get_tracks_map().map_err(|e| e.to_string())?;
+            let backfill = db.paths_missing_tag_metadata().unwrap_or_default();
             let mut any_changed = false;
             for dir in &dirs {
-                if let Ok(res) = scan_directory_incremental(dir, Some(&existing_map)) {
+                if let Ok(res) = scan_directory_incremental_with_backfill(
+                    dir,
+                    Some(&existing_map),
+                    &backfill,
+                    |_, _| {},
+                ) {
                     if !res.changed_tracks.is_empty() {
                         any_changed = true;
                     }
@@ -123,8 +129,14 @@ pub(crate) fn wire_add_directory(
             let result = (|| -> Result<usize, String> {
                 let db = open_database()?;
                 let existing_map = db.get_tracks_map().map_err(|e| e.to_string())?;
-                let res = scan_directory_incremental(&folder, Some(&existing_map))
-                    .map_err(|e| format!("{e:?}"))?;
+                let backfill = db.paths_missing_tag_metadata().unwrap_or_default();
+                let res = scan_directory_incremental_with_backfill(
+                    &folder,
+                    Some(&existing_map),
+                    &backfill,
+                    |_, _| {},
+                )
+                .map_err(|e| format!("{e:?}"))?;
                 db.upsert_scan(&res.changed_tracks, &res.metadata)
                     .map_err(|e| e.to_string())?;
                 let present: HashSet<String> = res
@@ -188,6 +200,7 @@ pub(crate) fn wire_refresh(
                 let db = open_database()?;
                 let dirs = db.directories().map_err(|e| e.to_string())?;
                 let existing_map = db.get_tracks_map().map_err(|e| e.to_string())?;
+                let backfill = db.paths_missing_tag_metadata().unwrap_or_default();
 
                 let mut all_paths = Vec::new();
                 for dir in &dirs {
@@ -209,9 +222,10 @@ pub(crate) fn wire_refresh(
                 let event_loop_cb = event_loop.clone();
                 let last_update_cb = Arc::clone(&last_update);
 
-                let res = lyrics_core::scan_audio_paths_incremental(
+                let res = lyrics_core::scan_audio_paths_incremental_with_backfill(
                     all_paths,
                     Some(&existing_map),
+                    &backfill,
                     move |idx, total| {
                         let should_update = {
                             let mut last = last_update_cb.lock_ignore_poison();
@@ -413,8 +427,14 @@ pub(crate) fn spawn_launch_import(
                 db.add_directory(dir).map_err(|e| e.to_string())?;
             }
             let existing_map = db.get_tracks_map().map_err(|e| e.to_string())?;
+            let backfill = db.paths_missing_tag_metadata().unwrap_or_default();
             for dir in &dirs {
-                if let Ok(result) = scan_directory_incremental(dir, Some(&existing_map)) {
+                if let Ok(result) = scan_directory_incremental_with_backfill(
+                    dir,
+                    Some(&existing_map),
+                    &backfill,
+                    |_, _| {},
+                ) {
                     let _ = db.upsert_scan(&result.changed_tracks, &result.metadata);
                     let present: HashSet<String> = result
                         .all_tracks

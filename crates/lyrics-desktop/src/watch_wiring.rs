@@ -42,9 +42,15 @@ fn scan_all_directories(app_state: &Arc<Mutex<AppState>>) -> bool {
     let Ok(existing_map) = db.get_tracks_map() else {
         return false;
     };
+    let backfill = db.paths_missing_tag_metadata().unwrap_or_default();
     let mut any_changed = false;
     for dir in &dirs {
-        if let Ok(result) = lyrics_core::scan_directory_incremental(dir, Some(&existing_map)) {
+        if let Ok(result) = lyrics_core::scan_directory_incremental_with_backfill(
+            dir,
+            Some(&existing_map),
+            &backfill,
+            |_, _| {},
+        ) {
             let _ = db.upsert_scan(&result.changed_tracks, &result.metadata);
             let present: HashSet<String> = result
                 .all_tracks

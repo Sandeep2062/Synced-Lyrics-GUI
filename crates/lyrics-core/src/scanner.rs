@@ -61,6 +61,29 @@ pub fn scan_directory_incremental_with_progress<F>(
 where
     F: FnMut(usize, usize),
 {
+    scan_directory_incremental_with_backfill(
+        root,
+        existing,
+        &std::collections::HashSet::new(),
+        on_progress,
+    )
+}
+
+/// Like `scan_directory_incremental_with_progress`, but paths in `backfill`
+/// (tracks whose stored tag metadata was never captured — e.g. libraries
+/// scanned before metadata capture existed) get their tags probed even on
+/// the mtime-match fast path, so Genre/Year/Decade browse and smart
+/// playlists populate on the next refresh instead of only for files that
+/// happen to change on disk.
+pub fn scan_directory_incremental_with_backfill<F>(
+    root: impl AsRef<Path>,
+    existing: Option<&std::collections::HashMap<String, Track>>,
+    backfill: &std::collections::HashSet<String>,
+    on_progress: F,
+) -> Result<IncrementalScanResult, ScanError>
+where
+    F: FnMut(usize, usize),
+{
     let root = root.as_ref();
     if !root.is_dir() {
         return Err(ScanError::RootMissing(root.to_path_buf()));
@@ -71,7 +94,13 @@ where
     paths.sort();
 
     let hints = folder_hints(root, &paths);
-    Ok(scan_audio_paths_inner(paths, existing, on_progress, &hints))
+    Ok(scan_audio_paths_inner(
+        paths,
+        existing,
+        backfill,
+        on_progress,
+        &hints,
+    ))
 }
 
 /// Artist/album hints inferred from the folder layout below the scan root
@@ -137,13 +166,31 @@ pub fn scan_audio_paths_incremental<F>(
 where
     F: FnMut(usize, usize),
 {
+    scan_audio_paths_incremental_with_backfill(
+        paths,
+        existing,
+        &std::collections::HashSet::new(),
+        on_progress,
+    )
+}
+
+pub fn scan_audio_paths_incremental_with_backfill<F>(
+    paths: Vec<PathBuf>,
+    existing: Option<&std::collections::HashMap<String, Track>>,
+    backfill: &std::collections::HashSet<String>,
+    on_progress: F,
+) -> IncrementalScanResult
+where
+    F: FnMut(usize, usize),
+{
     let hints = std::collections::HashMap::new();
-    scan_audio_paths_inner(paths, existing, on_progress, &hints)
+    scan_audio_paths_inner(paths, existing, backfill, on_progress, &hints)
 }
 
 fn scan_audio_paths_inner<F>(
     paths: Vec<PathBuf>,
     existing: Option<&std::collections::HashMap<String, Track>>,
+    backfill: &std::collections::HashSet<String>,
     mut on_progress: F,
     hints: &std::collections::HashMap<PathBuf, (Option<String>, Option<String>)>,
 ) -> IncrementalScanResult
@@ -187,11 +234,16 @@ where
             };
 
             if audio_mtime_matches {
+                // Tag probing is skipped on this fast path — except for
+                // embedded-lyrics detection (no sidecar) and for tracks in
+                // the backfill set whose tag metadata was never captured.
+                let needs_probe = backfill.contains(&path_str) || sidecar_path.is_none();
+                let probed = needs_probe.then(|| read_metadata(&path));
                 let (mut status, mut suspicious_reason, has_word_timings) = match &sidecar_path {
                     Some(sidecar) => {
                         lyric_status(sidecar, prev_track.duration_seconds, &prev_track.title)
                     }
-                    None => match read_metadata(&path).embedded_lyrics {
+                    None => match probed.as_ref().and_then(|m| m.embedded_lyrics.clone()) {
                         Some(text) => classify_lyrics_text(
                             &text,
                             prev_track.duration_seconds,
@@ -241,12 +293,12 @@ where
                 }
                 metadata_rows.push(crate::db::TrackMetadata {
                     audio_path: track.audio_path.clone(),
-                    // Tag fields stay None here: the mtime-match path skips
-                    // tag probing, and the DB upsert COALESCEs so previously
-                    // captured genre/year/bitrate are preserved.
-                    genre: None,
-                    year: None,
-                    bitrate_kbps: None,
+                    // Tag fields stay None on the fast path (the DB upsert
+                    // COALESCEs, preserving previously captured values);
+                    // backfilled tracks carry the freshly probed tags.
+                    genre: probed.as_ref().and_then(|m| m.genre.clone()),
+                    year: probed.as_ref().and_then(|m| m.year),
+                    bitrate_kbps: probed.as_ref().and_then(|m| m.bitrate_kbps),
                     file_size_bytes,
                     has_word_timings,
                     loudness_lufs: None,

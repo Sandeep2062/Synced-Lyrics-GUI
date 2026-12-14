@@ -90,9 +90,10 @@ pub use rate_limiter::{
     AdaptiveRateLimiter, PersistedQuotaState, QuotaStatus, RateLimitConfig, WaitOutcome,
 };
 pub use scanner::{
-    collect_audio_paths, embedded_lyrics, scan_audio_paths_incremental, scan_directory,
-    scan_directory_incremental, scan_directory_incremental_with_progress, IncrementalScanResult,
-    ScanError, ScanSummary,
+    collect_audio_paths, embedded_lyrics, scan_audio_paths_incremental,
+    scan_audio_paths_incremental_with_backfill, scan_directory, scan_directory_incremental,
+    scan_directory_incremental_with_backfill, scan_directory_incremental_with_progress,
+    IncrementalScanResult, ScanError, ScanSummary,
 };
 pub use smart::{evaluate_smart, track_matches_smart, SmartRules};
 pub use tags::{
