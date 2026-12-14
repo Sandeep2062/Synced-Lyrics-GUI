@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { CoverTile, IconButton, TooltipHost, VolumeSlider } from "components.slint";
+import { CoverTile, IconButton, StarRating, TooltipHost, VolumeSlider } from "components.slint";
 import { WaveformSeek } from "waveform_seek.slint";
 
 // Small text pill for the speed / crossfade cycle buttons: shows the
@@ -74,6 +74,7 @@ export component PlayerBar inherits Rectangle {
     in property <string> crossfade-label: "0s";
     in property <string> sleep-timer-label: "Off";
     in property <bool> current-is-favorite: false;
+    in-out property <int> current-rating: 0;
 
     callback play-pause();
     callback stop-playback();
@@ -94,6 +95,7 @@ export component PlayerBar inherits Rectangle {
     callback cycle-crossfade();
     callback cycle-sleep-timer();
     callback toggle-current-favorite();
+    callback set-current-rating(int);
 
     private property <bool> scrubbable: root.has-track;
 
@@ -384,6 +386,13 @@ export component PlayerBar inherits Rectangle {
                     hover-border: Theme.accent-red-strong;
                     idle-tint: root.current-is-favorite ? Theme.tint-red : transparent;
                     clicked => { root.toggle-current-favorite(); }
+                }
+
+                StarRating {
+                    star-size: 14px;
+                    enabled: root.has-track;
+                    rating: root.current-rating;
+                    rated(v) => { root.set-current-rating(v); }
                 }
 
                 Text {

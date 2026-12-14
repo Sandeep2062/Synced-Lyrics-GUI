@@ -11,6 +11,8 @@ pub enum RepositoryError {
     Sql(#[from] rusqlite::Error),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("invalid rating {0} (expected 0..=5)")]
+    InvalidRating(i32),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -680,6 +682,54 @@ impl LibraryDb {
             )?;
         }
         Ok(())
+    }
+
+    /// Set (1..=5) or clear (0, like clicking the current star) a track's
+    /// star rating. Keyed by path like favorites, so it survives rescans.
+    /// Ratings outside 0..=5 are rejected.
+    pub fn set_rating(&self, audio_path: &str, rating: i32) -> Result<(), RepositoryError> {
+        if !(0..=5).contains(&rating) {
+            return Err(RepositoryError::InvalidRating(rating));
+        }
+        if rating == 0 {
+            self.connection.execute(
+                "DELETE FROM ratings WHERE audio_path = ?1",
+                params![audio_path],
+            )?;
+        } else {
+            self.connection.execute(
+                "INSERT INTO ratings (audio_path, rating) VALUES (?1, ?2)
+                 ON CONFLICT(audio_path) DO UPDATE SET
+                    rating = excluded.rating, updated_at = unixepoch()",
+                params![audio_path, rating],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// The track's rating, or 0 when unrated.
+    pub fn rating_of(&self, audio_path: &str) -> Result<i32, RepositoryError> {
+        let mut statement = self
+            .connection
+            .prepare("SELECT rating FROM ratings WHERE audio_path = ?1")?;
+        let rating = statement
+            .query_row(params![audio_path], |row| row.get(0))
+            .optional()?
+            .unwrap_or(0);
+        Ok(rating)
+    }
+
+    /// Every rated path → stars, for the UI row models and smart rules.
+    pub fn ratings_map(&self) -> Result<std::collections::HashMap<String, i32>, RepositoryError> {
+        let mut statement =
+            self.connection
+                .prepare("SELECT audio_path, rating FROM ratings")?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i32>(1)?))
+            })?
+            .collect::<Result<std::collections::HashMap<_, _>, _>>()?;
+        Ok(rows)
     }
 
     /// Every favorited audio path, in the order they were favorited.
@@ -1664,6 +1714,12 @@ impl LibraryDb {
                 audio_path TEXT PRIMARY KEY,
                 created_at INTEGER NOT NULL DEFAULT (unixepoch())
             );
+             CREATE TABLE IF NOT EXISTS ratings (
+                audio_path TEXT PRIMARY KEY,
+                rating INTEGER NOT NULL CHECK (rating BETWEEN 1 AND 5),
+                created_at INTEGER NOT NULL DEFAULT (unixepoch()),
+                updated_at INTEGER NOT NULL DEFAULT (unixepoch())
+            );
             CREATE TABLE IF NOT EXISTS lyrics_cache (
                  audio_path TEXT NOT NULL,
                  provider TEXT NOT NULL,
@@ -2341,5 +2397,32 @@ mod tests {
             db.recent_played_paths(1).unwrap(),
             vec!["/music/a.mp3".to_string()]
         );
+    }
+
+    #[test]
+    fn ratings_set_clear_and_map_round_trip() {
+        let db = LibraryDb::open_in_memory().unwrap();
+        assert_eq!(db.rating_of("/music/a.mp3").unwrap(), 0, "unrated reads 0");
+
+        db.set_rating("/music/a.mp3", 5).unwrap();
+        db.set_rating("/music/b.mp3", 2).unwrap();
+        assert_eq!(db.rating_of("/music/a.mp3").unwrap(), 5);
+        let map = db.ratings_map().unwrap();
+        assert_eq!(map.len(), 2);
+        assert_eq!(map.get("/music/b.mp3"), Some(&2));
+
+        // Re-rating updates in place; 0 clears (cancels out of the map).
+        db.set_rating("/music/a.mp3", 3).unwrap();
+        assert_eq!(db.rating_of("/music/a.mp3").unwrap(), 3);
+        db.set_rating("/music/a.mp3", 0).unwrap();
+        assert_eq!(db.rating_of("/music/a.mp3").unwrap(), 0);
+        assert!(!db.ratings_map().unwrap().contains_key("/music/a.mp3"));
+
+        // Out-of-range ratings are rejected and leave state untouched.
+        assert!(matches!(
+            db.set_rating("/music/b.mp3", 6),
+            Err(RepositoryError::InvalidRating(6))
+        ));
+        assert_eq!(db.rating_of("/music/b.mp3").unwrap(), 2);
     }
 }

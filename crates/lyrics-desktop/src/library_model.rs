@@ -136,6 +136,9 @@ pub(crate) struct AppState {
     pub(crate) metadata: HashMap<String, TrackMetadata>,
     /// Play counts per audio path from the history table.
     pub(crate) play_counts: HashMap<String, i64>,
+    /// Star ratings (1..=5) per audio path; unrated tracks are absent.
+    /// Mirrors the `ratings` table, reloaded on every library load.
+    pub(crate) ratings: HashMap<String, i32>,
     /// Active playlist filter (playlist id) from the Tracks playlist menu.
     pub(crate) playlist_filter: Option<i64>,
     /// Audio paths in the active playlist filter.
@@ -198,6 +201,7 @@ impl AppState {
             sleep_end_of_track: false,
             metadata: HashMap::new(),
             play_counts: HashMap::new(),
+            ratings: HashMap::new(),
             playlist_filter: None,
             playlist_paths: HashSet::new(),
             manual_queue: Vec::new(),
@@ -297,6 +301,13 @@ impl AppState {
                                 .and_then(|m| m.bitrate_kbps)
                                 .is_some_and(|kbps| kbps >= 800)
                     }
+                    // 10 = ★ Rated (any star rating).
+                    10 => self
+                        .ratings
+                        .get(&track.audio_path)
+                        .copied()
+                        .unwrap_or(0)
+                        > 0,
                     _ => true,
                 }
             })
@@ -513,6 +524,14 @@ impl UiLibrary {
         }
     }
 
+    pub(crate) fn patch_rating(&mut self, path: &str, rating: i32) {
+        if let Some(&idx) = self.path_to_index.get(path) {
+            if let Some(track) = self.tracks.get_mut(idx) {
+                track.rating = rating;
+            }
+        }
+    }
+
     /// Stamp every cached row with whether its path is in the current
     /// multi-selection (batch tag editing).
     pub(crate) fn patch_selection(&mut self, selected: &HashSet<String>) {
@@ -612,6 +631,8 @@ pub(crate) fn track_to_ui_with_metadata(
         has_loudness: metadata.is_some_and(|m| m.loudness_lufs.is_some()),
         // Stamped from the play-counts map by the loaders.
         play_count: 0,
+        // Stamped from the ratings map by the loaders.
+        rating: 0,
     }
 }
 
@@ -860,6 +881,7 @@ pub(crate) fn build_playlist_rows(
     metadata: &HashMap<String, TrackMetadata>,
     favorites: &HashSet<String>,
     play_counts: &HashMap<String, i64>,
+    ratings: &HashMap<String, i32>,
 ) -> Vec<crate::PlaylistData> {
     let mut rows: Vec<crate::PlaylistData> = db
         .list_playlists()
@@ -873,9 +895,15 @@ pub(crate) fn build_playlist_rows(
         })
         .collect();
     for smart in db.list_smart_playlists().unwrap_or_default() {
-        let count =
-            lyrics_core::evaluate_smart(tracks, metadata, favorites, play_counts, &smart.rules)
-                .len();
+        let count = lyrics_core::evaluate_smart(
+            tracks,
+            metadata,
+            favorites,
+            play_counts,
+            ratings,
+            &smart.rules,
+        )
+        .len();
         rows.push(crate::PlaylistData {
             id: -(smart.id as i32),
             name: smart.name.into(),
@@ -905,6 +933,7 @@ pub(crate) fn smart_playlist_paths(
         &state.metadata,
         &state.favorite_paths,
         &state.play_counts,
+        &state.ratings,
         &info.rules,
     )
     .into_iter()
@@ -1029,8 +1058,15 @@ pub(crate) fn load_library_into_ui(
     let recent_paths = db.recent_played_paths(500).unwrap_or_default();
     let metadata_map = db.track_metadata_map().unwrap_or_default();
     let play_counts = db.play_counts().unwrap_or_default();
-    let playlist_rows =
-        build_playlist_rows(&db, &all_tracks, &metadata_map, &favorite_set, &play_counts);
+    let ratings_map = db.ratings_map().unwrap_or_default();
+    let playlist_rows = build_playlist_rows(
+        &db,
+        &all_tracks,
+        &metadata_map,
+        &favorite_set,
+        &play_counts,
+        &ratings_map,
+    );
     let manual_queue = db.queue_paths().unwrap_or_default();
 
     let mut ui_tracks: Vec<TrackData> = all_tracks
@@ -1055,6 +1091,10 @@ pub(crate) fn load_library_into_ui(
             .get(track_data.path.as_str())
             .copied()
             .unwrap_or(0) as i32;
+        track_data.rating = ratings_map
+            .get(track_data.path.as_str())
+            .copied()
+            .unwrap_or(0);
     }
 
     UI_LIBRARY.with(|lib| {
@@ -1070,6 +1110,7 @@ pub(crate) fn load_library_into_ui(
         state.recent_paths = recent_paths;
         state.metadata = metadata_map;
         state.play_counts = play_counts;
+        state.ratings = ratings_map;
         state.manual_queue = manual_queue;
         if let Some(playlist_id) = state.playlist_filter {
             // Negative ids are smart playlists (see build_playlist_rows):
@@ -1237,6 +1278,94 @@ fn apply_favorite_toggle(
         patch_track_rows_in_place(window, &[path.to_string()]);
     }
     favorite
+}
+
+/// Apply one star rating (0 clears) everywhere it is visible, mirroring
+/// [`apply_favorite_toggle`]: in-memory map, synchronous database write,
+/// the row model, the player-bar stars, and a republish only under the
+/// ★ Rated filter (index 10) whose membership the value changes.
+fn apply_rating(
+    window: &MainWindow,
+    state: &Arc<Mutex<AppState>>,
+    art_loader: &Arc<ArtLoader>,
+    path: &str,
+    rating: i32,
+) {
+    let rating = rating.clamp(0, 5);
+    {
+        let Ok(mut guard) = state.lock() else { return };
+        if rating == 0 {
+            guard.ratings.remove(path);
+        } else {
+            guard.ratings.insert(path.to_string(), rating);
+        }
+    }
+
+    // Synchronous, like favorites: a deferred write could resurrect a
+    // cleared rating when the user clicks stars in quick succession.
+    if let Ok(db) = open_database() {
+        if let Err(error) = db.set_rating(path, rating) {
+            crate::applog_warn!("Could not persist rating for {path}: {error}");
+        }
+    }
+
+    UI_LIBRARY.with(|lib| lib.borrow_mut().patch_rating(path, rating));
+    if window.get_playing_path().as_str() == path {
+        window.set_current_rating(rating);
+    }
+    if window.get_status_filter() == 10 {
+        if let Ok(mut guard) = state.lock() {
+            let (sort_mode, sort_ascending) = (guard.sort_mode, guard.sort_ascending);
+            let search_text = window.get_search_text();
+            guard.rebuild_filter(
+                search_text.as_str(),
+                window.get_status_filter(),
+                sort_mode,
+                sort_ascending,
+            );
+            publish_filtered_tracks(window, &guard, art_loader);
+        }
+    } else {
+        patch_track_rows_in_place(window, &[path.to_string()]);
+    }
+}
+
+pub(crate) fn wire_ratings(
+    window: &MainWindow,
+    app_state: &Arc<Mutex<AppState>>,
+    art_loader: &Arc<ArtLoader>,
+) {
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        let loader = Arc::clone(art_loader);
+        window.on_set_rating(move |row_idx, stars| {
+            let Some(w) = weak.upgrade() else { return };
+            let path = {
+                let Ok(guard) = state.lock() else { return };
+                guard
+                    .filtered_tracks
+                    .get(row_idx as usize)
+                    .and_then(|&idx| guard.all_tracks.get(idx))
+                    .map(|track| track.audio_path.clone())
+            };
+            if let Some(path) = path {
+                apply_rating(&w, &state, &loader, &path, stars);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        let loader = Arc::clone(art_loader);
+        window.on_set_current_rating(move |stars| {
+            let Some(w) = weak.upgrade() else { return };
+            let path = w.get_playing_path().to_string();
+            if !path.is_empty() {
+                apply_rating(&w, &state, &loader, &path, stars);
+            }
+        });
+    }
 }
 
 pub(crate) fn wire_favorites(
@@ -1561,6 +1690,7 @@ pub(crate) fn wire_search_and_filters(
                         &s.metadata,
                         &s.favorite_paths,
                         &s.play_counts,
+                        &s.ratings,
                     )
                 };
                 w.set_playlists(ModelRc::new(VecModel::from(rows)));
@@ -1950,6 +2080,7 @@ pub(crate) fn refresh_detail_rows(
             );
             data.is_favorite = state.favorite_paths.contains(&t.audio_path);
             data.play_count = state.play_counts.get(&t.audio_path).copied().unwrap_or(0) as i32;
+            data.rating = state.ratings.get(&t.audio_path).copied().unwrap_or(0);
             data
         })
         .collect();
@@ -2096,6 +2227,7 @@ pub(crate) fn wire_browse_and_smart_views(
                     &s.metadata,
                     &s.favorite_paths,
                     &s.play_counts,
+                    &s.ratings,
                     &rules,
                 )
                 .len();
@@ -2106,6 +2238,7 @@ pub(crate) fn wire_browse_and_smart_views(
                         &s.metadata,
                         &s.favorite_paths,
                         &s.play_counts,
+                        &s.ratings,
                     ),
                     count,
                 )
@@ -2160,18 +2293,37 @@ pub(crate) fn wire_browse_and_smart_views(
                 queue_track_path(&state2, &path);
             }
         };
+        let weak3 = window.as_weak();
+        let state3 = Arc::clone(app_state);
+        let cache3 = Arc::clone(art_loader);
+        let rate = move |row_idx: i32, stars: i32| {
+            let Some(w) = weak3.upgrade() else { return };
+            let path = {
+                let Ok(s) = state3.lock() else { return };
+                detail_track_at(&s, source, row_idx.max(0) as usize).map(|t| t.audio_path.clone())
+            };
+            if let Some(path) = path {
+                apply_rating(&w, &state3, &cache3, &path, stars);
+                if let Ok(s) = state3.lock() {
+                    refresh_detail_rows(&w, &s, &cache3, source);
+                }
+            }
+        };
         match label {
             "album" => {
                 window.on_toggle_favorite_album_track(toggle);
                 window.on_queue_album_track(queue);
+                window.on_set_album_track_rating(rate);
             }
             "artist" => {
                 window.on_toggle_favorite_artist_track(toggle);
                 window.on_queue_artist_track(queue);
+                window.on_set_artist_track_rating(rate);
             }
             _ => {
                 window.on_toggle_favorite_browse_track(toggle);
                 window.on_queue_browse_track(queue);
+                window.on_set_browse_track_rating(rate);
             }
         }
     }
@@ -2239,6 +2391,7 @@ pub(crate) fn wire_browse_and_smart_views(
                 word_only: w.get_smart_word_only(),
                 max_plays: parse_int_or(&w.get_smart_max_plays(), -1),
                 min_loudness_lufs: 0.0,
+                min_rating: parse_int_or(&w.get_smart_min_rating(), 0).clamp(0, 5),
             };
             let db = match open_database() {
                 Ok(db) => db,
@@ -2260,6 +2413,7 @@ pub(crate) fn wire_browse_and_smart_views(
                             &s.metadata,
                             &s.favorite_paths,
                             &s.play_counts,
+                            &s.ratings,
                         )
                     };
                     w.set_playlists(ModelRc::new(VecModel::from(rows)));
@@ -2304,6 +2458,7 @@ pub(crate) fn wire_browse_and_smart_views(
                     &s.metadata,
                     &s.favorite_paths,
                     &s.play_counts,
+                    &s.ratings,
                 )
             };
             w.set_playlists(ModelRc::new(VecModel::from(rows)));

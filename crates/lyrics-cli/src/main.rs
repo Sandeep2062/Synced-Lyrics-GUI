@@ -5957,7 +5957,7 @@ fn parse_smart_rules(tokens: &[String]) -> Result<lyrics_core::SmartRules, Strin
     for token in tokens {
         let Some((key, value)) = token.split_once('=') else {
             return Err(format!(
-                "expected key=value rule, got '{token}' (genre= artist= album= decade= from= to= bitrate= status= plays= favorites=1 lossless=1 word=1)"
+                "expected key=value rule, got '{token}' (genre= artist= album= decade= from= to= bitrate= status= plays= favorites=1 lossless=1 word=1 rating=)"
             ));
         };
         match key.to_ascii_lowercase().as_str() {
@@ -5993,6 +5993,11 @@ fn parse_smart_rules(tokens: &[String]) -> Result<lyrics_core::SmartRules, Strin
             "favorites" | "favourite" => rules.favorites_only = truthy(value),
             "lossless" => rules.lossless_only = truthy(value),
             "word" | "word-synced" => rules.word_only = truthy(value),
+            "rating" | "min-rating" => {
+                rules.min_rating = value
+                    .parse()
+                    .map_err(|_| format!("rating '{value}' is not a number"))?
+            }
             other => return Err(format!("unknown smart rule '{other}'")),
         }
     }
@@ -6008,11 +6013,13 @@ fn smart_evaluate(db: &LibraryDb, rules: &lyrics_core::SmartRules) -> Result<Vec
         .into_iter()
         .collect();
     let play_counts = db.play_counts().unwrap_or_default();
+    let ratings = db.ratings_map().unwrap_or_default();
     Ok(lyrics_core::evaluate_smart(
         &tracks,
         &metadata,
         &favorites,
         &play_counts,
+        &ratings,
         rules,
     ))
 }

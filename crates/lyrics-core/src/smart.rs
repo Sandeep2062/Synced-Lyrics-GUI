@@ -48,6 +48,10 @@ pub struct SmartRules {
     /// typical (e.g. -20.0 keeps tracks quieter than -20 LUFS).
     #[serde(default)]
     pub min_loudness_lufs: f64,
+    /// Minimum user rating (1..=5 stars); 0 = any, including unrated.
+    /// Unrated tracks never satisfy a positive minimum.
+    #[serde(default)]
+    pub min_rating: i32,
 }
 
 fn default_any_plays() -> i32 {
@@ -70,6 +74,7 @@ impl Default for SmartRules {
             word_only: false,
             max_plays: -1,
             min_loudness_lufs: 0.0,
+            min_rating: 0,
         }
     }
 }
@@ -128,6 +133,9 @@ impl SmartRules {
         if self.min_loudness_lufs != 0.0 {
             parts.push(format!("loudness >= {:.0} LUFS", self.min_loudness_lufs));
         }
+        if self.min_rating > 0 {
+            parts.push(format!("rated >= {}★", self.min_rating));
+        }
         if parts.is_empty() {
             "whole library".into()
         } else {
@@ -163,6 +171,7 @@ pub fn track_matches_smart(
     metadata: Option<&TrackMetadata>,
     is_favorite: bool,
     play_count: i64,
+    rating: i32,
     rules: &SmartRules,
 ) -> bool {
     if !contains_ci(
@@ -224,6 +233,9 @@ pub fn track_matches_smart(
             return false;
         }
     }
+    if rules.min_rating > 0 && rating < rules.min_rating {
+        return false;
+    }
     true
 }
 
@@ -234,6 +246,7 @@ pub fn evaluate_smart(
     metadata: &HashMap<String, TrackMetadata>,
     favorites: &HashSet<String>,
     play_counts: &HashMap<String, i64>,
+    ratings: &HashMap<String, i32>,
     rules: &SmartRules,
 ) -> Vec<String> {
     tracks
@@ -244,6 +257,7 @@ pub fn evaluate_smart(
                 metadata.get(&track.audio_path),
                 favorites.contains(&track.audio_path),
                 play_counts.get(&track.audio_path).copied().unwrap_or(0),
+                ratings.get(&track.audio_path).copied().unwrap_or(0),
                 rules,
             )
         })
@@ -311,7 +325,14 @@ mod tests {
             min_bitrate_kbps: 320,
             ..Default::default()
         };
-        let paths = evaluate_smart(&tracks, &metadata, &HashSet::new(), &HashMap::new(), &rules);
+        let paths = evaluate_smart(
+            &tracks,
+            &metadata,
+            &HashSet::new(),
+            &HashMap::new(),
+            &HashMap::new(),
+            &rules,
+        );
         assert_eq!(paths, vec!["/m/a.flac".to_string()]);
         assert!(rules.describe().contains("1990s"));
     }
@@ -342,7 +363,14 @@ mod tests {
             max_plays: 0,
             ..Default::default()
         };
-        let paths = evaluate_smart(&tracks, &metadata, &favorites, &play_counts, &rules);
+        let paths = evaluate_smart(
+            &tracks,
+            &metadata,
+            &favorites,
+            &play_counts,
+            &HashMap::new(),
+            &rules,
+        );
         assert_eq!(paths, vec!["/m/a.mp3".to_string()]);
     }
 
@@ -357,9 +385,51 @@ mod tests {
             &HashMap::new(),
             &HashSet::new(),
             &HashMap::new(),
+            &HashMap::new(),
             &rules,
         );
         assert_eq!(paths.len(), 1);
+    }
+
+    #[test]
+    fn min_rating_rule_matches_only_rated_tracks() {
+        let tracks = vec![
+            track("/m/a.mp3", "A", "", LyricsStatus::Synced),
+            track("/m/b.mp3", "B", "", LyricsStatus::Synced),
+            track("/m/c.mp3", "C", "", LyricsStatus::Synced),
+        ];
+        // a: 5★, b: 2★, c: unrated.
+        let ratings: HashMap<String, i32> = [("/m/a.mp3".to_string(), 5), ("/m/b.mp3".to_string(), 2)]
+            .into_iter()
+            .collect();
+        let rules = SmartRules {
+            min_rating: 4,
+            ..Default::default()
+        };
+        let paths = evaluate_smart(
+            &tracks,
+            &HashMap::new(),
+            &HashSet::new(),
+            &HashMap::new(),
+            &ratings,
+            &rules,
+        );
+        assert_eq!(paths, vec!["/m/a.mp3".to_string()]);
+        assert!(rules.describe().contains("rated >= 4★"));
+        // min_rating 0 = any, including unrated.
+        let any = SmartRules::default();
+        assert_eq!(
+            evaluate_smart(
+                &tracks,
+                &HashMap::new(),
+                &HashSet::new(),
+                &HashMap::new(),
+                &ratings,
+                &any,
+            )
+            .len(),
+            3
+        );
     }
 
     #[test]

@@ -513,7 +513,9 @@ export component MainWindow inherits Window {
     in-out property <int> sleep-timer-index: 0;
     in-out property <string> sleep-timer-label: "Off";
     in-out property <bool> current-is-favorite: false;
-    
+    // Star rating of the playing track (0 = unrated); player-bar stars.
+    in-out property <int> current-rating: 0;
+
     callback play-pause();
     callback stop-playback();
     callback seek(float);
@@ -531,6 +533,10 @@ export component MainWindow inherits Window {
     callback cycle-sleep-timer();
     callback toggle-favorite(int);
     callback toggle-current-favorite();
+    // (row index, stars 0..5) from the Tracks rows; stars for the
+    // currently playing track from the player bar.
+    callback set-rating(int, int);
+    callback set-current-rating(int);
     
     // Lyrics Panel properties
     in-out property <bool> lyrics-visible: false;
@@ -651,11 +657,13 @@ export component MainWindow inherits Window {
     callback edit-tags-for-artist-track(int);
     callback edit-lyrics-for-artist-track(int);
     callback toggle-favorite-artist-track(int);
+    callback set-artist-track-rating(int, int);
     callback queue-artist-track(int);
 
     // Album detail per-song actions (same set as the Tracks list rows).
     callback edit-lyrics-for-album-track(int);
     callback toggle-favorite-album-track(int);
+    callback set-album-track-rating(int, int);
     callback queue-album-track(int);
     callback play-all-album-tracks();
     callback play-all-artist-tracks();
@@ -674,6 +682,7 @@ export component MainWindow inherits Window {
     callback edit-tags-for-browse-track(int);
     callback edit-lyrics-for-browse-track(int);
     callback toggle-favorite-browse-track(int);
+    callback set-browse-track-rating(int, int);
     callback queue-browse-track(int);
 
     // Smart playlist builder dialog.
@@ -687,6 +696,7 @@ export component MainWindow inherits Window {
     in-out property <string> smart-year-to: "";
     in-out property <string> smart-min-bitrate: "";
     in-out property <string> smart-max-plays: "";
+    in-out property <string> smart-min-rating: "";
     in-out property <int> smart-status-idx: 0;
     in-out property <bool> smart-favorites-only: false;
     in-out property <bool> smart-lossless-only: false;
@@ -1191,6 +1201,7 @@ export component MainWindow inherits Window {
                     select-all-tracks => { root.select-all-tracks(); }
                     delete-track-lyrics(idx) => { root.delete-track-lyrics(idx); }
                     toggle-favorite(idx) => { root.toggle-favorite(idx); }
+                    set-rating(idx, v) => { root.set-rating(idx, v); }
                     search-changed(t) => { root.search-changed(t); }
                     filter-changed(idx) => { root.filter-changed(idx); }
                     sort-changed(mode, asc) => { root.sort-changed(mode, asc); }
@@ -1235,6 +1246,7 @@ export component MainWindow inherits Window {
                     edit-album-track-tags(idx) => { root.edit-tags-for-album-track(idx); }
                     edit-album-track-lyrics(idx) => { root.edit-lyrics-for-album-track(idx); }
                     toggle-album-track-favorite(idx) => { root.toggle-favorite-album-track(idx); }
+                    set-album-track-rating(idx, v) => { root.set-album-track-rating(idx, v); }
                     queue-album-track(idx) => { root.queue-album-track(idx); }
                     play-all-album => { root.play-all-album-tracks(); }
                     fetch-album-cover(idx) => { root.fetch-album-cover(idx); }
@@ -1254,6 +1266,7 @@ export component MainWindow inherits Window {
                     edit-artist-track-tags(idx) => { root.edit-tags-for-artist-track(idx); }
                     edit-artist-track-lyrics(idx) => { root.edit-lyrics-for-artist-track(idx); }
                     toggle-artist-track-favorite(idx) => { root.toggle-favorite-artist-track(idx); }
+                    set-artist-track-rating(idx, v) => { root.set-artist-track-rating(idx, v); }
                     queue-artist-track(idx) => { root.queue-artist-track(idx); }
                     play-all-artist => { root.play-all-artist-tracks(); }
                 }
@@ -1413,6 +1426,7 @@ export component MainWindow inherits Window {
                     edit-track-tags(idx) => { root.edit-tags-for-browse-track(idx); }
                     edit-track-lyrics(idx) => { root.edit-lyrics-for-browse-track(idx); }
                     toggle-track-favorite(idx) => { root.toggle-favorite-browse-track(idx); }
+                    set-track-rating(idx, v) => { root.set-browse-track-rating(idx, v); }
                     queue-track(idx) => { root.queue-browse-track(idx); }
                 }
             }
@@ -1621,10 +1635,12 @@ export component MainWindow inherits Window {
             crossfade-label: root.crossfade-label;
             sleep-timer-label: root.sleep-timer-label;
             current-is-favorite: root.current-is-favorite;
+            current-rating: root.current-rating;
             cycle-playback-speed => { root.cycle-playback-speed(); }
             cycle-crossfade => { root.cycle-crossfade(); }
             cycle-sleep-timer => { root.cycle-sleep-timer(); }
             toggle-current-favorite => { root.toggle-current-favorite(); }
+            set-current-rating(v) => { root.set-current-rating(v); }
         }
     }
 
@@ -2093,6 +2109,7 @@ export component MainWindow inherits Window {
         year-to <=> root.smart-year-to;
         min-bitrate <=> root.smart-min-bitrate;
         max-plays <=> root.smart-max-plays;
+        min-rating <=> root.smart-min-rating;
         status-idx <=> root.smart-status-idx;
         favorites-only <=> root.smart-favorites-only;
         lossless-only <=> root.smart-lossless-only;
