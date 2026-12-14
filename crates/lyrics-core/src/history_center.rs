@@ -49,7 +49,12 @@ pub struct OperationRecord {
 
 fn dir_created_unix(dir: &Path) -> u64 {
     dir.file_name()
-        .and_then(|name| name.to_string_lossy().split('-').next().and_then(|head| head.parse::<u64>().ok()))
+        .and_then(|name| {
+            name.to_string_lossy()
+                .split('-')
+                .next()
+                .and_then(|head| head.parse::<u64>().ok())
+        })
         .unwrap_or(0)
 }
 
@@ -71,7 +76,10 @@ pub fn list_operations(
                 },
                 format!("{} file(s)", snapshot.entries.len()),
             ),
-            Err(_) => ("Tag snapshot (unreadable)".to_string(), "manifest unreadable".to_string()),
+            Err(_) => (
+                "Tag snapshot (unreadable)".to_string(),
+                "manifest unreadable".to_string(),
+            ),
         };
         operations.push(OperationRecord {
             kind: OperationKind::TagSnapshot,

@@ -358,20 +358,9 @@ mod tests {
         );
 
         // Spanish and German sidecars coexist; each load finds its own.
-        write_translation_sidecar_for_lang(
-            &audio,
-            &original,
-            &["Hola".to_string()],
-            "es",
-        )
-        .unwrap();
-        write_translation_sidecar_for_lang(
-            &audio,
-            &original,
-            &["Hallo".to_string()],
-            "de",
-        )
-        .unwrap();
+        write_translation_sidecar_for_lang(&audio, &original, &["Hola".to_string()], "es").unwrap();
+        write_translation_sidecar_for_lang(&audio, &original, &["Hallo".to_string()], "de")
+            .unwrap();
         assert!(dir.join("song.trans.es.lrc").exists());
         assert!(dir.join("song.trans.de.lrc").exists());
         let es_lines = load_translation_lines_for_lang(&audio, "es");

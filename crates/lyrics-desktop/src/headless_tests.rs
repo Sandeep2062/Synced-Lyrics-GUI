@@ -1688,7 +1688,10 @@ fn run_test_browse_and_smart_workflow() {
             .map(|r| r.path.as_str() == rock_synced.audio_path && r.play_count == 2)
             .unwrap_or(false)
     });
-    assert!(played_row.is_some(), "play counts are exposed on track rows");
+    assert!(
+        played_row.is_some(),
+        "play counts are exposed on track rows"
+    );
 
     // Library health strip is populated.
     assert!(
@@ -1828,7 +1831,11 @@ fn run_test_browse_and_smart_workflow() {
     assert_eq!(h.window.get_tag_editor_batch_index(), 1);
     assert_eq!(h.window.get_tag_editor_batch_total(), 3);
     h.window.invoke_tag_editor_batch_next();
-    assert_eq!(h.window.get_tag_editor_batch_index(), 2, "Next walks forward");
+    assert_eq!(
+        h.window.get_tag_editor_batch_index(),
+        2,
+        "Next walks forward"
+    );
     h.window.invoke_tag_editor_batch_next();
     assert_eq!(
         h.window.get_tag_editor_batch_index(),

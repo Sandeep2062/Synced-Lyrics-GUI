@@ -152,7 +152,8 @@ pub fn load_tag_health_inputs(
         .iter()
         .map(|track| {
             let tags = crate::tags::read_tags(&track.audio_path).unwrap_or_default();
-            let cover_hash = crate::tags::read_cover_bytes(&track.audio_path).map(|bytes| fnv1a(&bytes));
+            let cover_hash =
+                crate::tags::read_cover_bytes(&track.audio_path).map(|bytes| fnv1a(&bytes));
             TagHealthInput {
                 track: track.clone(),
                 tags,
@@ -293,7 +294,10 @@ pub fn audit_tag_health(inputs: &[TagHealthInput]) -> (TagHealthStats, Vec<TagHe
                 majority_patch.insert(i, patch);
             }
             if let Some(hash) = input.cover_hash {
-                group_cover_hashes.entry(key.clone()).or_default().insert(hash);
+                group_cover_hashes
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(hash);
             }
             if let Some(track_number) = input.tags.track_number {
                 let disc = input.tags.disc_number.unwrap_or(1);
@@ -343,9 +347,24 @@ pub fn audit_tag_health(inputs: &[TagHealthInput]) -> (TagHealthStats, Vec<TagHe
             }
         }
         let fields: [(&str, bool, &str, TagPatch); 7] = [
-            ("title", tags.title.trim().is_empty(), "title", TagPatch::default()),
-            ("artist", tags.artist.trim().is_empty(), "artist", TagPatch::default()),
-            ("album", tags.album.trim().is_empty(), "album", TagPatch::default()),
+            (
+                "title",
+                tags.title.trim().is_empty(),
+                "title",
+                TagPatch::default(),
+            ),
+            (
+                "artist",
+                tags.artist.trim().is_empty(),
+                "artist",
+                TagPatch::default(),
+            ),
+            (
+                "album",
+                tags.album.trim().is_empty(),
+                "album",
+                TagPatch::default(),
+            ),
             (
                 "album_artist",
                 tags.album_artist.trim().is_empty(),
@@ -414,10 +433,7 @@ pub fn audit_tag_health(inputs: &[TagHealthInput]) -> (TagHealthStats, Vec<TagHe
         }
         if let (Some(number), Some(total)) = (tags.disc_number, tags.disc_total) {
             if number > total {
-                invalid.push((
-                    "disc",
-                    format!("Disc {number} exceeds disc total {total}"),
-                ));
+                invalid.push(("disc", format!("Disc {number} exceeds disc total {total}")));
             }
         }
         if let Some(bpm) = tags.bpm {
@@ -469,7 +485,9 @@ pub fn audit_tag_health(inputs: &[TagHealthInput]) -> (TagHealthStats, Vec<TagHe
                 if let Some(maj) = majority(&artist_values) {
                     if !tags.album_artist.trim().is_empty() && tags.album_artist != maj {
                         let current_artist = tags.album_artist.as_str();
-                        reasons.push(format!("album artist is '{current_artist}', most of the album uses '{maj}'"));
+                        reasons.push(format!(
+                            "album artist is '{current_artist}', most of the album uses '{maj}'"
+                        ));
                         patch.album_artist = Some(maj);
                     }
                 }
@@ -494,7 +512,10 @@ pub fn audit_tag_health(inputs: &[TagHealthInput]) -> (TagHealthStats, Vec<TagHe
                     .collect();
                 if let Some(maj) = majority(&genre_values) {
                     if !tags.genre.trim().is_empty() && tags.genre != maj {
-                        reasons.push(format!("genre is '{}', most of the album uses '{maj}'", tags.genre));
+                        reasons.push(format!(
+                            "genre is '{}', most of the album uses '{maj}'",
+                            tags.genre
+                        ));
                         patch.genre = Some(maj);
                     }
                 }
@@ -584,7 +605,8 @@ pub fn audit_tag_health(inputs: &[TagHealthInput]) -> (TagHealthStats, Vec<TagHe
                     input,
                     TagHealthCategory::MissingLoudness,
                     "loudness",
-                    "No loudness measurement or ReplayGain tags — playback levels will jump".to_string(),
+                    "No loudness measurement or ReplayGain tags — playback levels will jump"
+                        .to_string(),
                     true,
                     None,
                 );
@@ -592,7 +614,10 @@ pub fn audit_tag_health(inputs: &[TagHealthInput]) -> (TagHealthStats, Vec<TagHe
         }
     }
 
-    let affected: HashSet<&str> = issues.iter().map(|issue| issue.audio_path.as_str()).collect();
+    let affected: HashSet<&str> = issues
+        .iter()
+        .map(|issue| issue.audio_path.as_str())
+        .collect();
     stats.tracks_with_issues = affected.len();
     (stats, issues)
 }
@@ -673,7 +698,10 @@ mod tests {
             .expect("album artist issue");
         assert!(issue.is_safe);
         assert_eq!(
-            issue.suggested_patch.as_ref().and_then(|p| p.album_artist.as_deref()),
+            issue
+                .suggested_patch
+                .as_ref()
+                .and_then(|p| p.album_artist.as_deref()),
             Some("Artist")
         );
     }

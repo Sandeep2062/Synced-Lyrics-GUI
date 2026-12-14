@@ -73,19 +73,28 @@ fn json_string(value: &serde_json::Value, keys: &[&str]) -> String {
 fn json_duration_secs(value: &serde_json::Value) -> Option<f64> {
     let raw = get_ci(
         value,
-        &["durationms", "duration_ms", "durationsecs", "duration", "lengthms", "length"],
+        &[
+            "durationms",
+            "duration_ms",
+            "durationsecs",
+            "duration",
+            "lengthms",
+            "length",
+        ],
     )?;
     let number = raw.as_f64()?;
-    let key_is_ms = ["durationms", "duration_ms", "lengthms"].iter().any(|needle| {
-        value
-            .as_object()
-            .map(|object| {
-                object.keys().any(|key| {
-                    key.to_ascii_lowercase().replace('_', "") == *needle
+    let key_is_ms = ["durationms", "duration_ms", "lengthms"]
+        .iter()
+        .any(|needle| {
+            value
+                .as_object()
+                .map(|object| {
+                    object
+                        .keys()
+                        .any(|key| key.to_ascii_lowercase().replace('_', "") == *needle)
                 })
-            })
-            .unwrap_or(false)
-    });
+                .unwrap_or(false)
+        });
     if key_is_ms || number > 100_000.0 {
         Some(number / 1000.0)
     } else {
@@ -97,10 +106,7 @@ fn entry_from_json_object(value: &serde_json::Value) -> Option<OnlinePlaylistEnt
     // Spotify library JSON nests the real track under "track".
     let track_value = get_ci(value, &["track"]).filter(|nested| nested.is_object());
     let source = track_value.unwrap_or(value);
-    let title = json_string(
-        source,
-        &["title", "trackname", "name", "song"],
-    );
+    let title = json_string(source, &["title", "trackname", "name", "song"]);
     let artist = {
         let direct = json_string(
             source,
@@ -245,11 +251,21 @@ fn parse_csv_playlist(text: &str) -> Vec<OnlinePlaylistEntry> {
         return Vec::new();
     }
     let header: Vec<String> = rows[0].iter().map(|cell| normalize_header(cell)).collect();
-    let find = |needles: &[&str]| header.iter().position(|name| needles.contains(&name.as_str()));
+    let find = |needles: &[&str]| {
+        header
+            .iter()
+            .position(|name| needles.contains(&name.as_str()))
+    };
     let title_col = find(&["title", "trackname", "track", "name", "songname", "song"]);
     let artist_col = find(&["artist", "artistname", "artists", "creator", "performer"]);
     let album_col = find(&["album", "albumname", "albumtitle"]);
-    let duration_col = find(&["duration", "durationms", "durationsecs", "length", "lengthms"]);
+    let duration_col = find(&[
+        "duration",
+        "durationms",
+        "durationsecs",
+        "length",
+        "lengthms",
+    ]);
     let duration_is_ms = duration_col
         .map(|index| rows[0][index].to_ascii_lowercase().contains("ms"))
         .unwrap_or(false)
@@ -271,7 +287,11 @@ fn parse_csv_playlist(text: &str) -> Vec<OnlinePlaylistEntry> {
     data_rows
         .iter()
         .filter_map(|row| {
-            let get = |index: usize| row.get(index).map(|cell| cell.trim().to_string()).unwrap_or_default();
+            let get = |index: usize| {
+                row.get(index)
+                    .map(|cell| cell.trim().to_string())
+                    .unwrap_or_default()
+            };
             let title = get(title_i);
             let artist = get(artist_i);
             if title.is_empty() && artist.is_empty() {
@@ -410,7 +430,8 @@ mod tests {
 
     #[test]
     fn parses_spotify_style_csv() {
-        let text = "Track Name,Artist Name,Album Name,Duration (ms)\n\"Hello, World\",Adele,25,295000\n";
+        let text =
+            "Track Name,Artist Name,Album Name,Duration (ms)\n\"Hello, World\",Adele,25,295000\n";
         let entries = parse_online_playlist(text).expect("csv");
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].title, "Hello, World");

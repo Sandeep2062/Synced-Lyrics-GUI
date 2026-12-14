@@ -56,23 +56,20 @@ fn line_similarity(left: &str, right: &str) -> f64 {
 /// forward cursor tolerates insertions/deletions (extra choruses, tags)
 /// while repeated short lines stay anchored to their first plausible
 /// occurrence after the previous match.
-pub fn align_plain_lines(
-    plain: &[String],
-    reference: &[LrcLine],
-) -> Vec<(usize, usize, f64)> {
+pub fn align_plain_lines(plain: &[String], reference: &[LrcLine]) -> Vec<(usize, usize, f64)> {
     let mut matches: Vec<(usize, usize, f64)> = Vec::new();
     let mut cursor = 0usize;
     for (plain_index, line) in plain.iter().enumerate() {
         let mut best: Option<(usize, f64)> = None;
         let window_end = (cursor + 16).min(reference.len());
-        for (ref_index, reference_line) in reference
-            .iter()
-            .enumerate()
-            .take(window_end)
-            .skip(cursor)
+        for (ref_index, reference_line) in
+            reference.iter().enumerate().take(window_end).skip(cursor)
         {
             let score = line_similarity(line, &reference_line.text);
-            if best.map(|(_, best_score)| score > best_score).unwrap_or(true) {
+            if best
+                .map(|(_, best_score)| score > best_score)
+                .unwrap_or(true)
+            {
                 best = Some((ref_index, score));
             }
             if score >= 0.999 {
@@ -303,7 +300,13 @@ pub fn auto_sync_plain_lyrics(
         return Err("the reference lyrics have too few timestamps to transfer".to_string());
     }
     let metadata = crate::lrc::parse_metadata(plain_text);
-    Ok(auto_sync_lines(&plain, &reference, &metadata, target_duration_secs, offset_seconds))
+    Ok(auto_sync_lines(
+        &plain,
+        &reference,
+        &metadata,
+        target_duration_secs,
+        offset_seconds,
+    ))
 }
 
 #[cfg(test)]

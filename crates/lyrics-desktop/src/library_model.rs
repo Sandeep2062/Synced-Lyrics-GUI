@@ -1051,8 +1051,10 @@ pub(crate) fn load_library_into_ui(
         .collect();
     for track_data in &mut ui_tracks {
         track_data.is_favorite = favorite_set.contains(track_data.path.as_str());
-        track_data.play_count =
-            play_counts.get(track_data.path.as_str()).copied().unwrap_or(0) as i32;
+        track_data.play_count = play_counts
+            .get(track_data.path.as_str())
+            .copied()
+            .unwrap_or(0) as i32;
     }
 
     UI_LIBRARY.with(|lib| {
@@ -1947,11 +1949,7 @@ pub(crate) fn refresh_detail_rows(
                 track_cover_now(t, art_loader),
             );
             data.is_favorite = state.favorite_paths.contains(&t.audio_path);
-            data.play_count = state
-                .play_counts
-                .get(&t.audio_path)
-                .copied()
-                .unwrap_or(0) as i32;
+            data.play_count = state.play_counts.get(&t.audio_path).copied().unwrap_or(0) as i32;
             data
         })
         .collect();
@@ -2059,9 +2057,7 @@ pub(crate) fn wire_browse_and_smart_views(
                         w.set_lyrics_action_is_busy(false);
                         w.set_lyrics_action_is_error(true);
                         w.set_lyrics_action_sticky(true);
-                        w.set_lyrics_action_status(
-                            "Select a genre, year or decade first.".into(),
-                        );
+                        w.set_lyrics_action_status("Select a genre, year or decade first.".into());
                         return;
                     }
                 }
@@ -2074,10 +2070,7 @@ pub(crate) fn wire_browse_and_smart_views(
                     rules.year_to = year;
                 }
                 2 => {
-                    rules.decade = group_name
-                        .trim_end_matches('s')
-                        .parse()
-                        .unwrap_or(0);
+                    rules.decade = group_name.trim_end_matches('s').parse().unwrap_or(0);
                 }
                 _ => {
                     rules.genre_contains = group_name.clone();
@@ -2098,15 +2091,14 @@ pub(crate) fn wire_browse_and_smart_views(
             };
             let (rows, count) = {
                 let Ok(s) = state.lock() else { return };
-                let count =
-                    lyrics_core::evaluate_smart(
-                        &s.all_tracks,
-                        &s.metadata,
-                        &s.favorite_paths,
-                        &s.play_counts,
-                        &rules,
-                    )
-                    .len();
+                let count = lyrics_core::evaluate_smart(
+                    &s.all_tracks,
+                    &s.metadata,
+                    &s.favorite_paths,
+                    &s.play_counts,
+                    &rules,
+                )
+                .len();
                 (
                     build_playlist_rows(
                         &db,
