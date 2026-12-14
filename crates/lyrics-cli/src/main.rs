@@ -83,6 +83,10 @@ COMMANDS:
   duplicates [--apply]       List duplicate groups (or move extras to _Duplicates)
   bundle export|import       Lyrics .tar bundle export/import (portable .lrc set)
   replaygain scan|show       Measure per-track loudness (LUFS) for ReplayGain
+  smart-playlists <action>   list|create|delete|show|tracks (auto-updating rules)
+                             create <name> [genre=.. artist=.. decade=1990 bitrate=320
+                             status=synced plays=0 favorites=1 lossless=1 word=1]
+  translate <file> [lang]    Auto-translate lyrics into <song>.trans.lrc (MyMemory)
   backup [destination]       Consistent backup of library.sqlite3 (VACUUM INTO)
   restore <backup> --yes     Restore library.sqlite3 from a backup
 
@@ -493,7 +497,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         | "find" | "identify" | "tags" | "health" | "show" | "write" | "offset" | "favorite"
         | "favourite" | "delete-lyrics" | "directories" | "settings" | "logs" | "update"
         | "playlist" | "queue" | "duplicates" | "bundle" | "replaygain" | "backup" | "restore"
-        | "export-tags" | "undo-tags" => {}
+        | "export-tags" | "undo-tags" | "smart-playlists" | "translate" => {}
         other => return Err(format!("unknown command '{other}' (see --help)")),
     }
     cli.command = command;
@@ -4129,6 +4133,14 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             let db = open_database()?;
             run_replaygain(&cli, &db)
         }
+        "smart-playlists" => {
+            let db = open_database()?;
+            run_smart_playlists(&cli, &db)
+        }
+        "translate" => {
+            let db = open_database()?;
+            run_translate(&cli, &db)
+        }
         "backup" => run_backup(&cli),
         "restore" => run_restore(&cli),
         "export-tags" => {
@@ -4177,6 +4189,240 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
         }
         _ => unreachable!("command was validated in parse_args"),
     }
+}
+
+/// Parse `key=value` rule tokens for `smart-playlists create`.
+fn parse_smart_rules(tokens: &[String]) -> Result<lyrics_core::SmartRules, String> {
+    let mut rules = lyrics_core::SmartRules::default();
+    let truthy = |v: &str| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on");
+    for token in tokens {
+        let Some((key, value)) = token.split_once('=') else {
+            return Err(format!(
+                "expected key=value rule, got '{token}' (genre= artist= album= decade= from= to= bitrate= status= plays= favorites=1 lossless=1 word=1)"
+            ));
+        };
+        match key.to_ascii_lowercase().as_str() {
+            "genre" => rules.genre_contains = value.to_string(),
+            "artist" => rules.artist_contains = value.to_string(),
+            "album" => rules.album_contains = value.to_string(),
+            "decade" => {
+                rules.decade = value
+                    .parse()
+                    .map_err(|_| format!("decade '{value}' is not a number"))?
+            }
+            "from" | "year-from" => {
+                rules.year_from = value
+                    .parse()
+                    .map_err(|_| format!("from '{value}' is not a number"))?
+            }
+            "to" | "year-to" => {
+                rules.year_to = value
+                    .parse()
+                    .map_err(|_| format!("to '{value}' is not a number"))?
+            }
+            "bitrate" | "min-bitrate" => {
+                rules.min_bitrate_kbps = value
+                    .parse()
+                    .map_err(|_| format!("bitrate '{value}' is not a number"))?
+            }
+            "status" => rules.status = value.to_string(),
+            "plays" | "max-plays" => {
+                rules.max_plays = value
+                    .parse()
+                    .map_err(|_| format!("plays '{value}' is not a number"))?
+            }
+            "favorites" | "favourite" => rules.favorites_only = truthy(value),
+            "lossless" => rules.lossless_only = truthy(value),
+            "word" | "word-synced" => rules.word_only = truthy(value),
+            other => return Err(format!("unknown smart rule '{other}'")),
+        }
+    }
+    Ok(rules)
+}
+
+fn smart_evaluate(db: &LibraryDb, rules: &lyrics_core::SmartRules) -> Result<Vec<String>, String> {
+    let tracks = db.tracks().map_err(|e| e.to_string())?;
+    let metadata = db.track_metadata_map().unwrap_or_default();
+    let favorites: std::collections::HashSet<String> = db
+        .favorite_paths()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let play_counts = db.play_counts().unwrap_or_default();
+    Ok(lyrics_core::evaluate_smart(
+        &tracks,
+        &metadata,
+        &favorites,
+        &play_counts,
+        rules,
+    ))
+}
+
+fn run_smart_playlists(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
+    let action = cli
+        .positionals
+        .first()
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| "list".to_string());
+    match action.as_str() {
+        "list" | "ls" => {
+            let lists = db.list_smart_playlists().map_err(|e| e.to_string())?;
+            if cli.json {
+                let rows: Vec<Value> = lists
+                    .iter()
+                    .map(|p| {
+                        let count = smart_evaluate(db, &p.rules).map(|v| v.len()).unwrap_or(0);
+                        json!({"id": p.id, "name": p.name, "rules": p.rules.describe(), "track_count": count})
+                    })
+                    .collect();
+                println!("{}", json!({"smart_playlists": rows}));
+            } else if lists.is_empty() {
+                println!(
+                    "no smart playlists (create one with: smart-playlists create <name> [rules])"
+                );
+            } else {
+                for p in &lists {
+                    let count = smart_evaluate(db, &p.rules).map(|v| v.len()).unwrap_or(0);
+                    println!(
+                        "{}\t⚡ {} — {} ({} track(s))",
+                        p.id,
+                        p.name,
+                        p.rules.describe(),
+                        count
+                    );
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "create" => {
+            let Some(name) = cli.positionals.get(1) else {
+                return Err("smart-playlists create needs a name".to_string());
+            };
+            let rules = parse_smart_rules(&cli.positionals[2..])?;
+            let id = db
+                .create_smart_playlist(name, &rules)
+                .map_err(|e| e.to_string())?;
+            let count = smart_evaluate(db, &rules).map(|v| v.len()).unwrap_or(0);
+            if cli.json {
+                println!(
+                    "{}",
+                    json!({"id": id, "name": name, "rules": rules.describe(), "track_count": count})
+                );
+            } else {
+                println!(
+                    "created ⚡ {name} ({}) — {count} track(s) match",
+                    rules.describe()
+                );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "delete" | "remove" => {
+            let Some(name) = cli.positionals.get(1) else {
+                return Err("smart-playlists delete needs a name".to_string());
+            };
+            let Some(info) = db.smart_playlist_by_name(name).map_err(|e| e.to_string())? else {
+                return Err(format!("no smart playlist named '{name}'"));
+            };
+            db.delete_smart_playlist(info.id)
+                .map_err(|e| e.to_string())?;
+            println!("deleted ⚡ {name}");
+            Ok(ExitCode::SUCCESS)
+        }
+        "show" => {
+            let Some(name) = cli.positionals.get(1) else {
+                return Err("smart-playlists show needs a name".to_string());
+            };
+            let Some(info) = db.smart_playlist_by_name(name).map_err(|e| e.to_string())? else {
+                return Err(format!("no smart playlist named '{name}'"));
+            };
+            let paths = smart_evaluate(db, &info.rules)?;
+            if cli.json {
+                println!(
+                    "{}",
+                    json!({"id": info.id, "name": info.name, "rules": info.rules.describe(), "track_count": paths.len(), "tracks": paths})
+                );
+            } else {
+                println!("⚡ {} — {}", info.name, info.rules.describe());
+                println!("{} track(s)", paths.len());
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        "tracks" => {
+            let Some(name) = cli.positionals.get(1) else {
+                return Err("smart-playlists tracks needs a name".to_string());
+            };
+            let Some(info) = db.smart_playlist_by_name(name).map_err(|e| e.to_string())? else {
+                return Err(format!("no smart playlist named '{name}'"));
+            };
+            let paths = smart_evaluate(db, &info.rules)?;
+            let tracks = db.tracks().map_err(|e| e.to_string())?;
+            let by_path: std::collections::HashMap<&str, &Track> =
+                tracks.iter().map(|t| (t.audio_path.as_str(), t)).collect();
+            if cli.json {
+                println!("{}", json!({"tracks": paths}));
+            } else {
+                for path in &paths {
+                    match by_path.get(path.as_str()) {
+                        Some(t) => println!("{} — {}\t{}", t.artist, t.title, path),
+                        None => println!("{path}"),
+                    }
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        other => Err(format!(
+            "unknown smart-playlists action '{other}' (list|create|delete|show|tracks)"
+        )),
+    }
+}
+
+fn run_translate(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
+    let Some(file) = cli.positionals.first() else {
+        return Err("translate needs an audio file (and optional language, e.g. es)".to_string());
+    };
+    let track = resolve_track(db, file)?;
+    let lang = cli
+        .positionals
+        .get(1)
+        .cloned()
+        .or_else(|| {
+            load_settings()
+                .ok()
+                .map(|s| s.translation_lang)
+                .filter(|l| !l.trim().is_empty())
+        })
+        .unwrap_or_else(|| "es".to_string());
+    let contents = std::fs::read_to_string(&track.lrc_path)
+        .ok()
+        .filter(|c| !c.trim().is_empty())
+        .or_else(|| embedded_lyrics(std::path::Path::new(&track.audio_path)))
+        .ok_or_else(|| format!("no lyrics found for {file}"))?;
+    let lines = lyrics_core::parse_lines(&contents);
+    if lines.is_empty() {
+        return Err(format!("no lyric lines found for {file}"));
+    }
+    let texts: Vec<String> = lines.iter().map(|l| l.text.clone()).collect();
+    let translated = lyrics_core::translate_lines(&texts, "auto", &lang)
+        .or_else(|_| lyrics_core::translate_lines(&texts, "en", &lang))
+        .map_err(|e| format!("translation failed: {e}"))?;
+    let path = lyrics_core::write_translation_sidecar(
+        std::path::Path::new(&track.audio_path),
+        &lines,
+        &translated,
+    )?;
+    if cli.json {
+        println!(
+            "{}",
+            json!({"track": track.audio_path, "lang": lang, "sidecar": path.to_string_lossy(), "lines": translated.len()})
+        );
+    } else {
+        println!(
+            "translated {} line(s) to '{lang}' -> {}",
+            translated.len(),
+            path.display()
+        );
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn main() -> ExitCode {

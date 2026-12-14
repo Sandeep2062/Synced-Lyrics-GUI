@@ -32,7 +32,7 @@ fn configured_directories() -> Vec<PathBuf> {
 
 /// One incremental pass over every configured directory, reusing the
 /// startup-scan logic. Returns true when anything changed on disk.
-fn scan_all_directories() -> bool {
+fn scan_all_directories(app_state: &Arc<Mutex<AppState>>) -> bool {
     let Ok(db) = open_database() else {
         return false;
     };
@@ -54,6 +54,11 @@ fn scan_all_directories() -> bool {
             let pruned = db
                 .prune_missing_tracks_under(std::path::Path::new(dir), &present)
                 .unwrap_or(0);
+            if pruned > 0 {
+                if let Ok(mut s) = app_state.lock() {
+                    s.last_pruned_count = pruned;
+                }
+            }
             if !result.changed_tracks.is_empty() || pruned > 0 {
                 any_changed = true;
             }
@@ -139,7 +144,7 @@ pub(crate) fn spawn_folder_watcher(
                 }
             }
 
-            if scan_all_directories() {
+            if scan_all_directories(&state) {
                 let event_loop = event_loop.clone();
                 let state = Arc::clone(&state);
                 let cache = Arc::clone(&cache);

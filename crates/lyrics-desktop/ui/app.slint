@@ -20,8 +20,11 @@ import { BatchDownloadDialog, BatchLogEntry, BatchStats } from "batch_download_d
 import { BatchDownloadPill } from "batch_download_pill.slint";
 
 import { LogsView, LogEntry } from "logs_view.slint";
+import { BrowseView, BrowseGroupData } from "browse_view.slint";
+import { SmartPlaylistDialog, SmartPlaylistRow } from "smart_playlist_dialog.slint";
+import { MiniPlayerWindow } from "mini_player.slint";
 
-export { TrackData, PlaylistData, AlbumData, ArtistData, LyricLine, LyricWord, BatchLogEntry, BatchStats, HealthTrackRow, HealthResultLog, PreviewDiffItem, LogEntry, ProviderCandidate, ProviderSearchState, EditorSyncedLine, EditorPlainLine }
+export { TrackData, PlaylistData, AlbumData, ArtistData, LyricLine, LyricWord, BatchLogEntry, BatchStats, HealthTrackRow, HealthResultLog, PreviewDiffItem, LogEntry, ProviderCandidate, ProviderSearchState, EditorSyncedLine, EditorPlainLine, BrowseGroupData, SmartPlaylistRow, MiniPlayerWindow }
 
 export component MainWindow inherits Window {
     title: "Synced Lyrics";
@@ -38,8 +41,16 @@ export component MainWindow inherits Window {
     in-out property <bool> queue-visible: false;
     in-out property <bool> now-playing-visible: false;
     in-out property <bool> mini-player-mode: false;
+    // Floating mini-player visibility follows mini-player-mode (Rust shows /
+    // hides the separate always-on-top window).
+    changed mini-player-mode => { root.mini-player-mode-changed(root.mini-player-mode); }
+    callback mini-player-mode-changed(bool);
     in-out property <[TrackData]> queue-tracks: root.tracks;
     in-out property <int> current-queue-index: -1;
+    in-out property <bool> queue-normalize-enabled: false;
+    in-out property <string> queue-normalize-status: "";
+    callback toggle-queue-normalize();
+    callback measure-queue-loudness();
     in-out property <string> track-album: "";
     in-out property <string> next-track-preview: "";
     in-out property <color> dominant-color-1 <=> Theme.dominant-color-1;
@@ -321,6 +332,10 @@ export component MainWindow inherits Window {
                         root.active-tab = 5;
                         return EventResult.accept;
                     }
+                    if event.text == "7" {
+                        root.active-tab = 6;
+                        return EventResult.accept;
+                    }
                 }
             }
 
@@ -580,6 +595,62 @@ export component MainWindow inherits Window {
     callback play-artist-track(int);
     callback edit-tags-for-artist(int);
     callback edit-tags-for-artist-track(int);
+    callback edit-lyrics-for-artist-track(int);
+    callback toggle-favorite-artist-track(int);
+    callback queue-artist-track(int);
+
+    // Album detail per-song actions (same set as the Tracks list rows).
+    callback edit-lyrics-for-album-track(int);
+    callback toggle-favorite-album-track(int);
+    callback queue-album-track(int);
+    callback play-all-album-tracks();
+    callback play-all-artist-tracks();
+
+    // BrowseView properties (Genre / Year / Decade pages, tab 6)
+    in-out property <[BrowseGroupData]> browse-groups: [];
+    in-out property <int> browse-mode: 0;
+    in-out property <int> selected-browse-group-index: -1;
+    in-out property <[TrackData]> browse-tracks: [];
+
+    callback browse-mode-changed(int);
+    callback select-browse-group(int);
+    callback play-browse-track(int);
+    callback play-all-browse-tracks();
+    callback edit-tags-for-browse-track(int);
+    callback edit-lyrics-for-browse-track(int);
+    callback toggle-favorite-browse-track(int);
+    callback queue-browse-track(int);
+
+    // Smart playlist builder dialog.
+    in-out property <bool> smart-dialog-open: false;
+    in-out property <string> smart-name: "";
+    in-out property <string> smart-genre: "";
+    in-out property <string> smart-artist: "";
+    in-out property <string> smart-album: "";
+    in-out property <string> smart-decade: "";
+    in-out property <string> smart-year-from: "";
+    in-out property <string> smart-year-to: "";
+    in-out property <string> smart-min-bitrate: "";
+    in-out property <string> smart-max-plays: "";
+    in-out property <int> smart-status-idx: 0;
+    in-out property <bool> smart-favorites-only: false;
+    in-out property <bool> smart-lossless-only: false;
+    in-out property <bool> smart-word-only: false;
+    in-out property <[SmartPlaylistRow]> smart-existing: [];
+    in-out property <string> smart-status-message: "";
+
+    callback new-smart-playlist();
+    callback create-smart-playlist();
+    callback delete-smart-playlist(int);
+    callback close-smart-dialog();
+
+    // Library health strip on the Tracks page.
+    in-out property <string> tracks-health-text: "";
+    callback open-health();
+
+    // Show translation sidecar lines under the originals.
+    in-out property <bool> show-translation: false;
+    in-out property <bool> lyrics-has-translation: false;
     
     // SettingsView properties
     in-out property <[string]> settings-music-dirs: [];
@@ -604,6 +675,7 @@ export component MainWindow inherits Window {
     in-out property <bool> settings-embed-lyrics-in-tags: false;
     in-out property <bool> settings-prefer-word-sync: true;
     in-out property <bool> settings-replay-gain: false;
+    in-out property <string> settings-translation-lang: "es";
     in-out property <string> settings-data-status: "";
     // Live per-provider quota text, refreshed from the core rate limiters.
     in-out property <string> quota-lrclib-limit: "Limit: 120/min · Unlimited/day";
@@ -781,6 +853,9 @@ export component MainWindow inherits Window {
     in-out property <int> editor-active-line-index: -1;
     in-out property <string> editor-status-message: "";
     in-out property <bool> editor-status-is-error: false;
+    in-out property <bool> editor-translation-open: false;
+    in-out property <string> editor-translation-text: "";
+    in-out property <bool> editor-translation-busy: false;
     callback edit-lyrics-for-current();
     callback edit-lyrics-for-track(int);
     callback edit-lyrics-by-path(string);
@@ -800,6 +875,9 @@ export component MainWindow inherits Window {
     callback editor-add-plain-line();
     callback editor-delete-plain-line(int);
     callback editor-apply-freeform-text(string);
+    callback editor-toggle-translation();
+    callback editor-save-translation();
+    callback editor-auto-translate();
 
     // Mp3tag-style audio-tag editor (one file at a time)
     in-out property <bool> tag-editor-open: false;
@@ -829,6 +907,7 @@ export component MainWindow inherits Window {
     in-out property <string> tag-editor-cover-info: "";
     in-out property <bool> tag-editor-is-dirty: false;
     in-out property <bool> tag-editor-batch-mode: false;
+    in-out property <[string]> tag-editor-batch-track-names: [];
     in-out property <string> tag-editor-rename-template: "{artist} - {title}";
     in-out property <string> tag-editor-status-message: "";
     in-out property <bool> tag-editor-status-is-error: false;
@@ -1026,6 +1105,10 @@ export component MainWindow inherits Window {
                     show-missing-covers <=> root.albums-show-missing-covers;
                     edit-album-tags(idx) => { root.edit-tags-for-album(idx); }
                     edit-album-track-tags(idx) => { root.edit-tags-for-album-track(idx); }
+                    edit-album-track-lyrics(idx) => { root.edit-lyrics-for-album-track(idx); }
+                    toggle-album-track-favorite(idx) => { root.toggle-favorite-album-track(idx); }
+                    queue-album-track(idx) => { root.queue-album-track(idx); }
+                    play-all-album => { root.play-all-album-tracks(); }
                     fetch-album-cover(idx) => { root.fetch-album-cover(idx); }
                     fetch-missing-covers => { root.fetch-missing-covers(); }
                     covers-filter-changed(v) => { root.albums-covers-filter-changed(v); }
@@ -1041,6 +1124,10 @@ export component MainWindow inherits Window {
                     play-track(idx) => { root.play-artist-track(idx); }
                     edit-artist-tags(idx) => { root.edit-tags-for-artist(idx); }
                     edit-artist-track-tags(idx) => { root.edit-tags-for-artist-track(idx); }
+                    edit-artist-track-lyrics(idx) => { root.edit-lyrics-for-artist-track(idx); }
+                    toggle-artist-track-favorite(idx) => { root.toggle-favorite-artist-track(idx); }
+                    queue-artist-track(idx) => { root.queue-artist-track(idx); }
+                    play-all-artist => { root.play-all-artist-tracks(); }
                 }
                 if root.active-tab == 3: HealthView {
                     total-count: root.health-total-count;
@@ -1108,6 +1195,8 @@ export component MainWindow inherits Window {
                     embed-lyrics-in-tags <=> root.settings-embed-lyrics-in-tags;
                     prefer-word-sync <=> root.settings-prefer-word-sync;
                     replay-gain <=> root.settings-replay-gain;
+                    show-translation <=> root.show-translation;
+                    translation-lang <=> root.settings-translation-lang;
                     data-status: root.settings-data-status;
                     quota-lrclib-limit: root.quota-lrclib-limit;
                     quota-lrclib-remaining: root.quota-lrclib-remaining;
@@ -1172,6 +1261,22 @@ export component MainWindow inherits Window {
                     active-subtab <=> root.logs-active-subtab;
                     search-text <=> root.logs-search-text;
                     export-logs => { root.export-logs(); }
+                }
+                if root.active-tab == 6: BrowseView {
+                    groups: root.browse-groups;
+                    mode: root.browse-mode;
+                    selected-group-index: root.selected-browse-group-index;
+                    group-tracks: root.browse-tracks;
+                    playing-path: root.playing-path;
+                    is-playing: root.is-playing;
+                    mode-changed(m) => { root.browse-mode-changed(m); }
+                    select-group(idx) => { root.select-browse-group(idx); }
+                    play-track(idx) => { root.play-browse-track(idx); }
+                    play-all => { root.play-all-browse-tracks(); }
+                    edit-track-tags(idx) => { root.edit-tags-for-browse-track(idx); }
+                    edit-track-lyrics(idx) => { root.edit-lyrics-for-browse-track(idx); }
+                    toggle-track-favorite(idx) => { root.toggle-favorite-browse-track(idx); }
+                    queue-track(idx) => { root.queue-browse-track(idx); }
                 }
             }
 
@@ -1248,12 +1353,16 @@ export component MainWindow inherits Window {
                 now-playing-has-cover: root.has-cover;
                 repeat-mode: root.repeat-mode;
                 shuffle-enabled: root.shuffle-enabled;
+                normalize-enabled: root.queue-normalize-enabled;
+                normalize-status: root.queue-normalize-status;
 
                 close => { root.queue-visible = false; }
                 play-track(idx) => { root.play-queue-track(idx); }
                 clear-queue => { root.queue-tracks = []; }
                 cycle-repeat => { root.cycle-repeat(); }
                 toggle-shuffle => { root.toggle-shuffle(); }
+                toggle-normalize => { root.toggle-queue-normalize(); }
+                measure-queue-loudness => { root.measure-queue-loudness(); }
             }
 
             // Fullscreen Now Playing Stage Overlay
@@ -1289,6 +1398,7 @@ export component MainWindow inherits Window {
                 active-words-row1: root.active-words-row1;
                 active-words-row2: root.active-words-row2;
                 lyrics-offset-ms: root.lyrics-offset-ms;
+                show-translation: root.show-translation;
                 offset-save-status: root.lyrics-offset-save-status;
                 action-status: root.lyrics-action-status;
                 action-is-error: root.lyrics-action-is-error;
@@ -1455,117 +1565,8 @@ export component MainWindow inherits Window {
         }
     }
 
-    // Mini-Player Floating Mode Overlay
-    if root.mini-player-mode: Rectangle {
-        x: parent.width - self.width - 24px;
-        y: parent.height - 92px - self.height - 18px;
-        width: 370px;
-        height: 104px;
-        border-radius: 14px;
-        background: Theme.bg-card;
-        border-width: 1px;
-        border-color: Theme.accent-violet;
-        drop-shadow-blur: 16px;
-        drop-shadow-color: Theme.shadow-medium;
-
-        VerticalLayout {
-            padding: 10px;
-            spacing: 6px;
-
-            HorizontalLayout {
-                spacing: 10px;
-                alignment: start;
-
-                CoverTile {
-                    cover: root.track-cover;
-                    has-cover: root.has-cover;
-                    tile-size: 40px;
-                    icon-size: 18px;
-                    tile-radius: 6px;
-                }
-
-                VerticalLayout {
-                    alignment: center;
-                    spacing: 2px;
-                    horizontal-stretch: 1;
-
-                    Text {
-                        text: root.has-track ? root.track-title : "No Track";
-                        color: Theme.text-primary;
-                        font-size: 12px;
-                        font-weight: 700;
-                        overflow: elide;
-                    }
-                    Text {
-                        text: root.has-track ? root.track-subtitle : "Idle";
-                        color: Theme.text-muted;
-                        font-size: 10px;
-                        overflow: elide;
-                    }
-                }
-
-                HorizontalLayout {
-                    spacing: 4px;
-                    alignment: end;
-
-                    IconButton {
-                        icon: @image-url("../assets/skip_prev.svg");
-                        tooltip: "Previous track";
-                        tooltip-above: true;
-                        button-size: 26px;
-                        icon-size: 13px;
-                        clicked => { root.prev-track(); }
-                    }
-
-                    IconButton {
-                        icon: root.is-playing ? @image-url("../assets/pause.svg") : @image-url("../assets/play.svg");
-                        tooltip: root.is-playing ? "Pause" : "Play";
-                        tooltip-above: true;
-                        button-size: 30px;
-                        icon-size: 14px;
-                        icon-color: Theme.text-on-accent;
-                        idle-tint: Theme.accent-violet;
-                        clicked => { root.play-pause(); }
-                    }
-
-                    IconButton {
-                        icon: @image-url("../assets/skip_next.svg");
-                        tooltip: "Next track";
-                        tooltip-above: true;
-                        button-size: 26px;
-                        icon-size: 13px;
-                        clicked => { root.next-track(); }
-                    }
-
-                    IconButton {
-                        icon: @image-url("../assets/fullscreen.svg");
-                        tooltip: "Restore full player";
-                        tooltip-above: true;
-                        button-size: 26px;
-                        icon-size: 12px;
-                        clicked => { root.mini-player-mode = false; }
-                    }
-                }
-            }
-
-            // Single line active lyric snippet ticker
-            HorizontalLayout {
-                spacing: 6px;
-                alignment: center;
-
-                Text {
-                    text: root.active-line-index >= 0 && root.active-line-index < root.lyrics-lines.length
-                        ? root.lyrics-lines[root.active-line-index].text
-                        : (root.has-track ? root.position-text + " / " + root.duration-text : "Select a track to play");
-                    color: root.active-line-index >= 0 ? Theme.accent-cyan : Theme.text-dim;
-                    font-size: 11px;
-                    font-weight: 600;
-                    horizontal-alignment: center;
-                    overflow: elide;
-                }
-            }
-        }
-    }
+    // Mini-player mode now shows the separate floating MiniPlayerWindow
+    // (see mini_player.slint); the old in-window card lived here.
 
     // Region picker, drawn last so it sits above the whole window.
     if root.directories-open: ManageDirectoriesDialog {
@@ -1767,6 +1768,9 @@ export component MainWindow inherits Window {
         active-line-index: root.editor-active-line-index;
         status-message: root.editor-status-message;
         status-is-error: root.editor-status-is-error;
+        translation-open: root.editor-translation-open;
+        translation-text <=> root.editor-translation-text;
+        translation-busy: root.editor-translation-busy;
 
         close => { root.editor-close(); }
         save => { root.editor-save(); }
@@ -1784,6 +1788,9 @@ export component MainWindow inherits Window {
         add-plain-line => { root.editor-add-plain-line(); }
         delete-plain-line(idx) => { root.editor-delete-plain-line(idx); }
         apply-freeform-text(text) => { root.editor-apply-freeform-text(text); }
+        toggle-translation => { root.editor-toggle-translation(); }
+        save-translation => { root.editor-save-translation(); }
+        auto-translate => { root.editor-auto-translate(); }
     }
 
     // Mp3tag-style tag editor (fields + cover for one audio file)
@@ -1818,6 +1825,7 @@ export component MainWindow inherits Window {
         cover-info: root.tag-editor-cover-info;
         is-dirty <=> root.tag-editor-is-dirty;
         batch-mode: root.tag-editor-batch-mode;
+        batch-track-names: root.tag-editor-batch-track-names;
         rename-template <=> root.tag-editor-rename-template;
         status-message: root.tag-editor-status-message;
         status-is-error: root.tag-editor-status-is-error;
@@ -1837,6 +1845,32 @@ export component MainWindow inherits Window {
         identify-acoustid => { root.tag-editor-identify-acoustid(); }
         batch-filename-to-tags => { root.tag-editor-batch-filename-to-tags(); }
         batch-rename-preview => { root.tag-editor-batch-rename-preview(); }
+    }
+
+    if root.smart-dialog-open: SmartPlaylistDialog {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        name <=> root.smart-name;
+        genre <=> root.smart-genre;
+        artist <=> root.smart-artist;
+        album <=> root.smart-album;
+        decade <=> root.smart-decade;
+        year-from <=> root.smart-year-from;
+        year-to <=> root.smart-year-to;
+        min-bitrate <=> root.smart-min-bitrate;
+        max-plays <=> root.smart-max-plays;
+        status-idx <=> root.smart-status-idx;
+        favorites-only <=> root.smart-favorites-only;
+        lossless-only <=> root.smart-lossless-only;
+        word-only <=> root.smart-word-only;
+        existing: root.smart-existing;
+        status-message: root.smart-status-message;
+
+        close => { root.close-smart-dialog(); }
+        create => { root.create-smart-playlist(); }
+        delete-smart(id) => { root.delete-smart-playlist(id); }
     }
 
     // Generic review-before-write preview (batch rename / duplicates).

@@ -20,12 +20,15 @@ export struct TrackData {
     bitrate-kbps: int,
     has-word-timings: bool,
     is-selected: bool,
+    loudness-lufs: float,
+    has-loudness: bool,
 }
 
 export struct PlaylistData {
     id: int,
     name: string,
     track-count: int,
+    is-smart: bool,
 }
 
 // One row of the track context menu (right-click popup).
@@ -148,6 +151,7 @@ export component TracksView inherits Rectangle {
             : root.sort-mode == 8 ? "Bitrate"
             : root.sort-mode == 9 ? "File size"
             : root.sort-mode == 10 ? "Plays"
+            : root.sort-mode == 11 ? "Loudness"
             : "Library order";
         if root.sort-mode == 0 {
             return "Sort: " + field;
@@ -188,6 +192,7 @@ export component TracksView inherits Rectangle {
     private property <length> row-padding: 14px;
     private property <length> column-gap: 12px;
     private property <length> status-column: 130px;
+    private property <length> loudness-column: 76px;
     // Duration (38px) + 8 icon buttons (26px) + 8 gaps (6px) = 294px.
     private property <length> action-column: 296px;
 
@@ -369,6 +374,45 @@ export component TracksView inherits Rectangle {
                         }
                     }
                 }
+
+                // Smart playlists: auto-updating selections from metadata
+                // rules (genre/decade/bitrate/status/...). Opens the
+                // builder dialog; created playlists appear in the menu above.
+                Rectangle {
+                    height: 28px;
+                    y: (parent.height - self.height) / 2;
+                    background: smart_btn_ta.has-hover ? Theme.accent-violet-soft : Theme.bg-card;
+                    border-radius: Theme.radius-sm;
+                    border-width: 1px;
+                    border-color: Theme.accent-violet;
+                    animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                    smart_btn_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.new-smart-playlist(); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 11px;
+                        padding-right: 11px;
+                        spacing: 7px;
+                        alignment: center;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: "⚡";
+                            color: Theme.accent-violet;
+                            font-size: 11px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: "Smart…";
+                            color: Theme.accent-violet;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
             }
 
             // Export the whole library's tags (CSV/JSON) for audits/backups.
@@ -504,6 +548,55 @@ export component TracksView inherits Rectangle {
             }
         }
 
+        // Library health strip: missing files on disk and how many ghost
+        // tracks the last scan pruned, so cleanup is visible, not silent.
+        if root.library-health-text != "": Rectangle {
+            height: 30px;
+            border-radius: Theme.radius-sm;
+            background: Theme.bg-card;
+            border-width: 1px;
+            border-color: Theme.stroke-soft;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 8px;
+                spacing: 10px;
+                alignment: space-between;
+                cross-axis-alignment: center;
+
+                Text {
+                    text: root.library-health-text;
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    min-width: 0px;
+                }
+
+                Rectangle {
+                    width: 120px;
+                    height: 22px;
+                    border-radius: 11px;
+                    background: health_ta.has-hover ? Theme.accent-violet-soft : Theme.bg-surface;
+                    border-width: 1px;
+                    border-color: Theme.stroke-strong;
+
+                    Text {
+                        text: "Open Health";
+                        color: Theme.text-primary;
+                        font-size: 11px;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    health_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-health(); }
+                    }
+                }
+            }
+        }
+
         // Duplicates resolver banner (only with the Duplicates filter on).
         if root.status-filter == 7: Rectangle {
             height: 30px;
@@ -574,6 +667,16 @@ export component TracksView inherits Rectangle {
                 Text {
                     width: root.status-column;
                     text: "STATUS";
+                    color: Theme.text-dim;
+                    font-size: 11px;
+                    font-weight: 700;
+                    letter-spacing: 0.5px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                Text {
+                    width: root.loudness-column;
+                    text: "LUFS";
                     color: Theme.text-dim;
                     font-size: 11px;
                     font-weight: 700;
@@ -737,7 +840,7 @@ export component TracksView inherits Rectangle {
                             let rel-x = self.absolute-position.x - root.absolute-position.x;
                             let rel-y = self.absolute-position.y - root.absolute-position.y;
                             root.ctx-menu-x = min(self.mouse-x, max(0px, root.width - rel-x - 240px));
-                            root.ctx-menu-y = min(self.mouse-y, root.height - rel-y - 254px);
+                            root.ctx-menu-y = min(self.mouse-y, root.height - rel-y - 318px);
                             ctx_menu.show();
                         }
                     }
@@ -749,7 +852,7 @@ export component TracksView inherits Rectangle {
                     x: root.ctx-menu-x;
                     y: root.ctx-menu-y;
                     width: 232px;
-                    height: track.status != "missing" ? 246px : 214px;
+                    height: track.status != "missing" ? 310px : 278px;
                     // close-policy defaults to close-on-click for popups.
 
                     Rectangle {
@@ -854,6 +957,17 @@ export component TracksView inherits Rectangle {
                     StatusPill {
                         status: track.status;
                         column-width: root.status-column;
+                    }
+
+                    // Measured loudness (ReplayGain scan); "—" until measured.
+                    Text {
+                        width: root.loudness-column;
+                        text: track.has-loudness ? track.loudness-lufs + " LUFS" : "—";
+                        color: track.has-loudness ? Theme.text-muted : Theme.text-dim;
+                        font-size: 11px;
+                        font-weight: 500;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
                     }
 
                     // Right Column: Duration + Actions
@@ -1011,7 +1125,8 @@ export component TracksView inherits Rectangle {
                 { mode: 7, label: "Genre" },
                 { mode: 8, label: "Bitrate" },
                 { mode: 9, label: "File size" },
-                { mode: 10, label: "Plays" }
+                { mode: 10, label: "Plays" },
+                { mode: 11, label: "Loudness" }
             ]: Rectangle {
                 height: 32px;
                 border-radius: 6px;
@@ -1234,7 +1349,7 @@ export component TracksView inherits Rectangle {
                             alignment: space-between;
                             cross-axis-alignment: center;
                             Text {
-                                text: playlist.name + " (" + playlist.track-count + ")";
+                                text: (playlist.is-smart ? "⚡ " : "") + playlist.name + " (" + playlist.track-count + ")";
                                 color: root.selected-playlist == playlist.id ? Theme.accent-violet : Theme.text-primary;
                                 font-size: 12px;
                                 font-weight: 600;

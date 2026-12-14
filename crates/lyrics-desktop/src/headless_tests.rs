@@ -143,6 +143,7 @@ impl TestHarness {
             &lyric_state,
         );
         crate::library_model::wire_album_and_artist_views(&window, &app_state, &art_loader);
+        crate::library_model::wire_browse_and_smart_views(&window, &app_state, &art_loader);
         crate::settings_wiring::wire_settings_and_updates(&window);
 
         Self {
@@ -277,6 +278,9 @@ fn test_all_headless_features() {
 
     eprintln!("Running test_favorite_heart_workflow...");
     run_test_favorite_heart_workflow();
+
+    eprintln!("Running test_browse_and_smart_workflow...");
+    run_test_browse_and_smart_workflow();
 
     eprintln!("Running test_delete_lyrics...");
     run_test_delete_lyrics();
@@ -1583,6 +1587,171 @@ fn run_test_scoped_batch_from_album_and_artist() {
 /// song clears it, switching back restores it, and unfavoriting the
 /// playing song clears it again. Regression coverage for the heart staying
 /// lit for every song after one favorite.
+/// Browse tab (genre/decade groups from stored metadata) and smart
+/// playlists (dialog create → menu entry → live filter → delete).
+fn run_test_browse_and_smart_workflow() {
+    let h = TestHarness::new("browse-smart");
+    let root = h.temp_dir.join("library");
+    std::fs::create_dir_all(&root).unwrap();
+
+    let mk_track = |file: &str, title: &str, status: LyricsStatus| {
+        let audio = root.join(file);
+        write_test_wav(&audio, 8000, 1, 6.0);
+        Track {
+            audio_path: audio.to_str().unwrap().into(),
+            lrc_path: audio.with_extension("lrc").to_str().unwrap().into(),
+            artist: "Browse Artist".into(),
+            title: title.into(),
+            album: "Browse Album".into(),
+            duration_seconds: Some(6.0),
+            status,
+            mtime: None,
+            last_checked: None,
+            suspicious_reason: None,
+            lyrics_offset_ms: 0,
+            audit_approved: false,
+        }
+    };
+    let rock_synced = mk_track("rock1.wav", "Rock One", LyricsStatus::Synced);
+    let rock_plain = mk_track("rock2.wav", "Rock Two", LyricsStatus::Plain);
+    let jazz_synced = mk_track("jazz1.wav", "Jazz One", LyricsStatus::Synced);
+    for t in [&rock_synced, &jazz_synced] {
+        std::fs::write(&t.lrc_path, "[00:01.00]Line one\n[00:03.00]Line two").unwrap();
+    }
+
+    let db = open_database().unwrap();
+    db.add_directory(root.to_str().unwrap()).unwrap();
+    db.upsert_tracks(&[rock_synced.clone(), rock_plain.clone(), jazz_synced.clone()])
+        .unwrap();
+    let meta = |t: &Track, genre: &str, year: i32| lyrics_core::TrackMetadata {
+        audio_path: t.audio_path.clone(),
+        genre: Some(genre.into()),
+        year: Some(year),
+        bitrate_kbps: Some(320),
+        file_size_bytes: None,
+        has_word_timings: false,
+        loudness_lufs: Some(-12.5),
+    };
+    db.upsert_track_metadata(&[
+        meta(&rock_synced, "Rock", 1991),
+        meta(&rock_plain, "Rock", 1994),
+        meta(&jazz_synced, "Jazz", 1965),
+    ])
+    .unwrap();
+    drop(db);
+    load_library_into_ui(&h.window, &h.app_state, &h.art_loader);
+
+    // The loudness column data rides along on the rows.
+    let loud_row = (0..h.window.get_tracks().row_count()).find(|&i| {
+        h.window
+            .get_tracks()
+            .row_data(i)
+            .map(|r| r.path.as_str() == rock_synced.audio_path && r.has_loudness)
+            .unwrap_or(false)
+    });
+    assert!(
+        loud_row.is_some(),
+        "measured loudness is exposed on track rows"
+    );
+
+    // Library health strip is populated.
+    assert!(
+        !h.window.get_tracks_health_text().trim().is_empty(),
+        "Tracks page shows a library health summary"
+    );
+
+    // Genre mode: two groups (Jazz, Rock), Rock detail has both tracks.
+    h.window.invoke_browse_mode_changed(0);
+    assert_eq!(
+        h.window.get_browse_groups().row_count(),
+        2,
+        "two genre groups"
+    );
+    let rock_idx = (0..h.window.get_browse_groups().row_count())
+        .find(|&i| {
+            h.window
+                .get_browse_groups()
+                .row_data(i)
+                .map(|g| g.name.as_str() == "Rock")
+                .unwrap_or(false)
+        })
+        .expect("Rock group exists");
+    h.window.invoke_select_browse_group(rock_idx as i32);
+    assert_eq!(
+        h.window.get_browse_tracks().row_count(),
+        2,
+        "Rock group lists both rock tracks"
+    );
+
+    // Decade mode: 1960s + 1990s.
+    h.window.invoke_browse_mode_changed(2);
+    let decades: Vec<String> = (0..h.window.get_browse_groups().row_count())
+        .filter_map(|i| h.window.get_browse_groups().row_data(i))
+        .map(|g| g.name.to_string())
+        .collect();
+    assert!(
+        decades.contains(&"1990s".to_string()),
+        "1990s decade group: {decades:?}"
+    );
+    assert!(
+        decades.contains(&"1960s".to_string()),
+        "1960s decade group: {decades:?}"
+    );
+
+    // Smart playlist: synced rock only (1 track). Create via dialog props.
+    h.window.set_smart_name("Synced 90s Rock".into());
+    h.window.set_smart_genre("rock".into());
+    h.window.set_smart_decade("1990".into());
+    h.window.set_smart_status_idx(1);
+    h.window.invoke_new_smart_playlist();
+    assert!(h.window.get_smart_dialog_open(), "smart dialog opens");
+    h.window.invoke_create_smart_playlist();
+    assert!(
+        !h.window.get_smart_dialog_open(),
+        "dialog closes after create"
+    );
+
+    let smart_row = (0..h.window.get_playlists().row_count()).find_map(|i| {
+        h.window
+            .get_playlists()
+            .row_data(i)
+            .filter(|p| p.is_smart && p.name.as_str() == "Synced 90s Rock")
+    });
+    let smart = smart_row.expect("smart playlist appears in the playlist menu");
+    assert_eq!(
+        smart.track_count, 1,
+        "exactly the synced 90s rock track matches"
+    );
+    assert!(smart.id < 0, "smart ids are encoded negative");
+
+    h.window.invoke_playlist_changed(smart.id);
+    assert_eq!(
+        h.window.get_tracks().row_count(),
+        1,
+        "selecting the smart playlist filters to its matches"
+    );
+    assert_eq!(
+        h.window
+            .get_tracks()
+            .row_data(0)
+            .map(|r| r.title.to_string()),
+        Some("Rock One".to_string())
+    );
+
+    // Delete: selection resets to the whole library.
+    h.window.invoke_delete_smart_playlist(-smart.id);
+    assert_eq!(
+        h.window.get_selected_playlist(),
+        -1,
+        "selection resets after delete"
+    );
+    assert_eq!(
+        h.window.get_tracks().row_count(),
+        3,
+        "whole library is visible again after deleting the smart playlist"
+    );
+}
+
 fn run_test_favorite_heart_workflow() {
     let h = TestHarness::new("favorite-heart");
     let root = h.temp_dir.join("library");
@@ -2156,6 +2325,7 @@ fn run_test_every_action_is_wired() {
             .map(|l| crate::LyricLine {
                 timestamp: l.timestamp_seconds as f32,
                 text: l.text.clone().into(),
+                translation: "".into(),
             })
             .collect::<Vec<_>>(),
     )));

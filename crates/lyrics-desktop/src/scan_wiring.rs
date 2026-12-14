@@ -45,6 +45,9 @@ pub(crate) fn spawn_startup_scan(
                     match db.prune_missing_tracks_under(std::path::Path::new(dir), &present) {
                         Ok(pruned) if pruned > 0 => {
                             any_changed = true;
+                            if let Ok(mut s) = state.lock() {
+                                s.last_pruned_count = pruned;
+                            }
                             crate::applog_info!("Pruned {pruned} missing track(s) under {dir}");
                         }
                         Ok(_) => {}
@@ -129,7 +132,14 @@ pub(crate) fn wire_add_directory(
                     .iter()
                     .map(|t| t.audio_path.clone())
                     .collect();
-                let _ = db.prune_missing_tracks_under(&folder, &present);
+                let pruned = db
+                    .prune_missing_tracks_under(&folder, &present)
+                    .unwrap_or(0);
+                if pruned > 0 {
+                    if let Ok(mut s) = state.lock() {
+                        s.last_pruned_count = pruned;
+                    }
+                }
                 Ok(res.all_tracks.len())
             })();
             let scan_status = match &result {
@@ -250,6 +260,9 @@ pub(crate) fn wire_refresh(
                         db.prune_missing_tracks_under(std::path::Path::new(dir), &present)
                     {
                         if pruned > 0 {
+                            if let Ok(mut s) = state.lock() {
+                                s.last_pruned_count = pruned;
+                            }
                             crate::applog_info!("Pruned {pruned} missing track(s) under {dir}");
                         }
                     }
@@ -408,7 +421,14 @@ pub(crate) fn spawn_launch_import(
                         .iter()
                         .map(|t| t.audio_path.clone())
                         .collect();
-                    let _ = db.prune_missing_tracks_under(std::path::Path::new(dir), &present);
+                    let pruned = db
+                        .prune_missing_tracks_under(std::path::Path::new(dir), &present)
+                        .unwrap_or(0);
+                    if pruned > 0 {
+                        if let Ok(mut s) = state.lock() {
+                            s.last_pruned_count = pruned;
+                        }
+                    }
                 }
             }
             Ok(())

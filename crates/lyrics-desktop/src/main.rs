@@ -11,6 +11,7 @@ pub(crate) use library_model::*;
 mod playback;
 pub(crate) use playback::*;
 mod lyrics_sync;
+mod mini_player;
 pub(crate) use lyrics_sync::*;
 mod lyrics_chooser;
 pub(crate) use lyrics_chooser::*;
@@ -151,6 +152,16 @@ fn main() -> Result<(), slint::PlatformError> {
         &waveform_cache,
     );
 
+    // Floating mini-player window (shown when mini-player mode toggles on).
+    mini_player::wire_mini_player(
+        &window,
+        &app_state,
+        &audio,
+        &lyric_state,
+        &art_loader,
+        &waveform_cache,
+    );
+
     // Watch the library folders so music added by other tools appears
     // without a manual refresh, and import anything passed on the command
     // line (see spawn_launch_import).
@@ -234,6 +245,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // Albums and Artists views
     // -----------------------------------------------------------------------
     wire_album_and_artist_views(&window, &app_state, &art_loader);
+    wire_browse_and_smart_views(&window, &app_state, &art_loader);
 
     // -----------------------------------------------------------------------
     // Settings and Updates

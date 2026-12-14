@@ -35,6 +35,9 @@ export component TagEditor inherits Rectangle {
     in-out property <string> cover-info: "";
     in-out property <bool> is-dirty: false;
     in-out property <bool> batch-mode: false;
+    // Songs being edited together (batch/album/artist mode), shown so the
+    // user can see exactly which tracks the save will touch.
+    in-out property <[string]> batch-track-names: [];
     in-out property <string> rename-template: "{artist} - {title}";
     in-out property <string> status-message: "";
     in-out property <bool> status-is-error: false;
@@ -120,6 +123,32 @@ export component TagEditor inherits Rectangle {
             }
 
             Rectangle { height: 1px; background: Theme.divider; }
+
+            // Batch mode: the song list being edited (album/artist pages
+            // open this editor for many files at once).
+            if root.batch-mode && root.batch-track-names.length > 0: VerticalLayout {
+                spacing: 6px;
+                Text {
+                    text: root.batch-track-names.length + " tracks will be edited together:";
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    font-weight: 600;
+                }
+                ScrollView {
+                    height: 92px;
+                    width: 100%;
+                    VerticalLayout {
+                        spacing: 2px;
+                        for name in root.batch-track-names: Text {
+                            text: "•  " + name;
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.divider; }
+            }
 
             // Single-file helpers: prefill from the file name, or rename
             // the file (and its .lrc) from a {placeholder} template built

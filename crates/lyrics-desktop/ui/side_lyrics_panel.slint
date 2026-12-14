@@ -11,6 +11,7 @@ export struct LyricWord {
 export struct LyricLine {
     timestamp: float,
     text: string,
+    translation: string,
 }
 
 export component SideLyricsPanel inherits Rectangle {
@@ -45,6 +46,7 @@ export component SideLyricsPanel inherits Rectangle {
     in-out property <[LyricWord]> active-words-row1: [];
     in-out property <[LyricWord]> active-words-row2: [];
     in-out property <string> offset-save-status: "";
+    in-out property <bool> show-translation: false;
 
     // Every line has uniform height so the entire reel glides smoothly
     // without layout jumps or collisions when transitioning between lines.
@@ -833,6 +835,15 @@ export component SideLyricsPanel inherits Rectangle {
                                 animate color, opacity { duration: 250ms; easing: ease-out; }
                             }
                         }
+
+                        if root.show-translation && line.translation != "": Text {
+                            text: line.translation;
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            font-weight: 500;
+                            overflow: elide;
+                            animate color { duration: 250ms; easing: ease-out; }
+                        }
                     }
 
                     if !(idx == root.active-line-index && root.active-has-words): HorizontalLayout {
@@ -842,19 +853,30 @@ export component SideLyricsPanel inherits Rectangle {
                         padding-bottom: 4px;
                         alignment: start;
 
-                        Text {
-                            text: line.text;
-                            color: idx == root.active-line-index
-                                ? Theme.lyrics-active
-                                : (line_ta.has-hover ? Theme.text-primary
-                                : Theme.lyrics-inactive);
-                            font-size: 17px;
-                            font-weight: 600;
-                            opacity: idx == root.active-line-index ? 1.0 : 0.62;
-                            wrap: word-wrap;
+                        VerticalLayout {
                             horizontal-stretch: 1;
-                            vertical-alignment: center;
-                            animate color, opacity { duration: 250ms; easing: ease-out; }
+                            alignment: center;
+                            spacing: 1px;
+                            Text {
+                                text: line.text;
+                                color: idx == root.active-line-index
+                                    ? Theme.lyrics-active
+                                    : (line_ta.has-hover ? Theme.text-primary
+                                    : Theme.lyrics-inactive);
+                                font-size: 17px;
+                                font-weight: 600;
+                                opacity: idx == root.active-line-index ? 1.0 : 0.62;
+                                wrap: word-wrap;
+                                vertical-alignment: center;
+                                animate color, opacity { duration: 250ms; easing: ease-out; }
+                            }
+                            if idx == root.active-line-index && root.show-translation && line.translation != "": Text {
+                                text: line.translation;
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                font-weight: 500;
+                                overflow: elide;
+                            }
                         }
                     }
 

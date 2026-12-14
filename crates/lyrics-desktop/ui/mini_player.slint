@@ -1,0 +1,167 @@
+import { Theme } from "theme.slint";
+import { CoverTile, IconButton } from "components.slint";
+
+// Floating mini-player: a real always-on-top window (not an in-window
+// card) with the current lyric line (+ translation), transport controls
+// and a click-to-seek progress bar. Shown/hidden from Rust when the main
+// window's mini-player mode toggles.
+export component MiniPlayerWindow inherits Window {
+    title: "Synced Lyrics — Mini Player";
+    width: 392px;
+    height: 162px;
+    always-on-top: true;
+    no-frame: true;
+
+    in-out property <string> track-title: "";
+    in-out property <string> track-subtitle: "";
+    in-out property <string> current-line: "";
+    in-out property <string> current-translation: "";
+    in-out property <string> position-text: "00:00";
+    in-out property <string> duration-text: "00:00";
+    in-out property <bool> is-playing: false;
+    in-out property <bool> has-track: false;
+    in-out property <float> progress: 0.0;
+    in-out property <image> track-cover;
+    in-out property <bool> has-cover: false;
+
+    callback play-pause();
+    callback prev-track();
+    callback next-track();
+    callback seek(float);
+    callback close-mini();
+
+    background: Theme.bg-card;
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: Theme.accent-violet;
+        background: transparent;
+    }
+
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+
+        HorizontalLayout {
+            spacing: 10px;
+
+            CoverTile {
+                cover: root.track-cover;
+                has-cover: root.has-cover;
+                tile-size: 46px;
+                icon-size: 20px;
+                tile-radius: 8px;
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: root.has-track && root.track-title != "" ? root.track-title : "No Track";
+                    color: Theme.text-primary;
+                    font-size: 13px;
+                    font-weight: 700;
+                    overflow: elide;
+                    min-width: 0px;
+                }
+                Text {
+                    text: root.has-track ? root.track-subtitle : "Select a track to play";
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    overflow: elide;
+                    min-width: 0px;
+                }
+            }
+
+            IconButton {
+                icon: @image-url("../assets/close.svg");
+                tooltip: "Close mini-player";
+                button-size: 26px;
+                icon-size: 12px;
+                clicked => { root.close-mini(); }
+            }
+        }
+
+        // Current lyric line (+ translation when available).
+        VerticalLayout {
+            spacing: 1px;
+            alignment: center;
+            Text {
+                text: root.current-line != "" ? root.current-line : (root.has-track ? root.position-text + " / " + root.duration-text : "—");
+                color: root.current-line != "" ? Theme.accent-cyan : Theme.text-dim;
+                font-size: 13px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                overflow: elide;
+                min-width: 0px;
+            }
+            if root.current-translation != "": Text {
+                text: root.current-translation;
+                color: Theme.text-muted;
+                font-size: 11px;
+                horizontal-alignment: center;
+                overflow: elide;
+                min-width: 0px;
+            }
+        }
+
+        // Click-to-seek progress bar.
+        Rectangle {
+            height: 14px;
+            border-radius: 7px;
+            background: Theme.bg-hover;
+
+            Rectangle {
+                x: 0;
+                y: (parent.height - self.height) / 2;
+                width: parent.width * max(0.0, min(1.0, root.progress));
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.accent-violet;
+            }
+
+            seek_ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.seek(max(0.0, min(1.0, self.mouse-x / max(1px, self.width))));
+                }
+            }
+        }
+
+        HorizontalLayout {
+            alignment: center;
+            spacing: 8px;
+
+            IconButton {
+                icon: @image-url("../assets/skip_prev.svg");
+                tooltip: "Previous track";
+                button-size: 32px;
+                icon-size: 15px;
+                clicked => { root.prev-track(); }
+            }
+
+            IconButton {
+                icon: root.is-playing ? @image-url("../assets/pause.svg") : @image-url("../assets/play.svg");
+                tooltip: root.is-playing ? "Pause" : "Play";
+                button-size: 38px;
+                icon-size: 17px;
+                icon-color: Theme.text-on-accent;
+                idle-tint: Theme.accent-violet;
+                clicked => { root.play-pause(); }
+            }
+
+            IconButton {
+                icon: @image-url("../assets/skip_next.svg");
+                tooltip: "Next track";
+                button-size: 32px;
+                icon-size: 15px;
+                clicked => { root.next-track(); }
+            }
+        }
+    }
+}

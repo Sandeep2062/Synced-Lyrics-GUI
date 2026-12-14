@@ -34,6 +34,10 @@ export component LyricsEditor inherits Rectangle {
     in-out property <int> active-line-index: -1;
     in-out property <string> status-message: "";
     in-out property <bool> status-is-error: false;
+    // Translation sidecar editing: one translated line per lyrics line.
+    in-out property <bool> translation-open: false;
+    in-out property <string> translation-text: "";
+    in-out property <bool> translation-busy: false;
 
     callback close();
     callback save();
@@ -51,6 +55,9 @@ export component LyricsEditor inherits Rectangle {
     callback add-plain-line();
     callback delete-plain-line(int);
     callback apply-freeform-text(string);
+    callback toggle-translation();
+    callback save-translation();
+    callback auto-translate();
 
     // Backdrop click
     TouchArea {
@@ -233,6 +240,112 @@ export component LyricsEditor inherits Rectangle {
             }
 
             Rectangle { height: 1px; background: Theme.divider; }
+
+            // Translation sidecar: toggle + editor panel. One translated
+            // line per lyrics line; saved as "<song>.trans.lrc" and shown
+            // under the originals in the player.
+            HorizontalLayout {
+                height: 28px;
+                spacing: 10px;
+                alignment: start;
+
+                Rectangle {
+                    width: 150px;
+                    height: 26px;
+                    border-radius: 13px;
+                    background: root.translation-open ? Theme.accent-violet : Theme.bg-card;
+                    border-width: 1px;
+                    border-color: root.translation-open ? Theme.accent-violet : Theme.stroke-strong;
+                    Text {
+                        text: root.translation-open ? "Translation ▾" : "Translation ▸";
+                        color: root.translation-open ? Theme.text-on-accent : Theme.text-primary;
+                        font-size: 11px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    trans_toggle_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.toggle-translation(); }
+                    }
+                }
+
+                if root.translation-open: HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        width: 150px;
+                        height: 26px;
+                        border-radius: 13px;
+                        background: trans_save_ta.has-hover ? Theme.accent-violet-hover : Theme.accent-violet-soft;
+                        border-width: 1px;
+                        border-color: Theme.accent-violet;
+                        Text {
+                            text: "Save translation";
+                            color: Theme.accent-violet;
+                            font-size: 11px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        trans_save_ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.save-translation(); }
+                        }
+                    }
+                    Rectangle {
+                        width: 150px;
+                        height: 26px;
+                        border-radius: 13px;
+                        background: root.translation-busy ? Theme.bg-sunken : (trans_auto_ta.has-hover ? Theme.bg-hover : Theme.bg-card);
+                        border-width: 1px;
+                        border-color: Theme.stroke-strong;
+                        Text {
+                            text: root.translation-busy ? "Translating…" : "Auto-translate…";
+                            color: Theme.text-primary;
+                            font-size: 11px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        trans_auto_ta := TouchArea {
+                            enabled: !root.translation-busy;
+                            mouse-cursor: pointer;
+                            clicked => { root.auto-translate(); }
+                        }
+                    }
+                    Text {
+                        text: "One translated line per lyrics line, in order. Auto-translate uses the free MyMemory service (Settings → language).";
+                        color: Theme.text-dim;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            if root.translation-open: Rectangle {
+                height: 130px;
+                border-radius: Theme.radius-md;
+                background: Theme.bg-sunken;
+                border-width: 1px;
+                border-color: Theme.stroke-soft;
+                ScrollView {
+                    width: 100%;
+                    height: 100%;
+                    VerticalLayout {
+                        padding: 8px;
+                        TextInput {
+                            min-height: 110px;
+                            text <=> root.translation-text;
+                            single-line: false;
+                            wrap: word-wrap;
+                            color: Theme.text-primary;
+                            font-size: 12px;
+                            font-family: Theme.font-mono;
+                        }
+                    }
+                }
+            }
 
             // =========================================================
             // 2. Audio Player Bar (Full-Width LRCGET style scrubber)

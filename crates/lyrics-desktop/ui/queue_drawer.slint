@@ -18,11 +18,16 @@ export component QueueDrawer inherits Rectangle {
     in-out property <int> repeat-mode: 0;
     in-out property <bool> shuffle-enabled: false;
 
+    in-out property <bool> normalize-enabled: false;
+    in-out property <string> normalize-status: "";
+
     callback close();
     callback play-track(int);
     callback clear-queue();
     callback cycle-repeat();
     callback toggle-shuffle();
+    callback toggle-normalize();
+    callback measure-queue-loudness();
 
     // Left border divider
     Rectangle {
@@ -128,6 +133,77 @@ export component QueueDrawer inherits Rectangle {
                     icon-size: 13px;
                     clicked => { root.close(); }
                 }
+            }
+        }
+
+        // Loudness normalization for the queue: per-track gain to −14 LUFS
+        // from stored measurements; "Measure" fills in missing values for
+        // queued tracks first.
+        VerticalLayout {
+            spacing: 6px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+
+                Rectangle {
+                    height: 28px;
+                    border-radius: 14px;
+                    background: root.normalize-enabled
+                        ? Theme.accent-violet
+                        : (norm_ta.has-hover ? Theme.bg-hover : Theme.bg-card);
+                    border-width: 1px;
+                    border-color: root.normalize-enabled ? Theme.accent-violet : Theme.stroke-soft;
+                    animate background { duration: Theme.motion-fast; easing: ease-out; }
+                    HorizontalLayout {
+                        padding-left: 11px;
+                        padding-right: 11px;
+                        alignment: center;
+                        Text {
+                            text: root.normalize-enabled ? "Normalize: On" : "Normalize loudness";
+                            color: root.normalize-enabled ? Theme.text-on-accent : Theme.text-primary;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                    norm_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.toggle-normalize(); }
+                    }
+                }
+
+                Rectangle {
+                    height: 28px;
+                    border-radius: 14px;
+                    background: meas_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                    border-width: 1px;
+                    border-color: Theme.stroke-strong;
+                    animate background { duration: Theme.motion-fast; easing: ease-out; }
+                    HorizontalLayout {
+                        padding-left: 11px;
+                        padding-right: 11px;
+                        alignment: center;
+                        Text {
+                            text: "Measure queue";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                    meas_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.measure-queue-loudness(); }
+                    }
+                }
+            }
+
+            if root.normalize-status != "": Text {
+                text: root.normalize-status;
+                color: Theme.text-muted;
+                font-size: 11px;
+                wrap: word-wrap;
             }
         }
 
@@ -312,7 +388,7 @@ export component QueueDrawer inherits Rectangle {
                                 }
 
                                 Text {
-                                    text: track.artist;
+                                    text: track.artist + (track.has-loudness ? "  •  " + track.loudness-lufs + " LUFS" : "");
                                     color: Theme.text-muted;
                                     font-size: 10px;
                                     overflow: elide;

@@ -314,6 +314,10 @@ pub(crate) fn open_tag_editor_for_track(
     }
 
     window.set_tag_editor_batch_mode(false);
+    window.set_tag_editor_batch_track_names(slint::ModelRc::new(slint::VecModel::from(Vec::<
+        slint::SharedString,
+    >::new(
+    ))));
     window.set_tag_editor_rename_template("{artist} - {title}".into());
     window.set_tag_editor_title(tags.title.trim().into());
     window.set_tag_editor_artist(tags.artist.trim().into());
@@ -396,6 +400,26 @@ pub(crate) fn open_tag_editor_batch(
     }
 
     window.set_tag_editor_batch_mode(true);
+    // Show exactly which songs this batch save will touch.
+    let names: Vec<slint::SharedString> = tracks
+        .iter()
+        .map(|t| {
+            let title = if t.title.trim().is_empty() {
+                std::path::Path::new(&t.audio_path)
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            } else {
+                t.title.clone()
+            };
+            if t.artist.trim().is_empty() {
+                title.into()
+            } else {
+                format!("{title} — {}", t.artist).into()
+            }
+        })
+        .collect();
+    window.set_tag_editor_batch_track_names(slint::ModelRc::new(slint::VecModel::from(names)));
     window.set_tag_editor_title(common(&|t| t.title.trim().to_string()).into());
     window.set_tag_editor_artist(common(&|t| t.artist.trim().to_string()).into());
     window.set_tag_editor_album(common(&|t| t.album.trim().to_string()).into());
@@ -1776,6 +1800,22 @@ pub(crate) fn wire_tag_editor(
                     .get(row_idx as usize)
                     .and_then(|&idx| guard.all_tracks.get(idx))
                     .cloned()
+            });
+            match track {
+                Some(track) => open_tag_editor_for_track(&w, track, &loader, &session),
+                None => set_status(&w, "No track selected.", true),
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(state);
+        let loader = Arc::clone(art_loader);
+        let session = Arc::clone(&session);
+        window.on_edit_tags_for_browse_track(move |row_idx| {
+            let Some(w) = weak.upgrade() else { return };
+            let track = state.lock().ok().and_then(|guard| {
+                crate::detail_track_at(&guard, crate::DetailSource::Browse, row_idx.max(0) as usize)
             });
             match track {
                 Some(track) => open_tag_editor_for_track(&w, track, &loader, &session),
