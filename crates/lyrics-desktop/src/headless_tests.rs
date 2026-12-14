@@ -304,6 +304,8 @@ fn run_test_settings_persistence() {
     h.window.set_settings_enable_lrclib(true);
     h.window.set_settings_enable_musixmatch(false);
     h.window.set_settings_musixmatch_key("test_key_123".into());
+    h.window
+        .set_settings_acoustid_key("acoustid_test_key_456".into());
     h.window.set_settings_enable_netease(true);
     h.window.set_settings_request_interval(2.5);
     h.window.set_settings_cache_period_idx(2); // 30 days
@@ -328,6 +330,12 @@ fn run_test_settings_persistence() {
     assert!(!saved.backup_lyrics_before_overwrite);
     assert!(!saved.is_dark, "light-mode choice must persist");
     assert!(saved.embed_lyrics_in_tags, "embed-tags choice must persist");
+    // API keys must survive a save+load round-trip (credential store, or
+    // the settings-file fallback when no store is available headless).
+    // Regression: keyring without a platform feature silently used the
+    // in-memory mock store and every key vanished on process exit.
+    assert_eq!(saved.musixmatch_api_key, "test_key_123");
+    assert_eq!(saved.acoustid_api_key, "acoustid_test_key_456");
 
     // Re-applying what was saved must restore the toggles into the UI.
     crate::settings_wiring::apply_settings_to_ui(&h.window, &saved);

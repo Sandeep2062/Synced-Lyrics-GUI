@@ -113,6 +113,9 @@ export component TracksView inherits Rectangle {
     callback export-library-tags();
     callback undo-tag-changes();
     callback identify-selected-acoustid();
+    callback undo-rename();
+    callback fingerprint-track(int);
+    callback autotag-track(int);
     callback new-smart-playlist();
     callback open-health();
     in-out property <[PlaylistData]> playlists: [];
@@ -486,6 +489,35 @@ export component TracksView inherits Rectangle {
                     }
                     Text {
                         text: "Undo Tags";
+                        color: Theme.text-primary;
+                        font-size: 11px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 28px;
+                y: (parent.height - self.height) / 2;
+                background: undorename_btn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                border-radius: Theme.radius-sm;
+                border-width: 1px;
+                border-color: Theme.stroke-soft;
+                animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+                undorename_btn_ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.undo-rename(); }
+                }
+                HorizontalLayout {
+                    padding-left: 11px;
+                    padding-right: 11px;
+                    spacing: 7px;
+                    alignment: center;
+                    cross-axis-alignment: center;
+                    Text {
+                        text: "Undo Rename";
                         color: Theme.text-primary;
                         font-size: 11px;
                         font-weight: 600;
@@ -900,6 +932,14 @@ export component TracksView inherits Rectangle {
                             ContextMenuItem {
                                 label: "Select All Tracks";
                                 clicked => { root.select-all-tracks(); ctx_menu.close(); }
+                            }
+                            ContextMenuItem {
+                                label: "Fingerprint (fpcalc, no key)…";
+                                clicked => { root.fingerprint-track(idx); ctx_menu.close(); }
+                            }
+                            ContextMenuItem {
+                                label: "Auto-tag (MusicBrainz)…";
+                                clicked => { root.autotag-track(idx); ctx_menu.close(); }
                             }
 
                             if track.status != "missing": ContextMenuItem {

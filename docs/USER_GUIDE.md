@@ -312,6 +312,29 @@ flags confident fingerprint/tag disagreements as wrong-song issues, and
 the duplicates cleanup also groups *same audio by fingerprint* (not just
 same artist+title) — keepers are the largest files, extras move to
 `_Duplicates` like the title groups.
+
+**Fingerprint without a key:** right-click a track (or a multi-selection)
+→ *Fingerprint (fpcalc, no key)…* caches fingerprints locally without any
+AcoustID lookup — enough for the same-audio duplicate groups.
+`synced-lyrics-cli fingerprints scan [files…]` does the same headless
+(no files = whole library). Fingerprinting needs the `fpcalc` binary
+(Chromaprint): `chromaprint-tools` on Fedora, `libchromaprint-tools` on
+Debian/Ubuntu, `chromaprint` on macOS Homebrew.
+
+**Auto-tag (MusicBrainz):** right-click → *Auto-tag (MusicBrainz)…* looks
+every selected track up by its current title/artist/album, previews the
+matches (flagging tag changes), and applies on confirm — handy for
+untagged or mistagged files. No API key needed (rate-limited to ~1
+request/second by design).
+
+**Undo Rename:** batch and single renames record their `(old, new)` pairs;
+*Undo Rename* (Tracks toolbar) moves files and their `.lrc` companions
+back, refusing collisions.
+
+**Discogs covers:** the tag editor's *Fetch cover from Discogs…* fills
+cover art (and parsed artist/album/year) from Discogs — add a free token
+in Settings first. Headless: `synced-lyrics-cli tags <file>
+--fetch-discogs-cover`.
 - From your file manager you can also reach the editor directly:
   Windows Explorer → *Edit Tags with Synced Lyrics* (installer-registered;
   on Windows 11 it may sit under **Show more options…**), Linux → the

@@ -562,6 +562,9 @@ export component MainWindow inherits Window {
     callback export-library-tags();
     callback undo-tag-changes();
     callback identify-selected-acoustid();
+    callback undo-rename();
+    callback fingerprint-track(int);
+    callback autotag-track(int);
     in-out property <[PlaylistData]> playlists: [];
     in-out property <int> selected-playlist: -1;
     
@@ -658,6 +661,7 @@ export component MainWindow inherits Window {
     in-out property <string> settings-musixmatch-key: "";
     in-out property <string> settings-genius-token: "";
     in-out property <string> settings-acoustid-key: "";
+    in-out property <string> settings-discogs-token: "";
     in-out property <bool> settings-enable-lrclib: true;
     in-out property <bool> settings-enable-musixmatch: true;
     in-out property <bool> settings-enable-netease: true;
@@ -919,6 +923,7 @@ export component MainWindow inherits Window {
     callback tag-editor-choose-cover();
     callback tag-editor-remove-cover();
     callback tag-editor-fetch-cover();
+    callback tag-editor-fetch-discogs-cover();
     callback tag-editor-from-filename();
     callback tag-editor-rename-file();
     callback tag-editor-field-edited(string);
@@ -1083,10 +1088,16 @@ export component MainWindow inherits Window {
                     playlist-changed(pid) => { root.playlist-changed(pid); }
                     add-to-queue(idx) => { root.add-to-queue(idx); }
                     create-playlist-from-filter => { root.create-playlist-from-filter(); }
+                    new-smart-playlist => { root.new-smart-playlist(); }
+                    open-health => { root.open-health(); }
+                    library-health-text: root.tracks-health-text;
                     resolve-duplicates => { root.resolve-duplicates(); }
                     export-library-tags => { root.export-library-tags(); }
                     undo-tag-changes => { root.undo-tag-changes(); }
                     identify-selected-acoustid => { root.identify-selected-acoustid(); }
+                    undo-rename => { root.undo-rename(); }
+                    fingerprint-track(idx) => { root.fingerprint-track(idx); }
+                    autotag-track(idx) => { root.autotag-track(idx); }
                 }
                 if root.active-tab == 1: AlbumsView {
                     albums: root.albums;
@@ -1175,6 +1186,7 @@ export component MainWindow inherits Window {
                     musixmatch-key <=> root.settings-musixmatch-key;
                     genius-token <=> root.settings-genius-token;
                     acoustid-key <=> root.settings-acoustid-key;
+                    discogs-token <=> root.settings-discogs-token;
                     enable-lrclib <=> root.settings-enable-lrclib;
                     enable-musixmatch <=> root.settings-enable-musixmatch;
                     enable-netease <=> root.settings-enable-netease;
@@ -1835,6 +1847,7 @@ export component MainWindow inherits Window {
         choose-cover => { root.tag-editor-choose-cover(); }
         remove-cover => { root.tag-editor-remove-cover(); }
         fetch-cover => { root.tag-editor-fetch-cover(); }
+        fetch-discogs-cover => { root.tag-editor-fetch-discogs-cover(); }
         from-filename => { root.tag-editor-from-filename(); }
         rename-file => { root.tag-editor-rename-file(); }
         field-edited(name) => { root.tag-editor-field-edited(name); }

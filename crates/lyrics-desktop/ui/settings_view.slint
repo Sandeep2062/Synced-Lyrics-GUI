@@ -209,6 +209,7 @@ export component SettingsView inherits Rectangle {
     in-out property <string> musixmatch-key: "";
     in-out property <string> genius-token: "";
     in-out property <string> acoustid-key: "";
+    in-out property <string> discogs-token: "";
 
     in-out property <bool> enable-lrclib: true;
     in-out property <bool> enable-musixmatch: true;
@@ -754,6 +755,16 @@ export component SettingsView inherits Rectangle {
                             password: true;
                             placeholder: "Free key from acoustid.org — enables Identify by fingerprint in the tag editor";
                             text <=> root.acoustid-key;
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text { text: "Discogs API Token (cover/tag lookup, optional)"; color: Theme.text-muted; font-size: 12px; }
+                        TextField {
+                            password: true;
+                            placeholder: "Free token from discogs.com/settings/developers — enables Fetch cover from Discogs";
+                            text <=> root.discogs-token;
                         }
                     }
 

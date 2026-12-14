@@ -47,6 +47,7 @@ export component TagEditor inherits Rectangle {
     callback choose-cover();
     callback remove-cover();
     callback fetch-cover();
+    callback fetch-discogs-cover();
     callback from-filename();
     callback rename-file();
     callback extract-lyrics();
@@ -592,6 +593,31 @@ export component TagEditor inherits Rectangle {
                         fetch_cover_ta := TouchArea {
                             mouse-cursor: pointer;
                             clicked => { root.fetch-cover(); }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 30px;
+                        border-radius: 15px;
+                        background: fetch_discogs_ta.has-hover ? Theme.accent-violet-soft : Theme.bg-card;
+                        border-width: 1px;
+                        border-color: fetch_discogs_ta.has-hover ? Theme.accent-violet : Theme.stroke-soft;
+                        animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                        HorizontalLayout {
+                            alignment: center;
+                            Text {
+                                text: "Fetch cover from Discogs…";
+                                color: Theme.accent-violet;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        fetch_discogs_ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.fetch-discogs-cover(); }
                         }
                     }
 
