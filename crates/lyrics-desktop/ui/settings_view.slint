@@ -232,6 +232,7 @@ export component SettingsView inherits Rectangle {
     in-out property <bool> embed-lyrics-in-tags: false;
     in-out property <bool> prefer-word-sync: true;
     in-out property <bool> replay-gain: false;
+    in-out property <bool> measure-loudness-on-scan: false;
     in-out property <bool> write-replaygain-tags: false;
     in-out property <bool> watch-auto-lyrics: false;
     in-out property <bool> watch-auto-covers: false;
@@ -973,6 +974,39 @@ export component SettingsView inherits Rectangle {
 
                             ToggleSwitch {
                                 checked <=> root.replay-gain;
+                                toggled(v) => { root.save-settings(); }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        height: 32px;
+                        alignment: space-between;
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: "Measure loudness on scan"; color: Theme.text-primary; font-size: 12px; font-weight: 600; }
+                            Text { text: "After a refresh, measure up to 25 tracks with no loudness yet (background, a few per scan)"; color: Theme.text-dim; font-size: 11px; }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: center;
+
+                            Text {
+                                text: root.measure-loudness-on-scan ? "ON" : "OFF";
+                                color: root.measure-loudness-on-scan ? Theme.status-synced : Theme.text-dim;
+                                font-size: 11px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                                height: 24px;
+                                width: 26px;
+                                horizontal-alignment: right;
+                            }
+
+                            ToggleSwitch {
+                                checked <=> root.measure-loudness-on-scan;
                                 toggled(v) => { root.save-settings(); }
                             }
                         }

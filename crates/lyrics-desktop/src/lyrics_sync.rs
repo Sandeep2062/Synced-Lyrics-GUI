@@ -127,10 +127,13 @@ pub(crate) fn setup_lyrics_for_track(
         .ok()
         .filter(|contents| !contents.trim().is_empty())
         .or_else(|| lyrics_core::embedded_lyrics(std::path::Path::new(&track.audio_path)));
-    // Translation sidecar (timed `.trans.lrc` or plain text), aligned onto
-    // the original lines; shown under the active line when enabled.
-    let translation_lines =
-        lyrics_core::load_translation_lines(std::path::Path::new(&track.audio_path));
+    // Translation sidecar for the configured language (per-language file
+    // first, legacy language-less fallback), aligned onto the original
+    // lines; shown under the active line when enabled.
+    let translation_lines = lyrics_core::load_translation_lines_for_lang(
+        std::path::Path::new(&track.audio_path),
+        &window.get_settings_translation_lang(),
+    );
     let has_translation = !translation_lines.is_empty();
 
     let has_lyrics = if let Some(contents) = contents_opt {

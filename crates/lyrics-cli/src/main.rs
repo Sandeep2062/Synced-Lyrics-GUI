@@ -4709,7 +4709,7 @@ fn run_tag_health(cli: &Cli, db: &LibraryDb, tracks: &[Track]) -> Result<ExitCod
             let shown = if cli.limit > 0 {
                 issues.iter().take(cli.limit)
             } else {
-                issues.iter()
+                issues.iter().take(usize::MAX)
             };
             for issue in shown {
                 println!(
@@ -5508,7 +5508,7 @@ fn run_media_report(cli: &Cli, db: &LibraryDb, tracks: &[Track]) -> Result<ExitC
     let shown = if cli.limit > 0 {
         report.issues.iter().take(cli.limit)
     } else {
-        report.issues.iter()
+        report.issues.iter().take(usize::MAX)
     };
     for issue in shown {
         println!(
@@ -6118,10 +6118,11 @@ fn run_translate(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
     let translated = lyrics_core::translate_lines(&texts, "auto", &lang)
         .or_else(|_| lyrics_core::translate_lines(&texts, "en", &lang))
         .map_err(|e| format!("translation failed: {e}"))?;
-    let path = lyrics_core::write_translation_sidecar(
+    let path = lyrics_core::write_translation_sidecar_for_lang(
         std::path::Path::new(&track.audio_path),
         &lines,
         &translated,
+        &lang,
     )?;
     if cli.json {
         println!(

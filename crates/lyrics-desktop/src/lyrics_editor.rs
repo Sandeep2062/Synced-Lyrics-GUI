@@ -300,13 +300,38 @@ pub(crate) fn open_editor_for_track(
         parse_lines(&plain)
     };
     window.set_editor_translation_text(
-        lyrics_core::aligned_plain_text(
+        lyrics_core::aligned_plain_text_for_lang(
             &originals_for_translation,
             std::path::Path::new(&track.audio_path),
+            &window.get_settings_translation_lang(),
         )
         .into(),
     );
     window.set_editor_open(true);
+}
+
+/// Translate one track's lyrics into `lang` and write its sidecar.
+/// `Err("no lyrics")` means there was nothing to translate (caller counts
+/// it as skipped); other errors are real failures (network/write).
+pub(crate) fn translate_track_lyrics(track: &Track, lang: &str) -> Result<usize, String> {
+    let (contents, _) = resolve_editor_contents(track);
+    if contents.trim().is_empty() {
+        return Err("no lyrics".into());
+    }
+    let lines = parse_lines(&contents);
+    if lines.is_empty() {
+        return Err("no lyric lines".into());
+    }
+    let texts: Vec<String> = lines.iter().map(|l| l.text.clone()).collect();
+    let translated = lyrics_core::translate_lines(&texts, "auto", lang)
+        .or_else(|_| lyrics_core::translate_lines(&texts, "en", lang))?;
+    lyrics_core::write_translation_sidecar_for_lang(
+        std::path::Path::new(&track.audio_path),
+        &lines,
+        &translated,
+        lang,
+    )?;
+    Ok(translated.len())
 }
 
 pub(crate) fn wire_lyrics_editor(
@@ -318,6 +343,75 @@ pub(crate) fn wire_lyrics_editor(
 ) -> Timer {
     #[allow(clippy::arc_with_non_send_sync)]
     let session = Arc::new(Mutex::new(EditorSession::default()));
+
+    // Albums page "Translate album": auto-translate every song on the
+    // album into the configured language (background thread; songs
+    // without lyrics are skipped, network failures counted).
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(state);
+        window.on_translate_album(move |album_idx| {
+            let Some(w) = weak.upgrade() else { return };
+            let Some(album) = w.get_albums().row_data(album_idx.max(0) as usize) else {
+                return;
+            };
+            let album_name = album.name.to_string();
+            let tracks: Vec<Track> = state
+                .lock()
+                .map(|s| {
+                    s.all_tracks
+                        .iter()
+                        .filter(|t| t.album == album_name)
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            if tracks.is_empty() {
+                w.set_lyrics_action_is_busy(false);
+                w.set_lyrics_action_is_error(true);
+                w.set_lyrics_action_sticky(true);
+                w.set_lyrics_action_status("No tracks found for this album.".into());
+                return;
+            }
+            let lang = {
+                let lang = w.get_settings_translation_lang().to_string();
+                if lang.trim().is_empty() {
+                    "es".to_string()
+                } else {
+                    lang
+                }
+            };
+            w.set_lyrics_action_is_busy(true);
+            w.set_lyrics_action_is_error(false);
+            w.set_lyrics_action_sticky(true);
+            w.set_lyrics_action_status(
+                format!("Translating album “{album_name}” into {lang}…").into(),
+            );
+            let weak_bg = w.as_weak();
+            std::thread::spawn(move || {
+                let (mut done, mut skipped, mut failed) = (0usize, 0usize, 0usize);
+                for track in &tracks {
+                    match translate_track_lyrics(track, &lang) {
+                        Ok(_) => done += 1,
+                        Err(e) if e == "no lyrics" || e == "no lyric lines" => skipped += 1,
+                        Err(_) => failed += 1,
+                    }
+                }
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = weak_bg.upgrade() {
+                        w.set_lyrics_action_is_busy(false);
+                        w.set_lyrics_action_is_error(failed > 0 && done == 0);
+                        w.set_lyrics_action_status(
+                            format!(
+                                "Album “{album_name}” translation: {done} translated, {skipped} skipped (no lyrics), {failed} failed."
+                            )
+                            .into(),
+                        );
+                    }
+                });
+            });
+        });
+    }
 
     // Open from current playing track
     {
@@ -449,10 +543,11 @@ pub(crate) fn wire_lyrics_editor(
                 .split('\n')
                 .map(|l| l.trim().to_string())
                 .collect();
-            match lyrics_core::write_translation_sidecar(
+            match lyrics_core::write_translation_sidecar_for_lang(
                 std::path::Path::new(&audio_path),
                 &originals,
                 &translations,
+                &w.get_settings_translation_lang(),
             ) {
                 Ok(path) => {
                     w.set_editor_status_is_error(false);

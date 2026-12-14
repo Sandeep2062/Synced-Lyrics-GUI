@@ -303,6 +303,7 @@ pub(crate) fn apply_settings_to_ui(window: &MainWindow, settings: &AppSettings) 
     window.set_crossfade_label(crossfade_label(CROSSFADE_STEPS[crossfade_index as usize]).into());
     window.set_settings_prefer_word_sync(settings.prefer_word_sync);
     window.set_settings_replay_gain(settings.replay_gain_enabled);
+    window.set_settings_measure_loudness_on_scan(settings.measure_loudness_on_scan);
     window.set_settings_write_replaygain_tags(settings.write_replaygain_tags);
     window.set_settings_watch_auto_lyrics(settings.watch_auto_lyrics);
     window.set_settings_watch_auto_covers(settings.watch_auto_covers);
@@ -576,6 +577,7 @@ pub(crate) fn wire_settings_and_updates(window: &MainWindow) {
                 prefer_word_sync: w.get_settings_prefer_word_sync(),
                 sleep_timer_mins: w.get_sleep_timer_mins(),
                 replay_gain_enabled: w.get_settings_replay_gain(),
+                measure_loudness_on_scan: w.get_settings_measure_loudness_on_scan(),
                 write_replaygain_tags: w.get_settings_write_replaygain_tags(),
                 watch_auto_lyrics: w.get_settings_watch_auto_lyrics(),
                 watch_auto_covers: w.get_settings_watch_auto_covers(),

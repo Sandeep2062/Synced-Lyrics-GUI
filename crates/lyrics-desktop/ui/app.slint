@@ -630,6 +630,7 @@ export component MainWindow inherits Window {
     callback open-album(int);
     callback back-to-album-grid();
     callback download-album(int);
+    callback translate-album(int);
     callback play-album-track(int);
     callback edit-tags-for-album(int);
     callback edit-tags-for-album-track(int);
@@ -669,6 +670,7 @@ export component MainWindow inherits Window {
     callback select-browse-group(int);
     callback play-browse-track(int);
     callback play-all-browse-tracks();
+    callback create-smart-from-browse();
     callback edit-tags-for-browse-track(int);
     callback edit-lyrics-for-browse-track(int);
     callback toggle-favorite-browse-track(int);
@@ -729,6 +731,7 @@ export component MainWindow inherits Window {
     in-out property <bool> settings-embed-lyrics-in-tags: false;
     in-out property <bool> settings-prefer-word-sync: true;
     in-out property <bool> settings-replay-gain: false;
+    in-out property <bool> settings-measure-loudness-on-scan: false;
     in-out property <bool> settings-write-replaygain-tags: false;
     in-out property <bool> settings-watch-auto-lyrics: false;
     in-out property <bool> settings-watch-auto-covers: false;
@@ -1222,6 +1225,7 @@ export component MainWindow inherits Window {
                     open-album(idx) => { root.open-album(idx); }
                     back-to-grid => { root.back-to-album-grid(); }
                     download-album(idx) => { root.download-album(idx); }
+                    translate-album(idx) => { root.translate-album(idx); }
                     play-track(idx) => { root.play-album-track(idx); }
                     show-missing-covers <=> root.albums-show-missing-covers;
                     edit-album-tags(idx) => { root.edit-tags-for-album(idx); }
@@ -1318,6 +1322,7 @@ export component MainWindow inherits Window {
                     embed-lyrics-in-tags <=> root.settings-embed-lyrics-in-tags;
                     prefer-word-sync <=> root.settings-prefer-word-sync;
                     replay-gain <=> root.settings-replay-gain;
+                    measure-loudness-on-scan <=> root.settings-measure-loudness-on-scan;
                     write-replaygain-tags <=> root.settings-write-replaygain-tags;
                     watch-auto-lyrics <=> root.settings-watch-auto-lyrics;
                     watch-auto-covers <=> root.settings-watch-auto-covers;
@@ -1401,6 +1406,7 @@ export component MainWindow inherits Window {
                     select-group(idx) => { root.select-browse-group(idx); }
                     play-track(idx) => { root.play-browse-track(idx); }
                     play-all => { root.play-all-browse-tracks(); }
+                    create-smart-from-group => { root.create-smart-from-browse(); }
                     edit-track-tags(idx) => { root.edit-tags-for-browse-track(idx); }
                     edit-track-lyrics(idx) => { root.edit-lyrics-for-browse-track(idx); }
                     toggle-track-favorite(idx) => { root.toggle-favorite-browse-track(idx); }

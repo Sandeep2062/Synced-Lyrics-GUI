@@ -2041,6 +2041,99 @@ pub(crate) fn wire_browse_and_smart_views(
             w.set_selected_browse_group_index(group_idx);
         });
     }
+    {
+        // Browse detail: turn the open group into a smart playlist
+        // (genre contains / exact year / decade, by mode) and jump to the
+        // Tracks tab filtered by it.
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        let cache = Arc::clone(art_loader);
+        window.on_create_smart_from_browse(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let selected = w.get_selected_browse_group_index();
+            let (mode, group_name) = {
+                let Ok(s) = state.lock() else { return };
+                match s.browse_groups.get(selected.max(0) as usize) {
+                    Some(group) => (s.browse_mode, group.name.clone()),
+                    None => {
+                        w.set_lyrics_action_is_busy(false);
+                        w.set_lyrics_action_is_error(true);
+                        w.set_lyrics_action_sticky(true);
+                        w.set_lyrics_action_status(
+                            "Select a genre, year or decade first.".into(),
+                        );
+                        return;
+                    }
+                }
+            };
+            let mut rules = lyrics_core::SmartRules::default();
+            match mode {
+                1 => {
+                    let year: i32 = group_name.parse().unwrap_or(0);
+                    rules.year_from = year;
+                    rules.year_to = year;
+                }
+                2 => {
+                    rules.decade = group_name
+                        .trim_end_matches('s')
+                        .parse()
+                        .unwrap_or(0);
+                }
+                _ => {
+                    rules.genre_contains = group_name.clone();
+                }
+            }
+            let Ok(db) = open_database() else { return };
+            let id = match db.create_smart_playlist(&group_name, &rules) {
+                Ok(id) => id,
+                Err(error) => {
+                    w.set_lyrics_action_is_busy(false);
+                    w.set_lyrics_action_is_error(true);
+                    w.set_lyrics_action_sticky(true);
+                    w.set_lyrics_action_status(
+                        format!("Could not create smart playlist: {error}").into(),
+                    );
+                    return;
+                }
+            };
+            let (rows, count) = {
+                let Ok(s) = state.lock() else { return };
+                let count =
+                    lyrics_core::evaluate_smart(
+                        &s.all_tracks,
+                        &s.metadata,
+                        &s.favorite_paths,
+                        &s.play_counts,
+                        &rules,
+                    )
+                    .len();
+                (
+                    build_playlist_rows(
+                        &db,
+                        &s.all_tracks,
+                        &s.metadata,
+                        &s.favorite_paths,
+                        &s.play_counts,
+                    ),
+                    count,
+                )
+            };
+            w.set_playlists(ModelRc::new(VecModel::from(rows)));
+            w.set_selected_playlist(-(id as i32));
+            w.set_active_tab(0);
+            apply_playlist_selection(&w, &state, &cache, -(id as i32));
+            w.set_lyrics_action_is_busy(false);
+            w.set_lyrics_action_is_error(false);
+            w.set_lyrics_action_sticky(true);
+            w.set_lyrics_action_status(
+                format!(
+                    "⚡ Smart playlist “{group_name}” — {count} track(s) ({})",
+                    rules.describe()
+                )
+                .into(),
+            );
+        });
+    }
     // --- Detail-row favorite / queue / play-all (album, artist, browse) -
     for (source, label) in [
         (DetailSource::Album, "album"),

@@ -85,6 +85,12 @@ pub struct AppSettings {
     /// Target language code for lyric auto-translation ("es", "de", ...).
     #[serde(default = "default_translation_lang")]
     pub translation_lang: String,
+    /// After a library scan (startup/refresh/add-folder), measure loudness
+    /// in the background for up to 25 tracks that have none stored yet, so
+    /// the LUFS column/ReplayGain fill in gradually. Default off (measuring
+    /// decodes whole files).
+    #[serde(default)]
+    pub measure_loudness_on_scan: bool,
     /// Also write measured ReplayGain values into the audio tags (track +
     /// album gain/peak, relative to −14 LUFS) when scanning loudness or
     /// choosing "Write ReplayGain tags", instead of keeping them only in
@@ -156,6 +162,7 @@ impl Default for AppSettings {
             replay_gain_enabled: false,
             show_translation: false,
             translation_lang: "es".to_string(),
+            measure_loudness_on_scan: false,
             write_replaygain_tags: false,
             watch_auto_lyrics: false,
             watch_auto_covers: false,
