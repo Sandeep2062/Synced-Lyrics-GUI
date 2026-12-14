@@ -696,7 +696,7 @@ pub(crate) fn setup_track_for_playback(
         // never waits on SQLite.
         if let Ok(mut state) = app_state.lock() {
             note_track_played(&mut state, &track.audio_path);
-            crate::library_model::refresh_recent_strip(window, &state, &art_loader);
+            crate::library_model::refresh_recent_strip(window, &state, art_loader);
         }
         let path = track.audio_path.clone();
         thread::spawn(move || {
