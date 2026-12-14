@@ -43,6 +43,12 @@ pub(crate) struct TagEditorSession {
     /// One track in single mode, many in batch mode.
     pub(crate) targets: Vec<Track>,
     pub(crate) batch: bool,
+    /// Album/artist list a single-song edit was opened from, so Prev/Next
+    /// can walk the album without reopening the editor per song. Empty
+    /// when the editor was opened directly on one track.
+    pub(crate) batch_context: Vec<Track>,
+    /// Index of the currently open song inside `batch_context`.
+    pub(crate) batch_index: usize,
     pub(crate) cover_action: CoverAction,
     /// Field names the user edited (batch mode: only these are applied).
     pub(crate) edited_fields: HashSet<String>,
@@ -408,9 +414,14 @@ pub(crate) fn open_tag_editor_for_track(
         s.batch = false;
         s.cover_action = CoverAction::Keep;
         s.edited_fields.clear();
+        // A fresh single-track open leaves any previous album walk
+        // behind; open_batch_track_at re-installs it right after.
+        s.batch_context.clear();
+        s.batch_index = 0;
     }
 
     window.set_tag_editor_batch_mode(false);
+    window.set_tag_editor_in_batch_context(false);
     window.set_tag_editor_batch_track_names(slint::ModelRc::new(slint::VecModel::from(Vec::<
         slint::SharedString,
     >::new(
@@ -509,9 +520,14 @@ pub(crate) fn open_tag_editor_batch(
         s.batch = true;
         s.cover_action = CoverAction::Keep;
         s.edited_fields.clear();
+        s.batch_context = tracks.clone();
+        s.batch_index = 0;
     }
 
     window.set_tag_editor_batch_mode(true);
+    window.set_tag_editor_in_batch_context(false);
+    window.set_tag_editor_batch_index(0);
+    window.set_tag_editor_batch_total(tracks.len() as i32);
     // Show exactly which songs this batch save will touch.
     let names: Vec<slint::SharedString> = tracks
         .iter()
@@ -1176,6 +1192,60 @@ fn spawn_replaygain_preview(
             );
         });
     });
+}
+
+/// Open one song of an album/batch list in the single-track editor and
+/// install the list as the Prev/Next navigation context.
+fn open_batch_track_at(
+    window: &MainWindow,
+    track: Track,
+    context: Vec<Track>,
+    idx: usize,
+    art_loader: &Arc<ArtLoader>,
+    session: &Arc<Mutex<TagEditorSession>>,
+) {
+    let total = context.len() as i32;
+    open_tag_editor_for_track(window, track, art_loader, session);
+    if let Ok(mut s) = session.lock() {
+        s.batch_context = context;
+        s.batch_index = idx;
+    }
+    window.set_tag_editor_in_batch_context(true);
+    window.set_tag_editor_batch_index(idx as i32);
+    window.set_tag_editor_batch_total(total);
+}
+
+/// Prev/Next inside an album opened from the batch list. Refuses while
+/// the current song has unsaved edits (Save writes this song first).
+fn batch_navigate(
+    window: &MainWindow,
+    art_loader: &Arc<ArtLoader>,
+    session: &Arc<Mutex<TagEditorSession>>,
+    delta: i32,
+) {
+    if window.get_tag_editor_is_dirty() {
+        set_status(
+            window,
+            "Save this song first (Save below), then Prev/Next moves through the album.",
+            true,
+        );
+        return;
+    }
+    let (context, current) = match session.lock() {
+        Ok(s) => (s.batch_context.clone(), s.batch_index),
+        Err(_) => return,
+    };
+    if context.is_empty() {
+        return;
+    }
+    let next = (current as i32 + delta).clamp(0, context.len() as i32 - 1) as usize;
+    if next == current {
+        return;
+    }
+    let Some(track) = context.get(next).cloned() else {
+        return;
+    };
+    open_batch_track_at(window, track, context, next, art_loader, session);
 }
 
 pub(crate) fn wire_tag_editor(
@@ -2161,13 +2231,68 @@ pub(crate) fn wire_tag_editor(
         let session = Arc::clone(&session);
         window.on_tag_editor_edit_batch_track(move |row_idx| {
             let Some(w) = weak.upgrade() else { return };
-            let track = session
-                .lock()
-                .ok()
-                .and_then(|s| s.targets.get(row_idx.max(0) as usize).cloned());
-            match track {
-                Some(track) => open_tag_editor_for_track(&w, track, &loader, &session),
+            let idx = row_idx.max(0) as usize;
+            let picked = session.lock().ok().and_then(|s| {
+                let context = if !s.batch_context.is_empty() {
+                    s.batch_context.clone()
+                } else {
+                    s.targets.clone()
+                };
+                context
+                    .get(idx)
+                    .map(|track| (track.clone(), context, idx))
+            });
+            match picked {
+                Some((track, context, idx)) => {
+                    open_batch_track_at(&w, track, context, idx, &loader, &session)
+                }
                 None => set_status(&w, "No track selected.", true),
+            }
+        });
+    }
+    {
+        // Album walk: Prev/Next between songs of the batch list, and Back
+        // returns to the batch editor (common values recomputed from the
+        // files, so just-saved per-song edits show through).
+        let weak = window.as_weak();
+        let loader = Arc::clone(art_loader);
+        let session = Arc::clone(&session);
+        window.on_tag_editor_batch_prev(move || {
+            if let Some(w) = weak.upgrade() {
+                batch_navigate(&w, &loader, &session, -1);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let loader = Arc::clone(art_loader);
+        let session = Arc::clone(&session);
+        window.on_tag_editor_batch_next(move || {
+            if let Some(w) = weak.upgrade() {
+                batch_navigate(&w, &loader, &session, 1);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let loader = Arc::clone(art_loader);
+        let session = Arc::clone(&session);
+        window.on_tag_editor_batch_back(move || {
+            let Some(w) = weak.upgrade() else { return };
+            if w.get_tag_editor_is_dirty() {
+                set_status(
+                    &w,
+                    "Save this song first (or Close without saving), then go back to the album list.",
+                    true,
+                );
+                return;
+            }
+            let context = session
+                .lock()
+                .map(|s| s.batch_context.clone())
+                .unwrap_or_default();
+            if !context.is_empty() {
+                open_tag_editor_batch(&w, context, &loader, &session);
             }
         });
     }

@@ -43,6 +43,11 @@ export component TagEditor inherits Rectangle {
     // Songs being edited together (batch/album/artist mode), shown so the
     // user can see exactly which tracks the save will touch.
     in-out property <[string]> batch-track-names: [];
+    // Single-song editing reached from the batch list: walk the album with
+    // Prev/Next instead of closing and reopening the editor per song.
+    in-out property <bool> in-batch-context: false;
+    in-out property <int> batch-index: 0;
+    in-out property <int> batch-total: 0;
     in-out property <string> rename-template: "{artist} - {title}";
     in-out property <string> status-message: "";
     in-out property <bool> status-is-error: false;
@@ -67,6 +72,10 @@ export component TagEditor inherits Rectangle {
     callback batch-rename-preview();
     // Batch mode only: open one listed song in the full per-track editor.
     callback edit-batch-track(int);
+    // In-batch-context navigation (single song opened from the batch list).
+    callback batch-prev();
+    callback batch-next();
+    callback batch-back();
     // Rust records which fields the user touched: in batch mode only those
     // change on save (blank-but-edited clears, untouched keeps).
     callback field-edited(string);
@@ -140,40 +149,158 @@ export component TagEditor inherits Rectangle {
             if root.batch-mode && root.batch-track-names.length > 0: VerticalLayout {
                 spacing: 6px;
                 Text {
-                    text: root.batch-track-names.length + " tracks will be edited together — use the tag button on a song to edit only that song's metadata:";
+                    text: root.batch-track-names.length + " tracks will be edited together — click a song to edit only that song (Prev/Next walks the album):";
                     color: Theme.text-muted;
                     font-size: 11px;
                     font-weight: 600;
                 }
                 ScrollView {
-                    height: 110px;
+                    height: 168px;
                     width: 100%;
                     VerticalLayout {
                         spacing: 2px;
-                        for name[idx] in root.batch-track-names: HorizontalLayout {
-                            height: 24px;
-                            spacing: 8px;
-                            Text {
-                                horizontal-stretch: 1;
-                                text: "•  " + name;
-                                color: Theme.text-muted;
-                                font-size: 11px;
-                                overflow: elide;
-                                vertical-alignment: center;
-                            }
-                            IconButton {
-                                icon: @image-url("../assets/tag.svg");
-                                tooltip: "Edit this song's tags only";
-                                button-size: 24px;
-                                icon-size: 11px;
-                                icon-color: Theme.text-muted;
-                                hover-border: Theme.stroke-strong;
+                        for name[idx] in root.batch-track-names: Rectangle {
+                            height: 28px;
+                            border-radius: 6px;
+                            background: song_ta.has-hover ? Theme.bg-hover : transparent;
+                            animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                            song_ta := TouchArea {
+                                mouse-cursor: pointer;
                                 clicked => { root.edit-batch-track(idx); }
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 4px;
+                                spacing: 8px;
+                                Text {
+                                    width: 30px;
+                                    text: idx + 1;
+                                    color: Theme.text-dim;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                    horizontal-alignment: right;
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    text: name;
+                                    color: song_ta.has-hover ? Theme.text-primary : Theme.text-muted;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                    vertical-alignment: center;
+                                    animate color { duration: Theme.motion-fast; easing: ease-out; }
+                                }
+                                IconButton {
+                                    icon: @image-url("../assets/tag.svg");
+                                    tooltip: "Edit this song's tags only";
+                                    button-size: 24px;
+                                    icon-size: 11px;
+                                    icon-color: Theme.text-muted;
+                                    hover-border: Theme.stroke-strong;
+                                    clicked => { root.edit-batch-track(idx); }
+                                }
                             }
                         }
                     }
                 }
                 Rectangle { height: 1px; background: Theme.divider; }
+            }
+
+            // Single song opened from the album list: walk the album here
+            // instead of closing/reopening per song. Save (below) writes
+            // the current song; Prev/Next refuse while edits are unsaved.
+            if root.in-batch-context: Rectangle {
+                height: 38px;
+                border-radius: Theme.radius-md;
+                background: Theme.bg-card;
+                border-width: 1px;
+                border-color: Theme.accent-violet;
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 8px;
+                    spacing: 8px;
+                    cross-axis-alignment: center;
+
+                    Text {
+                        text: "Song " + (root.batch-index + 1) + " of " + root.batch-total;
+                        color: Theme.accent-violet;
+                        font-size: 12px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+
+                    Rectangle {
+                        width: 86px;
+                        height: 28px;
+                        border-radius: 14px;
+                        opacity: root.batch-index > 0 ? 1.0 : 0.45;
+                        background: prev_ta.has-hover && root.batch-index > 0 ? Theme.bg-hover : Theme.bg-surface;
+                        border-width: 1px;
+                        border-color: Theme.stroke-strong;
+                        Text {
+                            text: "← Prev";
+                            color: Theme.text-primary;
+                            font-size: 11px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        prev_ta := TouchArea {
+                            enabled: root.batch-index > 0;
+                            mouse-cursor: pointer;
+                            clicked => { root.batch-prev(); }
+                        }
+                    }
+
+                    Rectangle {
+                        width: 86px;
+                        height: 28px;
+                        border-radius: 14px;
+                        opacity: root.batch-index < root.batch-total - 1 ? 1.0 : 0.45;
+                        background: next_ta.has-hover && root.batch-index < root.batch-total - 1 ? Theme.bg-hover : Theme.bg-surface;
+                        border-width: 1px;
+                        border-color: Theme.stroke-strong;
+                        Text {
+                            text: "Next →";
+                            color: Theme.text-primary;
+                            font-size: 11px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        next_ta := TouchArea {
+                            enabled: root.batch-index < root.batch-total - 1;
+                            mouse-cursor: pointer;
+                            clicked => { root.batch-next(); }
+                        }
+                    }
+
+                    Rectangle {
+                        width: 124px;
+                        height: 28px;
+                        border-radius: 14px;
+                        background: back_ta.has-hover ? Theme.accent-violet-soft : Theme.bg-card;
+                        border-width: 1px;
+                        border-color: Theme.accent-violet;
+                        Text {
+                            text: "Back to album";
+                            color: Theme.accent-violet;
+                            font-size: 11px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        back_ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.batch-back(); }
+                        }
+                    }
+                }
             }
 
             // Single-file helpers: prefill from the file name, or rename

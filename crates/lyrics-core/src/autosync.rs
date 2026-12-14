@@ -65,8 +65,13 @@ pub fn align_plain_lines(
     for (plain_index, line) in plain.iter().enumerate() {
         let mut best: Option<(usize, f64)> = None;
         let window_end = (cursor + 16).min(reference.len());
-        for ref_index in cursor..window_end {
-            let score = line_similarity(line, &reference[ref_index].text);
+        for (ref_index, reference_line) in reference
+            .iter()
+            .enumerate()
+            .take(window_end)
+            .skip(cursor)
+        {
+            let score = line_similarity(line, &reference_line.text);
             if best.map(|(_, best_score)| score > best_score).unwrap_or(true) {
                 best = Some((ref_index, score));
             }

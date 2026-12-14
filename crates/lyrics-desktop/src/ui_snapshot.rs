@@ -329,6 +329,7 @@ pub(crate) fn worst_case_tracks(count: usize) -> Vec<TrackData> {
                 has_word_timings: false,
                 loudness_lufs: 0.0,
                 has_loudness: false,
+                play_count: 0,
             }
         })
         .collect()
@@ -1636,7 +1637,7 @@ fn check_header_tabs_centred(frame: &Frame, report: &mut Report) {
 fn table_header_columns(frame: &Frame) -> Option<Vec<Island>> {
     let (top, bottom) = frame.first_ink_band(0, W, 148, 230)?;
     let columns = frame.ink_islands(0, W, top, bottom + 1);
-    (columns.len() == 4).then_some(columns)
+    (columns.len() == 5).then_some(columns)
 }
 
 /// Table header labels and body cells must share one column geometry, otherwise
@@ -1645,7 +1646,7 @@ fn check_tracks_columns_line_up(frame: &Frame, report: &mut Report) {
     let Some(header_columns) = table_header_columns(frame) else {
         report.require(
             false,
-            "[01-tracks] table header TRACK/STATUS/LUFS/ACTIONS columns were not painted",
+            "[01-tracks] table header TRACK/STATUS/LUFS/PLAYS/ACTIONS columns were not painted",
         );
         return;
     };
@@ -1688,7 +1689,7 @@ fn check_tracks_columns_line_up(frame: &Frame, report: &mut Report) {
     // row's rightmost group does.
     let actions_right = row_columns.last().expect("row is non-empty").x1;
     report.require(
-        header_columns[3].x1.abs_diff(actions_right) <= 3,
+        header_columns[4].x1.abs_diff(actions_right) <= 3,
         format!(
             "[01-tracks] ACTIONS right edge: header x{} vs row x{}",
             header_columns[2].x1, actions_right
@@ -2429,6 +2430,7 @@ mod tests {
                     has_word_timings: false,
                     loudness_lufs: 0.0,
                     has_loudness: false,
+                    play_count: 0,
                 },
             )
             .collect()

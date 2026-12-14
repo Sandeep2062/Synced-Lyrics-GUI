@@ -295,23 +295,23 @@ fn parse_text_playlist(text: &str) -> Vec<OnlinePlaylistEntry> {
     text.lines()
         .map(|line| line.trim())
         .filter(|line| !line.is_empty())
-        .filter_map(|line| {
+        .map(|line| {
             if let Some(parsed) = crate::identify::parse_filename(line) {
-                Some(OnlinePlaylistEntry {
+                OnlinePlaylistEntry {
                     title: parsed.title,
                     artist: parsed.artist.unwrap_or_default(),
                     album: parsed.album.unwrap_or_default(),
                     duration_secs: None,
                     raw: line.to_string(),
-                })
+                }
             } else {
-                Some(OnlinePlaylistEntry {
+                OnlinePlaylistEntry {
                     title: line.to_string(),
                     artist: String::new(),
                     album: String::new(),
                     duration_secs: None,
                     raw: line.to_string(),
-                })
+                }
             }
         })
         .collect()

@@ -298,10 +298,13 @@ pub fn audit_tag_health(inputs: &[TagHealthInput]) -> (TagHealthStats, Vec<TagHe
             if let Some(track_number) = input.tags.track_number {
                 let disc = input.tags.disc_number.unwrap_or(1);
                 let position = (disc, track_number);
-                if seen_positions.contains_key(&position) {
-                    duplicate_positions.insert(i);
-                } else {
-                    seen_positions.insert(position, i);
+                match seen_positions.entry(position) {
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        slot.insert(i);
+                    }
+                    std::collections::hash_map::Entry::Occupied(_) => {
+                        duplicate_positions.insert(i);
+                    }
                 }
             }
         }
