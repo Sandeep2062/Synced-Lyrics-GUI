@@ -33,7 +33,11 @@ pub fn plain_lines_from_text(text: &str) -> Vec<String> {
                 cleaned.push_str(&rest[..open]);
                 let after = &rest[open + 1..];
                 match after.find('>') {
-                    Some(close) if crate::lrc::parse_timestamps(&format!("[{}]", &after[..close])).len() == 1 => {
+                    Some(close)
+                        if crate::lrc::parse_timestamps(&format!("[{}]", &after[..close]))
+                            .len()
+                            == 1 =>
+                    {
                         rest = &after[close + 1..];
                     }
                     _ => {
