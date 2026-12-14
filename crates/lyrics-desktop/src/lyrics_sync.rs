@@ -357,6 +357,52 @@ fn fix_offset_action(
 // Wiring helper (<150 lines)
 // ---------------------------------------------------------------------------
 
+/// Persist the offset the user just set for the track whose lyrics are
+/// on screen (the displayed track), falling back to the engine's current
+/// path when no lyrics track is stamped. The normal case has them equal;
+/// preferring the displayed track keeps an adjustment from landing on a
+/// different song whose lyrics happen to be showing. Synchronous, like
+/// favorites: the value must survive a restart exactly as left.
+fn persist_offset_for_displayed(
+    window: &MainWindow,
+    state: &Arc<Mutex<AppState>>,
+    audio_eng: &Arc<Mutex<RodioAudioEngine>>,
+    offset_ms: i64,
+) {
+    let displayed = window.get_lyrics_track_path().to_string();
+    let engine_path = audio_eng
+        .lock()
+        .ok()
+        .and_then(|audio| audio.current_path.clone());
+    let target = if !displayed.is_empty()
+        && engine_path.as_deref() != Some(displayed.as_str())
+    {
+        // Lyrics on screen belong to another track than the one playing:
+        // persist against the displayed song (its offset is what's being
+        // adjusted) only when that song is in the library.
+        let known = state
+            .lock()
+            .map(|s| s.all_tracks.iter().any(|t| t.audio_path == displayed))
+            .unwrap_or(false);
+        if known {
+            Some(displayed)
+        } else {
+            engine_path
+        }
+    } else {
+        engine_path
+    };
+    let Some(path) = target else { return };
+    if let Ok(db) = open_database() {
+        let _ = db.update_track_offset(&path, offset_ms);
+    }
+    if let Ok(mut s) = state.lock() {
+        if let Some(t) = s.all_tracks.iter_mut().find(|t| t.audio_path == path) {
+            t.lyrics_offset_ms = offset_ms;
+        }
+    }
+}
+
 pub(crate) fn wire_lyrics_sync(
     window: &MainWindow,
     app_state: &Arc<Mutex<AppState>>,
@@ -413,19 +459,7 @@ pub(crate) fn wire_lyrics_sync(
             let new_offset = current + delta_ms;
             w.set_lyrics_offset_ms(new_offset);
             w.set_lyrics_offset_save_status("".into());
-
-            if let Ok(audio) = audio_eng.lock() {
-                if let Some(path) = &audio.current_path {
-                    if let Ok(db) = open_database() {
-                        let _ = db.update_track_offset(path, new_offset as i64);
-                    }
-                    if let Ok(mut s) = state.lock() {
-                        if let Some(t) = s.all_tracks.iter_mut().find(|t| t.audio_path == *path) {
-                            t.lyrics_offset_ms = new_offset as i64;
-                        }
-                    }
-                }
-            }
+            persist_offset_for_displayed(&w, &state, &audio_eng, new_offset as i64);
         });
     }
     {
@@ -436,19 +470,7 @@ pub(crate) fn wire_lyrics_sync(
             let Some(w) = weak.upgrade() else { return };
             w.set_lyrics_offset_ms(target_ms);
             w.set_lyrics_offset_save_status("".into());
-
-            if let Ok(audio) = audio_eng.lock() {
-                if let Some(path) = &audio.current_path {
-                    if let Ok(db) = open_database() {
-                        let _ = db.update_track_offset(path, target_ms as i64);
-                    }
-                    if let Ok(mut s) = state.lock() {
-                        if let Some(t) = s.all_tracks.iter_mut().find(|t| t.audio_path == *path) {
-                            t.lyrics_offset_ms = target_ms as i64;
-                        }
-                    }
-                }
-            }
+            persist_offset_for_displayed(&w, &state, &audio_eng, target_ms as i64);
         });
     }
     {

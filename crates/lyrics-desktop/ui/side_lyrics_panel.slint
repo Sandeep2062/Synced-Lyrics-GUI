@@ -354,6 +354,34 @@ export component SideLyricsPanel inherits Rectangle {
                     spacing: 8px;
                     alignment: end;
 
+                    // Applied user offset (persisted per track), shown
+                    // whenever one is set — distinct from the detected-
+                    // offset "Fix Offset" affordance next to it. Clicking
+                    // the chip resets the offset to zero.
+                    if root.lyrics-offset-ms != 0: Rectangle {
+                        width: 96px;
+                        height: 26px;
+                        border-radius: 13px;
+                        background: applied_off_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                        border-width: 1px;
+                        border-color: Theme.status-plain;
+                        animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                        Text {
+                            text: "Offset " + (root.lyrics-offset-ms > 0 ? "+" : "") + root.lyrics-offset-ms + "ms";
+                            color: Theme.status-plain;
+                            font-size: 11px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+
+                        applied_off_ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.set-offset(0); }
+                        }
+                    }
+
                     if root.has-offset: Rectangle {
                         width: 86px;
                         height: 26px;

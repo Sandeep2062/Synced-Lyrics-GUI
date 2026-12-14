@@ -696,6 +696,7 @@ pub(crate) fn setup_track_for_playback(
         // never waits on SQLite.
         if let Ok(mut state) = app_state.lock() {
             note_track_played(&mut state, &track.audio_path);
+            crate::library_model::refresh_recent_strip(window, &state, &art_loader);
         }
         let path = track.audio_path.clone();
         thread::spawn(move || {
@@ -1401,6 +1402,32 @@ pub(crate) fn wire_track_triggers(
         let lyrics = Arc::clone(lyric_state);
         let cache = Arc::clone(art_loader);
         let wf_cache = Arc::clone(waveform_cache);
+        {
+            // Recently-played strip cards carry a path, not a filtered
+            // row index: resolve the track and play it the same way.
+            let weak = window.as_weak();
+            let state = Arc::clone(app_state);
+            let engine = Arc::clone(audio);
+            let lyrics = Arc::clone(lyric_state);
+            let cache = Arc::clone(art_loader);
+            let wf_cache = Arc::clone(waveform_cache);
+            window.on_play_by_path(move |path| {
+                let Some(w) = weak.upgrade() else { return };
+                let track = {
+                    let Ok(s) = state.lock() else { return };
+                    s.all_tracks
+                        .iter()
+                        .find(|t| t.audio_path == path.as_str())
+                        .cloned()
+                };
+                let Some(track) = track else { return };
+                clear_prepared(&state, &engine);
+                setup_track_for_playback(
+                    &track, &w, &state, &engine, &lyrics, &cache, &wf_cache, true,
+                );
+                prefetch_next_track(&state, &wf_cache);
+            });
+        }
         window.on_play_track(move |row_idx| {
             let Some(w) = weak.upgrade() else { return };
             let Ok(mut s) = state.lock() else { return };
@@ -1983,6 +2010,11 @@ pub(crate) fn start_playback_timer(
                     if !played_path.is_empty() {
                         if let Ok(mut state) = timer_app_state.lock() {
                             note_track_played(&mut state, &played_path);
+                            crate::library_model::refresh_recent_strip(
+                                &window,
+                                &state,
+                                &timer_art_loader,
+                            );
                         }
                         thread::spawn(move || {
                             if let Ok(db) = open_database() {

@@ -41,6 +41,7 @@ pub(crate) use settings_wiring::*;
 pub(crate) use watch_wiring::*;
 mod scan_wiring;
 pub(crate) use scan_wiring::*;
+mod drop_wiring;
 
 use lyrics_core::{load_settings, AudioEngine, LrcLine};
 use slint::{Model, ModelRc, VecModel};
@@ -184,6 +185,7 @@ fn main() -> Result<(), slint::PlatformError> {
     }
 
     wire_scan_and_directories(&window, &app_state, &art_loader);
+    drop_wiring::wire_file_drop(&window, &app_state, &art_loader);
 
     // -----------------------------------------------------------------------
     // Batch Download & Track Fetch / Identification

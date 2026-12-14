@@ -78,6 +78,112 @@ fn rescan_paths(paths: &[String]) {
     let _ = db.upsert_scan(&result.changed_tracks, &result.metadata);
 }
 
+/// Export the selected playlist (manual id > 0 / smart id < 0) — or, for
+/// "All tracks" (−1), the currently filtered view — as an .m3u with
+/// `#EXTINF` lines, paths relative to the chosen file when they share a
+/// folder tree (the core writer handles that, like the CLI export).
+fn export_selected_playlist(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
+    let selected = window.get_selected_playlist();
+    let (suggested_name, paths): (String, Vec<String>) = {
+        let Ok(guard) = state.lock() else {
+            set_action_status(window, "Library is still loading.".into(), true);
+            return;
+        };
+        let db = match open_database() {
+            Ok(db) => db,
+            Err(error) => {
+                set_action_status(window, format!("Could not open library: {error}"), true);
+                return;
+            }
+        };
+        if selected > 0 {
+            let name = db
+                .list_playlists()
+                .unwrap_or_default()
+                .into_iter()
+                .find(|p| p.id == i64::from(selected))
+                .map(|p| p.name)
+                .unwrap_or_else(|| "playlist".to_string());
+            let paths = db.playlist_tracks(i64::from(selected)).unwrap_or_default();
+            (name, paths)
+        } else if selected < 0 {
+            let smart_id = i64::from(-selected);
+            let name = db
+                .list_smart_playlists()
+                .unwrap_or_default()
+                .into_iter()
+                .find(|p| p.id == smart_id)
+                .map(|p| p.name)
+                .unwrap_or_else(|| "smart-playlist".to_string());
+            let paths = crate::library_model::smart_playlist_paths(&db, &guard, smart_id)
+                .into_iter()
+                .collect();
+            (name, paths)
+        } else {
+            // "All tracks": export the view the user is looking at, in
+            // filtered order.
+            let paths = guard
+                .filtered_tracks
+                .iter()
+                .filter_map(|&i| guard.all_tracks.get(i))
+                .map(|t| t.audio_path.clone())
+                .collect();
+            ("library".to_string(), paths)
+        }
+    };
+    if paths.is_empty() {
+        set_action_status(window, "Nothing to export — the selection is empty.".into(), false);
+        return;
+    }
+    let file_name = suggested_name.replace(['/', '\\'], "-");
+    let Some(destination) = rfd::FileDialog::new()
+        .add_filter("M3U playlist", &["m3u"])
+        .set_file_name(format!("{file_name}.m3u"))
+        .save_file()
+    else {
+        return;
+    };
+    let by_path: std::collections::HashMap<String, (String, String)> = state
+        .lock()
+        .ok()
+        .map(|guard| {
+            guard
+                .all_tracks
+                .iter()
+                .map(|t| (t.audio_path.clone(), (t.artist.clone(), t.title.clone())))
+                .collect()
+        })
+        .unwrap_or_default();
+    let rows: Vec<(String, String, PathBuf)> = paths
+        .iter()
+        .map(|path| {
+            let (artist, title) = by_path.get(path).cloned().unwrap_or_else(|| {
+                (
+                    String::new(),
+                    Path::new(path)
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                )
+            });
+            (artist, title, PathBuf::from(path))
+        })
+        .collect();
+    let text = lyrics_core::write_m3u(&rows, &destination);
+    match std::fs::write(&destination, text) {
+        Ok(()) => set_action_status(
+            window,
+            format!("Exported {} track(s) to {}", rows.len(), destination.display()),
+            false,
+        ),
+        Err(error) => set_action_status(
+            window,
+            format!("Could not write {}: {error}", destination.display()),
+            true,
+        ),
+    }
+}
+
 pub(crate) fn wire_library_tools(
     window: &MainWindow,
     state: &Arc<Mutex<AppState>>,
@@ -292,6 +398,17 @@ pub(crate) fn wire_library_tools(
         window.on_insights_close(move || {
             if let Some(w) = weak.upgrade() {
                 w.set_insights_open(false);
+            }
+        });
+    }
+
+    // ---- Playlist .m3u export -------------------------------------------
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(state);
+        window.on_export_playlist(move || {
+            if let Some(w) = weak.upgrade() {
+                export_selected_playlist(&w, &state);
             }
         });
     }
