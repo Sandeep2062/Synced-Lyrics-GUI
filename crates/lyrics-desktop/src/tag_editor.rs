@@ -2235,7 +2235,8 @@ pub(crate) fn wire_tag_editor(
                 } else {
                     s.targets.clone()
                 };
-                context.get(idx).map(|track| (track.clone(), context, idx))
+                let track = context.get(idx).cloned();
+                track.map(|track| (track, context, idx))
             });
             match picked {
                 Some((track, context, idx)) => {
@@ -3073,7 +3074,9 @@ pub(crate) fn wire_tag_editor(
         let loader = Arc::clone(art_loader);
         let session = Arc::clone(&session);
         window.on_cover_manager_optimize(move || {
-            let Some(w) = weak.upgrade() else { return };
+            if weak.upgrade().is_none() {
+                return;
+            }
             let target = session.lock().ok().and_then(|s| s.targets.first().cloned());
             let Some(target) = target else { return };
             snapshot_targets(std::slice::from_ref(&target), "cover-optimize");
@@ -3145,6 +3148,7 @@ pub(crate) fn wire_tag_editor(
             }
             set_status(&w, "Searching MusicBrainz releases…", false);
             let event_loop = weak.clone();
+            let weak_bg = weak.clone();
             let session = Arc::clone(&session);
             std::thread::spawn(move || {
                 let result = (|| -> Result<Vec<String>, String> {
@@ -3220,7 +3224,7 @@ pub(crate) fn wire_tag_editor(
                 })();
                 if let Err(error) = result {
                     let _ = slint::invoke_from_event_loop(move || {
-                        let Some(w) = weak.upgrade() else { return };
+                        let Some(w) = weak_bg.upgrade() else { return };
                         set_status(&w, error, true);
                     });
                 }

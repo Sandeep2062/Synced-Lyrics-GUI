@@ -223,13 +223,17 @@ pub(crate) fn wire_library_tools(
                 .map(|t| (t.audio_path.as_str(), t))
                 .collect();
             let mut rows: Vec<crate::ActionListRow> = Vec::new();
-            let mut push = |title: String, subtitle: String| {
+            fn push_row(
+                rows: &mut Vec<crate::ActionListRow>,
+                title: String,
+                subtitle: String,
+            ) {
                 rows.push(crate::ActionListRow {
                     title: title.into(),
                     subtitle: subtitle.into(),
                 });
-            };
-            push(
+            }
+            push_row(&mut rows, 
                 format!(
                     "{} plays · {} of {} tracks played",
                     insights.total_plays, insights.unique_tracks_played, insights.total_tracks
@@ -262,13 +266,13 @@ pub(crate) fn wire_library_tools(
                     .get(path.as_str())
                     .map(|t| format!("{} — {}", t.artist, t.title))
                     .unwrap_or_else(|| path.clone());
-                push(format!("Forgotten favorite: {label}"), "Favorited but never played".into());
+                push_row(&mut rows, format!("Forgotten favorite: {label}"), "Favorited but never played".into());
             }
             for album in insights.unplayed_albums.iter().take(20) {
-                push(format!("Unplayed album: {album}"), "No plays recorded".into());
+                push_row(&mut rows, format!("Unplayed album: {album}"), "No plays recorded".into());
             }
             if insights.never_played > 0 {
-                push(
+                push_row(&mut rows, 
                     format!("{} track(s) never played", insights.never_played),
                     "Across the whole library".into(),
                 );

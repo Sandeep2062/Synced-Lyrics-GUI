@@ -1142,7 +1142,14 @@ pub(crate) fn wire_lyrics_editor(
             w.set_editor_status_is_error(false);
             w.set_editor_status_message("Finding a timed reference to transfer timings from…".into());
             let event_loop = weak.clone();
-            let session = Arc::clone(&session);
+            // EditorSession holds the audition engine (not Send), so the
+            // shared Arc cannot cross into invoke_from_event_loop's Send
+            // bound. SAFETY: the wrapper is only dereferenced inside the
+            // event-loop closure (UI thread, like every other session
+            // access); the worker thread merely carries it there.
+            struct SendSession(Arc<Mutex<EditorSession>>);
+            unsafe impl Send for SendSession {}
+            let session = SendSession(Arc::clone(&session));
             std::thread::spawn(move || {
                 let result = (|| -> Result<lyrics_core::AutoSyncResult, String> {
                     let settings = load_settings().map_err(|e| e.to_string())?;
@@ -1195,7 +1202,7 @@ pub(crate) fn wire_lyrics_editor(
                     let Some(w) = event_loop.upgrade() else { return };
                     match result {
                         Ok(result) => {
-                            if let Ok(mut s) = session.lock() {
+                            if let Ok(mut s) = session.0.lock() {
                                 s.lines = result.lines.clone();
                                 s.synced_edited = true;
                                 s.plain_edited = false;
