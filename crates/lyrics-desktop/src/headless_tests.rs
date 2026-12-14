@@ -1911,6 +1911,9 @@ fn run_test_browse_and_smart_workflow() {
         !h.window.get_tag_editor_batch_picker_open(),
         "jumping closes the picker"
     );
+    // Return to batch mode so the assertions below (written for the
+    // post-Back state) still hold.
+    h.window.invoke_tag_editor_batch_back();
     assert!(!h.window.get_tag_editor_in_batch_context());
     assert_eq!(
         h.window.get_tag_editor_batch_track_names().row_count(),
