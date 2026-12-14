@@ -511,6 +511,7 @@ export component MainWindow inherits Window {
     in-out property <string> crossfade-label: "0s";
     in-out property <int> sleep-timer-mins: 0;
     in-out property <int> sleep-timer-index: 0;
+    in-out property <bool> radio-mode: false;
     in-out property <string> sleep-timer-label: "Off";
     in-out property <bool> current-is-favorite: false;
     // Star rating of the playing track (0 = unrated); player-bar stars.
@@ -531,6 +532,7 @@ export component MainWindow inherits Window {
     callback cycle-playback-speed();
     callback cycle-crossfade();
     callback cycle-sleep-timer();
+    callback toggle-radio();
     callback toggle-favorite(int);
     callback toggle-current-favorite();
     // (row index, stars 0..5) from the Tracks rows; stars for the
@@ -807,6 +809,7 @@ export component MainWindow inherits Window {
     callback open-data-folder();
     callback copy-diagnostics();
     callback backup-library();
+    callback prune-cover-cache();
 
     // LogsView properties
     in-out property <[LogEntry]> logs-entries: [];
@@ -1005,6 +1008,7 @@ export component MainWindow inherits Window {
     callback tag-editor-save();
     callback tag-editor-choose-cover();
     callback tag-editor-remove-cover();
+    callback tag-editor-extract-cover();
     callback tag-editor-fetch-cover();
     callback tag-editor-fetch-discogs-cover();
     callback tag-editor-compare-covers();
@@ -1406,6 +1410,7 @@ export component MainWindow inherits Window {
                     open-data-folder => { root.open-data-folder(); }
                     copy-diagnostics => { root.copy-diagnostics(); }
                     backup-library => { root.backup-library(); }
+                    prune-cover-cache => { root.prune-cover-cache(); }
                 }
                 if root.active-tab == 5: LogsView {
                     logs: root.logs-entries;
@@ -1640,11 +1645,13 @@ export component MainWindow inherits Window {
             playback-speed-label: root.playback-speed-label;
             crossfade-label: root.crossfade-label;
             sleep-timer-label: root.sleep-timer-label;
+            radio-mode: root.radio-mode;
             current-is-favorite: root.current-is-favorite;
             current-rating: root.current-rating;
             cycle-playback-speed => { root.cycle-playback-speed(); }
             cycle-crossfade => { root.cycle-crossfade(); }
             cycle-sleep-timer => { root.cycle-sleep-timer(); }
+            toggle-radio => { root.toggle-radio(); }
             toggle-current-favorite => { root.toggle-current-favorite(); }
             set-current-rating(v) => { root.set-current-rating(v); }
         }
@@ -2004,6 +2011,7 @@ export component MainWindow inherits Window {
         save => { root.tag-editor-save(); }
         choose-cover => { root.tag-editor-choose-cover(); }
         remove-cover => { root.tag-editor-remove-cover(); }
+        extract-cover => { root.tag-editor-extract-cover(); }
         fetch-cover => { root.tag-editor-fetch-cover(); }
         fetch-discogs-cover => { root.tag-editor-fetch-discogs-cover(); }
         compare-covers => { root.tag-editor-compare-covers(); }

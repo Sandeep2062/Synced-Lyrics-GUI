@@ -365,6 +365,56 @@ pub(crate) fn wire_library_tools(
                     insights.estimated_minutes
                 ),
             );
+            // Listening-activity heatmap: one row per week (last 26
+            // weeks), each day a block scaled to the busiest day.
+            {
+                const BLOCKS: [char; 9] = ['·', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+                let daily = lyrics_core::daily_play_counts(&events, now, 26 * 7);
+                let peak = lyrics_core::busiest_day(&daily).max(1);
+                let day_label = |day_number: i64| -> String {
+                    // civil-from-days (Howard Hinnant's algorithm)
+                    let z = day_number + 719_468;
+                    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+                    let doe = (z - era * 146_097) as u64;
+                    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+                    let y = yoe as i64 + era * 400;
+                    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+                    let mp = (5 * doy + 2) / 153;
+                    let d = doy - (153 * mp + 2) / 5 + 1;
+                    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+                    let year = if m <= 2 { y + 1 } else { y };
+                    const MONTHS: [&str; 12] = [
+                        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct",
+                        "Nov", "Dec",
+                    ];
+                    format!("{} {} {}", MONTHS[(m - 1) as usize], d, year)
+                };
+                if daily.iter().any(|(_, count)| *count > 0) {
+                    for week in daily.chunks(7) {
+                        let spark: String = week
+                            .iter()
+                            .map(|(_, count)| {
+                                let level = ((*count as f32 / peak as f32) * 8.0).round() as usize;
+                                BLOCKS[level.min(8)]
+                            })
+                            .collect();
+                        let plays: i32 = week.iter().map(|(_, c)| *c).sum();
+                        push_row(
+                            &mut rows,
+                            format!(
+                                "{}  {}",
+                                day_label(week[0].0),
+                                if week.len() > 1 {
+                                    format!("– {}", day_label(week[week.len() - 1].0))
+                                } else {
+                                    String::new()
+                                }
+                            ),
+                            format!("{spark}  ·  {plays} play(s)"),
+                        );
+                    }
+                }
+            }
             let section = |label: &str,
                            items: &[lyrics_core::InsightRank],
                            rows: &mut Vec<crate::ActionListRow>| {

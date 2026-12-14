@@ -508,6 +508,71 @@ impl ThumbnailStore {
     // quietly accumulate the few stale files that implies; it is a cache in the
     // app's own data directory, and the alternative — tracking every entry to
     // sweep it — costs more than the space it would win back.
+
+    /// `(files, bytes)` currently on disk — what the Settings prune
+    /// button reports before the user commits to it.
+    pub fn cache_stats(&self) -> (usize, u64) {
+        let mut files = 0usize;
+        let mut bytes = 0u64;
+        if let Ok(entries) = fs::read_dir(&self.directory) {
+            for entry in entries.flatten() {
+                if entry
+                    .path()
+                    .extension()
+                    .is_some_and(|ext| ext == "img")
+                {
+                    files += 1;
+                    bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
+                }
+            }
+        }
+        (files, bytes)
+    }
+
+    /// Delete every entry whose filename is not in `keep_filenames`
+    /// (the `.img` names of the current library's entries). Returns
+    /// `(removed_files, freed_bytes)`. This is the manual counterpart to
+    /// the never-evict policy above: stale entries from re-tagged or
+    /// deleted files accumulate one per change and can reach tens of MB.
+    pub fn prune_except(
+        &self,
+        keep_filenames: &std::collections::HashSet<String>,
+    ) -> (usize, u64) {
+        let mut removed = 0usize;
+        let mut freed = 0u64;
+        if let Ok(entries) = fs::read_dir(&self.directory) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let is_entry = path.extension().is_some_and(|ext| ext == "img");
+                if !is_entry {
+                    continue;
+                }
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if keep_filenames.contains(&name) {
+                    continue;
+                }
+                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                if fs::remove_file(&path).is_ok() {
+                    removed += 1;
+                    freed += size;
+                }
+            }
+        }
+        (removed, freed)
+    }
+
+    /// The on-disk filename for one `(path, stamp)` entry — the key set
+    /// [`Self::prune_except`] keeps. Public so callers building the keep
+    /// set don't have to re-derive the fingerprint format.
+    pub fn entry_filename(&self, audio_path: &str, stamp: u64) -> String {
+        self.entry_path(audio_path, stamp)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
 }
 
 /// Stable 64-bit FNV-1a over the path and the file's timestamp.

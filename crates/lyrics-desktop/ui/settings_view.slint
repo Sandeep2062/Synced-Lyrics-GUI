@@ -304,6 +304,7 @@ export component SettingsView inherits Rectangle {
     callback open-data-folder();
     callback copy-diagnostics();
     callback backup-library();
+    callback prune-cover-cache();
 
     private property <[string]> cache-periods: ["7 days", "14 days", "30 days", "Always"];
 
@@ -1516,6 +1517,29 @@ export component SettingsView inherits Rectangle {
                             backup_ta := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => { root.backup-library(); }
+                            }
+                        }
+
+                        Rectangle {
+                            width: 158px;
+                            height: 32px;
+                            border-radius: Theme.radius-sm;
+                            background: prune_ta.pressed ? Theme.bg-active : (prune_ta.has-hover ? Theme.bg-hover : Theme.bg-card);
+                            border-width: 1px;
+                            border-color: prune_ta.has-hover ? Theme.stroke-strong : Theme.stroke-soft;
+                            animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+                            Text {
+                                text: "Prune Cover Cache";
+                                color: Theme.text-primary;
+                                font-size: 12px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            prune_ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.prune-cover-cache(); }
                             }
                         }
                     }

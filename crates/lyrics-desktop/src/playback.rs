@@ -984,6 +984,56 @@ pub(crate) fn play_next_track(
                     }
                 }
             }
+            // Auto-continue radio: the list/queue ran out during
+            // automatic advance — instead of stopping, keep playing
+            // similar tracks (same artist/genre/decade, well rated).
+            if found.is_none() && is_auto_advance && s.radio_mode {
+                let anchor = s
+                    .current_filtered_row
+                    .and_then(|row| s.filtered_tracks.get(row))
+                    .and_then(|&idx| s.all_tracks.get(idx))
+                    .cloned()
+                    .or_else(|| {
+                        let playing = window.get_playing_path().to_string();
+                        s.all_tracks
+                            .iter()
+                            .find(|t| t.audio_path == playing)
+                            .cloned()
+                    });
+                if let Some(anchor) = anchor {
+                    let exclude: HashSet<String> =
+                        s.recent_paths.iter().take(10).cloned().collect();
+                    let picks = lyrics_core::radio_candidates(
+                        &anchor,
+                        &s.all_tracks,
+                        &s.metadata,
+                        &s.ratings,
+                        &exclude,
+                        25,
+                    );
+                    // First pick whose file exists; join the filtered
+                    // list when the pick is part of it so Next/Prev and
+                    // row highlighting stay coherent.
+                    for path in picks {
+                        if let Some(track) = s
+                            .all_tracks
+                            .iter()
+                            .find(|t| t.audio_path == path && audio_file_exists(&t.audio_path))
+                            .cloned()
+                        {
+                            if let Some(row) = s
+                                .filtered_tracks
+                                .iter()
+                                .position(|&idx| s.all_tracks[idx].audio_path == path)
+                            {
+                                s.current_filtered_row = Some(row);
+                            }
+                            found = Some(track);
+                            break;
+                        }
+                    }
+                }
+            }
             found
         }
     };
@@ -1231,6 +1281,22 @@ pub(crate) fn sleep_timer_index(mins: i32) -> i32 {
 
 /// Persists the sleep-timer choice off the UI thread (settings load reaches
 /// the OS credential store), like speed/crossfade persistence.
+fn persist_radio_mode(enabled: bool) {
+    thread::spawn(move || {
+        let mut settings = match lyrics_core::load_settings() {
+            Ok(settings) => settings,
+            Err(error) => {
+                crate::applog_error!("Could not load settings for radio mode: {error}");
+                return;
+            }
+        };
+        settings.radio_mode = enabled;
+        if let Err(error) = lyrics_core::save_settings(&settings) {
+            crate::applog_error!("Could not save radio mode: {error}");
+        }
+    });
+}
+
 fn persist_sleep_timer(mins: i32) {
     thread::spawn(move || {
         let mut settings = match lyrics_core::load_settings() {
@@ -1341,6 +1407,19 @@ pub(crate) fn wire_speed_and_crossfade(
                 s.sleep_end_of_track = mins < 0;
             }
             persist_sleep_timer(mins);
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        window.on_toggle_radio(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let next = !w.get_radio_mode();
+            w.set_radio_mode(next);
+            if let Ok(mut s) = state.lock() {
+                s.radio_mode = next;
+            }
+            persist_radio_mode(next);
         });
     }
 }

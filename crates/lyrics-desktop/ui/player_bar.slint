@@ -73,6 +73,7 @@ export component PlayerBar inherits Rectangle {
     in property <string> playback-speed-label: "1×";
     in property <string> crossfade-label: "0s";
     in property <string> sleep-timer-label: "Off";
+    in property <bool> radio-mode: false;
     in property <bool> current-is-favorite: false;
     in-out property <int> current-rating: 0;
 
@@ -94,6 +95,7 @@ export component PlayerBar inherits Rectangle {
     callback cycle-playback-speed();
     callback cycle-crossfade();
     callback cycle-sleep-timer();
+    callback toggle-radio();
     callback toggle-current-favorite();
     callback set-current-rating(int);
 
@@ -373,6 +375,15 @@ export component PlayerBar inherits Rectangle {
                     active: root.sleep-timer-label != "Off";
                     tooltip: "Sleep timer: " + root.sleep-timer-label + " — click to change (15m / 30m / 45m / 60m / 90m / end of track)";
                     clicked => { root.cycle-sleep-timer(); }
+                }
+
+                CyclePill {
+                    label: "Radio";
+                    active: root.radio-mode;
+                    tooltip: root.radio-mode
+                        ? "Auto-continue radio is ON — when the queue ends, similar tracks keep playing. Click to turn off."
+                        : "Auto-continue radio is OFF — playback stops at the end of the queue. Click to keep similar tracks playing.";
+                    clicked => { root.toggle-radio(); }
                 }
 
                 IconButton {

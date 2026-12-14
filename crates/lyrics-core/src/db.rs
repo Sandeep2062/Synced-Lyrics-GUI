@@ -719,6 +719,38 @@ impl LibraryDb {
         Ok(rating)
     }
 
+    /// Merge one copy's user markings into its keeper during duplicate
+    /// resolution: favorite wins (any favorited copy favorites the
+    /// keeper); rating takes the maximum so a 5-star copy never silently
+    /// downgrades. Sources are left in place (callers delete moved rows).
+    pub fn transfer_user_state(
+        &self,
+        keeper: &str,
+        extras: &[String],
+    ) -> Result<(), RepositoryError> {
+        if extras.iter().any(|extra| {
+            self.connection
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM favorites WHERE audio_path = ?1)",
+                    params![extra],
+                    |row| row.get::<_, bool>(0),
+                )
+                .unwrap_or(false)
+        }) {
+            self.set_favorite(keeper, true)?;
+        }
+        let keeper_rating = self.rating_of(keeper)?;
+        let best_extra = extras
+            .iter()
+            .map(|extra| self.rating_of(extra).unwrap_or(0))
+            .max()
+            .unwrap_or(0);
+        if best_extra > keeper_rating {
+            self.set_rating(keeper, best_extra)?;
+        }
+        Ok(())
+    }
+
     /// Every rated path → stars, for the UI row models and smart rules.
     pub fn ratings_map(&self) -> Result<std::collections::HashMap<String, i32>, RepositoryError> {
         let mut statement = self
@@ -1309,6 +1341,15 @@ impl LibraryDb {
             });
         }
         if !dry_run && !moved_old_paths.is_empty() {
+            // Carry the user's own markings over to each keeper before
+            // the extras' rows go: a favorited or 5-starred copy should
+            // not lose that just because the file moved. Play counts
+            // stay with their history rows (undo manifests key by path).
+            for resolution in &resolutions {
+                let extras: Vec<String> =
+                    resolution.moved.iter().map(|(from, _)| from.clone()).collect();
+                self.transfer_user_state(&resolution.keeper, &extras)?;
+            }
             self.delete_tracks(&moved_old_paths)?;
             let existing = self.get_tracks_map()?;
             for root in &affected_roots {

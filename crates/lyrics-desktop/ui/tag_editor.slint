@@ -73,6 +73,7 @@ export component TagEditor inherits Rectangle {
     callback save();
     callback choose-cover();
     callback remove-cover();
+    callback extract-cover();
     callback fetch-cover();
     callback fetch-discogs-cover();
     callback compare-covers();
@@ -923,6 +924,31 @@ export component TagEditor inherits Rectangle {
                                 mouse-cursor: pointer;
                                 clicked => { root.remove-cover(); }
                             }
+                        }
+                    }
+
+                    if root.has-cover: Rectangle {
+                        height: 30px;
+                        border-radius: 15px;
+                        background: extract_cover_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                        border-width: 1px;
+                        border-color: Theme.stroke-soft;
+                        animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                        HorizontalLayout {
+                            alignment: center;
+                            Text {
+                                text: "Save cover to file…";
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        extract_cover_ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.extract-cover(); }
                         }
                     }
 

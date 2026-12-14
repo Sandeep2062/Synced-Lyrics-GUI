@@ -242,6 +242,48 @@ pub(crate) fn build_diagnostics_report() -> String {
 
 /// Writes a timestamped single-file backup of the library database into
 /// `<data dir>/backups/` and returns its path.
+/// Current cover-cache footprint as `(files, bytes)` for the status line.
+pub(crate) fn cover_cache_stats() -> (usize, u64) {
+    lyrics_core::ThumbnailStore::default_location()
+        .map(|store| store.cache_stats())
+        .unwrap_or((0, 0))
+}
+
+/// Delete stale cover-thumbnail entries (re-tagged/deleted files),
+/// keeping exactly the current library's entries. Returns the status
+/// sentence for the Settings data row.
+pub(crate) fn prune_cover_cache_now() -> String {
+    let Some(store) = lyrics_core::ThumbnailStore::default_location() else {
+        return "Cover cache unavailable.".to_string();
+    };
+    let (before_files, before_bytes) = store.cache_stats();
+    let db = match crate::library_model::open_database() {
+        Ok(db) => db,
+        Err(error) => return format!("Could not open library: {error}"),
+    };
+    let tracks = db.tracks().unwrap_or_default();
+    let keep: std::collections::HashSet<String> = tracks
+        .iter()
+        .map(|track| {
+            let stamp = lyrics_core::artwork_stamp(
+                std::path::Path::new(&track.audio_path),
+                crate::art_loader::art_stamp(track),
+            );
+            store.entry_filename(&track.audio_path, stamp)
+        })
+        .collect();
+    let (removed, freed) = store.prune_except(&keep);
+    format!(
+        "Cover cache: kept {} entr{} · pruned {} stale ({}) · now {} ({})",
+        keep.len(),
+        if keep.len() == 1 { "y" } else { "ies" },
+        removed,
+        lyrics_core::format_size(freed),
+        before_files - removed,
+        lyrics_core::format_size(before_bytes - freed),
+    )
+}
+
 pub(crate) fn backup_library_now() -> Result<std::path::PathBuf, String> {
     let data_dir = app_data_dir().map_err(|e| e.to_string())?;
     let secs = std::time::SystemTime::now()
@@ -315,6 +357,16 @@ pub(crate) fn apply_settings_to_ui(window: &MainWindow, settings: &AppSettings) 
     window.set_sleep_timer_index(sleep_index);
     window.set_sleep_timer_mins(settings.sleep_timer_mins);
     window.set_sleep_timer_label(sleep_timer_label(settings.sleep_timer_mins).into());
+    window.set_radio_mode(settings.radio_mode);
+    let (cache_files, cache_bytes) = cover_cache_stats();
+    window.set_settings_data_status(
+        format!(
+            "Cover cache: {} files ({})",
+            cache_files,
+            lyrics_core::format_size(cache_bytes)
+        )
+        .into(),
+    );
     refresh_provider_quotas(window);
 }
 
@@ -674,6 +726,26 @@ pub(crate) fn wire_settings_and_updates(window: &MainWindow) {
                     w.set_settings_data_status(format!("Backup failed: {error}").into());
                 }
             }
+        });
+    }
+    {
+        // Cover-thumbnail cache prune: entries are keyed by
+        // (path, stamp) and never evicted automatically, so re-tags and
+        // deletions leave stale files behind. Keep exactly the current
+        // library's entries; report what was freed.
+        let weak = window.as_weak();
+        window.on_prune_cover_cache(move || {
+            let Some(w) = weak.upgrade() else { return };
+            w.set_settings_data_status("Pruning cover cache…".into());
+            let weak = w.as_weak();
+            thread::spawn(move || {
+                let result = prune_cover_cache_now();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = weak.upgrade() {
+                        w.set_settings_data_status(result.into());
+                    }
+                });
+            });
         });
     }
     {
