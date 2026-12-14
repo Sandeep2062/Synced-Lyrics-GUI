@@ -6,13 +6,28 @@
 use crate::lrc::{parse_lines, LrcLine};
 use std::path::{Path, PathBuf};
 
-/// Sidecar candidates for an audio file, best first.
-pub fn translation_candidates(audio_path: &Path) -> Vec<PathBuf> {
+fn stem_and_dir(audio_path: &Path) -> (String, &Path) {
     let stem = audio_path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
     let dir = audio_path.parent().unwrap_or_else(|| Path::new(""));
+    (stem, dir)
+}
+
+/// Normalize a language code for use in a sidecar file name ("ES " -> "es",
+/// anything non-alphanumeric except '-' is dropped).
+fn normalize_lang(lang: &str) -> String {
+    lang.trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .collect()
+}
+
+/// Sidecar candidates for an audio file, best first.
+pub fn translation_candidates(audio_path: &Path) -> Vec<PathBuf> {
+    let (stem, dir) = stem_and_dir(audio_path);
     [
         format!("{stem}.trans.lrc"),
         format!("{stem}.translation.lrc"),
@@ -24,9 +39,33 @@ pub fn translation_candidates(audio_path: &Path) -> Vec<PathBuf> {
     .collect()
 }
 
+/// Candidates for one target language: the per-language sidecars first
+/// (`song.trans.es.lrc`, `song.es.lrc` — several languages can coexist this
+/// way), then the legacy language-less names as fallback. An empty/invalid
+/// language behaves exactly like `translation_candidates`.
+pub fn translation_candidates_for_lang(audio_path: &Path, lang: &str) -> Vec<PathBuf> {
+    let lang = normalize_lang(lang);
+    if lang.is_empty() {
+        return translation_candidates(audio_path);
+    }
+    let (stem, dir) = stem_and_dir(audio_path);
+    let mut out = vec![
+        dir.join(format!("{stem}.trans.{lang}.lrc")),
+        dir.join(format!("{stem}.{lang}.lrc")),
+    ];
+    out.extend(translation_candidates(audio_path));
+    out
+}
+
 /// The canonical write target for a new translation sidecar.
 pub fn translation_sidecar_path(audio_path: &Path) -> PathBuf {
-    translation_candidates(audio_path)
+    translation_sidecar_path_for_lang(audio_path, "")
+}
+
+/// The canonical write target for a translation in `lang` (per-language
+/// name when a language is set, the legacy name otherwise).
+pub fn translation_sidecar_path_for_lang(audio_path: &Path, lang: &str) -> PathBuf {
+    translation_candidates_for_lang(audio_path, lang)
         .into_iter()
         .next()
         .unwrap_or_else(|| audio_path.with_extension("trans.lrc"))
@@ -36,7 +75,13 @@ pub fn translation_sidecar_path(audio_path: &Path) -> PathBuf {
 /// sidecars keep their timestamps; plain-text sidecars parse to zero-time
 /// lines (aligned by index later).
 pub fn load_translation_lines(audio_path: &Path) -> Vec<LrcLine> {
-    for candidate in translation_candidates(audio_path) {
+    load_translation_lines_for_lang(audio_path, "")
+}
+
+/// Load the translation lines for `lang`, falling back to the legacy
+/// language-less sidecars when no per-language file exists.
+pub fn load_translation_lines_for_lang(audio_path: &Path, lang: &str) -> Vec<LrcLine> {
+    for candidate in translation_candidates_for_lang(audio_path, lang) {
         if let Ok(text) = std::fs::read_to_string(&candidate) {
             if text.trim().is_empty() {
                 continue;
