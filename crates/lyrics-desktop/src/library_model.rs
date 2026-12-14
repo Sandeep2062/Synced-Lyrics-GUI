@@ -1012,6 +1012,87 @@ pub(crate) fn current_timestamp() -> String {
     format!("{:02}:{:02}:{:02}", hour, min, sec)
 }
 
+/// "now" / "5m ago" / "3h ago" / "Yesterday" / "4d ago" for a unix
+/// timestamp, for the recently-played strip cards.
+pub(crate) fn format_relative_time(ts: i64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let age = (now - ts).max(0);
+    if age < 60 {
+        "just now".to_string()
+    } else if age < 3600 {
+        format!("{}m ago", age / 60)
+    } else if age < 86_400 {
+        format!("{}h ago", age / 3600)
+    } else if age < 172_800 {
+        "Yesterday".to_string()
+    } else {
+        format!("{}d ago", age / 86_400)
+    }
+}
+
+/// Rebuild the recently-played strip from AppState: the first distinct
+/// recents that are still in the library, newest first, capped at 12.
+/// Called on every library load and after each play (via
+/// `note_track_played` callers) so the strip never goes stale.
+pub(crate) fn refresh_recent_strip(
+    window: &MainWindow,
+    state: &AppState,
+    art_loader: &ArtLoader,
+) {
+    // Last-play timestamp per path (play_events is newest-first history).
+    let last_played: HashMap<String, i64> = {
+        let db = open_database().ok();
+        let mut map: HashMap<String, i64> = HashMap::new();
+        if let Some(db) = db {
+            if let Ok(events) = db.play_events() {
+                for (path, ts) in events {
+                    map.entry(path).or_insert(ts);
+                }
+            }
+        }
+        map
+    };
+    let rows: Vec<crate::RecentPlayData> = state
+        .recent_paths
+        .iter()
+        .filter_map(|path| {
+            let track = state.all_tracks.iter().find(|t| &t.audio_path == path)?;
+            let cover = track_cover_now(track, art_loader);
+            let has_cover = cover.is_some();
+            Some(crate::RecentPlayData {
+                path: track.audio_path.clone().into(),
+                title: if track.title.trim().is_empty() {
+                    std::path::Path::new(&track.audio_path)
+                        .file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                        .into()
+                } else {
+                    track.title.clone().into()
+                },
+                artist: track.artist.clone().into(),
+                cover: cover.unwrap_or_default(),
+                has_cover,
+                when: last_played
+                    .get(&track.audio_path)
+                    .map(|&ts| format_relative_time(ts))
+                    .unwrap_or_default()
+                    .into(),
+                plays: state
+                    .play_counts
+                    .get(&track.audio_path)
+                    .copied()
+                    .unwrap_or(0) as i32,
+            })
+        })
+        .take(12)
+        .collect();
+    window.set_recent_tracks(ModelRc::new(VecModel::from(rows)));
+}
+
 pub(crate) fn format_unix_timestamp(secs: i64) -> String {
     let secs = secs.max(0) as u64;
     let hour = (secs / 3600) % 24;
@@ -1160,6 +1241,9 @@ pub(crate) fn load_library_into_ui(
     };
     window.set_tracks_health_text(health_text.into());
     publish_browse_groups(window, app_state);
+    if let Ok(state_guard) = app_state.lock() {
+        refresh_recent_strip(window, &state_guard, art_loader);
+    }
 
     index_library_art(&all_tracks, art_loader);
     crate::load_health_into_ui(window, &all_tracks);
@@ -2660,6 +2744,21 @@ pub(crate) mod tests {
         assert_eq!(format_time(0.0), "0:00");
         assert_eq!(format_time(65.0), "1:05");
         assert_eq!(format_time(3661.0), "61:01");
+    }
+
+    #[test]
+    fn relative_time_buckets_are_bounded() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        assert_eq!(format_relative_time(now), "just now");
+        assert_eq!(format_relative_time(now - 300), "5m ago");
+        assert_eq!(format_relative_time(now - 7200), "2h ago");
+        assert_eq!(format_relative_time(now - 90_000), "Yesterday");
+        assert_eq!(format_relative_time(now - 400_000), "4d ago");
+        // Future timestamps clamp instead of going negative.
+        assert_eq!(format_relative_time(now + 3600), "just now");
     }
 
     #[test]

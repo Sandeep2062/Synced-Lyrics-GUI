@@ -2143,6 +2143,43 @@ fn run_test_favorite_heart_workflow() {
         0,
         "the cleared rating persists in the database"
     );
+
+    // Recently played strip: after playing A then B (in this workflow),
+    // recents are distinct, newest first, and a card click (play by path)
+    // brings that song to the front again.
+    let recent_paths: Vec<String> = (0..h.window.get_recent_tracks().row_count())
+        .filter_map(|i| h.window.get_recent_tracks().row_data(i).map(|r| r.path.to_string()))
+        .collect();
+    assert!(
+        recent_paths.len() >= 2,
+        "the strip lists the played songs (got {recent_paths:?})"
+    );
+    assert_eq!(
+        recent_paths[0], track_a.audio_path,
+        "the most recently played song leads the strip"
+    );
+    let mut deduped = recent_paths.clone();
+    deduped.dedup();
+    assert_eq!(
+        deduped.len(),
+        recent_paths.len(),
+        "each song appears once in the strip"
+    );
+
+    h.window.invoke_play_by_path(track_b.audio_path.clone().into());
+    let recent_paths: Vec<String> = (0..h.window.get_recent_tracks().row_count())
+        .filter_map(|i| h.window.get_recent_tracks().row_data(i).map(|r| r.path.to_string()))
+        .collect();
+    assert_eq!(
+        recent_paths.first().map(String::as_str),
+        Some(track_b.audio_path.as_str()),
+        "playing a strip card moves it to the front"
+    );
+    assert_eq!(
+        h.window.get_playing_path().as_str(),
+        track_b.audio_path.as_str(),
+        "play-by-path actually starts the picked song"
+    );
 }
 
 /// Drives the Lyrics Editor end to end: both modes, every line action, the mode

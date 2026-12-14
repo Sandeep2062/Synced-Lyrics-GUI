@@ -5,7 +5,7 @@ import { PlayerBar } from "player_bar.slint";
 import { SideLyricsPanel, LyricLine, LyricWord } from "side_lyrics_panel.slint";
 import { NowPlayingView } from "now_playing_view.slint";
 import { QueueDrawer } from "queue_drawer.slint";
-import { TracksView, TrackData, PlaylistData } from "tracks_view.slint";
+import { TracksView, TrackData, PlaylistData, RecentPlayData } from "tracks_view.slint";
 import { AlbumsView, AlbumData } from "albums_view.slint";
 import { ArtistsView, ArtistData } from "artists_view.slint";
 import { SettingsView } from "settings_view.slint";
@@ -583,6 +583,7 @@ export component MainWindow inherits Window {
     
     // TracksView properties
     in-out property <[TrackData]> tracks: [];
+    in-out property <[RecentPlayData]> recent-tracks: [];
     in-out property <string> search-text: "";
     in-out property <int> status-filter: 0;
     in-out property <string> tracks-summary: "";
@@ -596,6 +597,7 @@ export component MainWindow inherits Window {
     callback range-select(int);
     callback select-all-tracks();
     callback play-track(int);
+    callback play-by-path(string);
     callback fetch-track(int);
     callback identify-track(int);
     callback choose-lyrics-for-track(int);
@@ -609,6 +611,7 @@ export component MainWindow inherits Window {
     callback playlist-changed(int);
     callback add-to-queue(int);
     callback create-playlist-from-filter();
+    callback export-playlist();
     callback resolve-duplicates();
     callback export-library-tags();
     callback undo-tag-changes();
@@ -1170,6 +1173,7 @@ export component MainWindow inherits Window {
 
                 if root.active-tab == 0: TracksView {
                     tracks: root.tracks;
+                    recent-tracks: root.recent-tracks;
                     playing-path: root.playing-path;
                     is-playing: root.is-playing;
                     focus-pending <=> root.tracks-focus-pending;
@@ -1191,6 +1195,7 @@ export component MainWindow inherits Window {
                     enable-qqmusic: root.settings-enable-qqmusic;
                     select-track(idx) => { root.select-track(idx); }
                     play-track(idx) => { root.play-track(idx); }
+                    play-recent(path) => { root.play-by-path(path); }
                     fetch-track(idx) => { root.fetch-track(idx); }
                     identify-track(idx) => { root.identify-track(idx); }
                     choose-lyrics(idx) => { root.choose-lyrics-for-track(idx); }
@@ -1210,6 +1215,7 @@ export component MainWindow inherits Window {
                     playlist-changed(pid) => { root.playlist-changed(pid); }
                     add-to-queue(idx) => { root.add-to-queue(idx); }
                     create-playlist-from-filter => { root.create-playlist-from-filter(); }
+                    export-playlist => { root.export-playlist(); }
                     new-smart-playlist => { root.new-smart-playlist(); }
                     open-health => { root.open-health(); }
                     library-health-text: root.tracks-health-text;

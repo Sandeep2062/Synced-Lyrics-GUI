@@ -17,7 +17,7 @@ use std::time::Duration;
 /// a background thread, then reload so the LUFS column picks them up.
 /// Bounded per scan so a refresh never becomes a full-library decode
 /// marathon; repeat scans converge as measured tracks drop out.
-fn spawn_loudness_backfill(
+pub(crate) fn spawn_loudness_backfill(
     window: &MainWindow,
     app_state: &Arc<Mutex<AppState>>,
     art_loader: &Arc<ArtLoader>,

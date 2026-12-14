@@ -27,6 +27,18 @@ export struct TrackData {
     rating: int,
 }
 
+// One recently-played card in the Tracks strip (most recent first).
+export struct RecentPlayData {
+    path: string,
+    title: string,
+    artist: string,
+    cover: image,
+    has-cover: bool,
+    // "2h ago" / "Yesterday" / "3d ago" — formatted by Rust.
+    when: string,
+    plays: int,
+}
+
 export struct PlaylistData {
     id: int,
     name: string,
@@ -99,6 +111,9 @@ export component TracksView inherits Rectangle {
     callback range-select(int);
     callback select-all-tracks();
     callback play-track(int);
+    // Play a recently-played card by audio path (cards are not rows of
+    // the filtered list, so no row index exists for them).
+    callback play-recent(string);
     callback fetch-track(int);
     callback identify-track(int);
     callback choose-lyrics(int);
@@ -114,6 +129,9 @@ export component TracksView inherits Rectangle {
     callback playlist-changed(int);
     callback add-to-queue(int);
     callback create-playlist-from-filter();
+    // Export the selected playlist (or the current filter for "All
+    // tracks") as .m3u via a save dialog.
+    callback export-playlist();
     callback resolve-duplicates();
     callback export-library-tags();
     callback undo-tag-changes();
@@ -132,6 +150,11 @@ export component TracksView inherits Rectangle {
     in-out property <int> selected-playlist: -1;
     // One-line library health readout (missing files, last prune, ...).
     in-out property <string> library-health-text: "";
+
+    // Recently played strip (newest first, capped in Rust); empty until
+    // something has played. Collapsed is view-local state.
+    in-out property <[RecentPlayData]> recent-tracks: [];
+    private property <bool> recent-collapsed: false;
 
     in-out property <bool> focus-pending: false;
     changed focus-pending => {
@@ -775,6 +798,120 @@ export component TracksView inherits Rectangle {
                     dup_ta := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { root.resolve-duplicates(); }
+                    }
+                }
+            }
+        }
+
+        // Recently played strip: the last distinct songs, newest first.
+        // Clicking a card plays it; "Show all" activates the Recent
+        // filter chip. Hidden while the Recent filter itself is active
+        // (the list below already reads most-recent-first then).
+        if root.recent-tracks.length > 0 && root.status-filter != 6: VerticalLayout {
+            spacing: 6px;
+
+            HorizontalLayout {
+                spacing: 8px;
+                height: 20px;
+                Text {
+                    text: "RECENTLY PLAYED";
+                    color: Theme.text-dim;
+                    font-size: 11px;
+                    font-weight: 700;
+                    letter-spacing: 0.5px;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.recent-collapsed ? "▸" : "▾";
+                    color: Theme.text-dim;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+                collapse_ta := TouchArea {
+                    width: 140px;
+                    height: 20px;
+                    mouse-cursor: pointer;
+                    clicked => { root.recent-collapsed = !root.recent-collapsed; }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Text {
+                    text: "Show all →";
+                    color: Theme.text-muted;
+                    font-size: 11px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                seeall_ta := TouchArea {
+                    width: 70px;
+                    height: 20px;
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.status-filter = 6;
+                        root.filter-changed(6);
+                    }
+                }
+            }
+
+            if !root.recent-collapsed: ScrollView {
+                height: 74px;
+                width: 100%;
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+
+                    for item in root.recent-tracks: Rectangle {
+                        width: 196px;
+                        height: 64px;
+                        border-radius: Theme.radius-sm;
+                        background: item.path == root.playing-path
+                            ? Theme.row-playing-tint
+                            : (recent_ta.has-hover ? Theme.bg-hover : Theme.bg-card);
+                        border-width: item.path == root.playing-path ? 1px : 0px;
+                        border-color: Theme.row-editing-border;
+                        animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                        recent_ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.play-recent(item.path); }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            spacing: 8px;
+
+                            CoverTile {
+                                cover: item.cover;
+                                has-cover: item.has-cover;
+                                tile-size: 44px;
+                                icon-size: 22px;
+                                tile-radius: 8px;
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: item.title;
+                                    color: item.path == root.playing-path ? Theme.accent-violet : (recent_ta.has-hover ? Theme.text-emphasis : Theme.text-primary);
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    overflow: elide;
+                                    min-width: 0px;
+                                    animate color { duration: Theme.motion-fast; easing: ease-out; }
+                                }
+                                Text {
+                                    text: item.artist + "  •  " + item.when;
+                                    color: Theme.text-muted;
+                                    font-size: 11px;
+                                    overflow: elide;
+                                    min-width: 0px;
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1506,6 +1643,29 @@ export component TracksView inherits Rectangle {
                 Text {
                     text: "+ New playlist from current filter";
                     color: Theme.accent-violet;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    x: 10px;
+                }
+            }
+
+            Rectangle {
+                height: 30px;
+                border-radius: 6px;
+                background: pl_exp_ta.has-hover ? Theme.bg-hover : transparent;
+
+                pl_exp_ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.playlist-menu-open = false;
+                        root.export-playlist();
+                    }
+                }
+
+                Text {
+                    text: "Export selected as .m3u…";
+                    color: Theme.text-primary;
                     font-size: 12px;
                     font-weight: 600;
                     vertical-alignment: center;
