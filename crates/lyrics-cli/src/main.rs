@@ -20,7 +20,7 @@
 use lyrics_core::{
     align_plain_lines, app_data_dir, app_log_path, apply_offset_tag, apply_offset_to_lrc,
     apply_tag_health_patch, apply_tag_patch, apply_tag_suggestion, audit_tag_health,
-    auto_sync_lines, auto_sync_plain_lyrics, clear_embedded_lyrics,
+    auto_sync_lines, clear_embedded_lyrics,
     collect_all_candidates_with_preference, compute_health_summary, compute_insights,
     content_duplicate_groups, create_tag_snapshot, delete_tag_snapshot, download_track_dry_run,
     download_track_with_options, embed_lyrics_in_audio_tags, embed_sidecar_lyrics, embedded_lyrics,
