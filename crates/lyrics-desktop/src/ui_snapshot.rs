@@ -1449,6 +1449,13 @@ pub(crate) fn run_snapshot_gate() {
             ui.set_tag_editor_disc("1/1".into());
             ui.set_tag_editor_comment("Visit http://nilsfrahm.bandcamp.com".into());
             ui.set_tag_editor_compilation(false);
+            ui.set_tag_editor_musicbrainz_track_id("a4ec6700-5ddb-4d4f-98b0-f82a480c50e0".into());
+            ui.set_tag_editor_musicbrainz_release_id("9c2b8f10-4d3e-4a1b-8f2a-1c2d3e4f5a6b".into());
+            ui.set_tag_editor_musicbrainz_artist_id("".into());
+            ui.set_tag_editor_musicbrainz_album_artist_id("".into());
+            ui.set_tag_editor_acoustid_id("".into());
+            ui.set_tag_editor_embedded_lyrics_info("Embedded synced lyrics · 4.1 KB".into());
+            ui.set_tag_editor_embedded_lyrics_preview("[00:01.00]Solenni in this …".into());
             ui.set_tag_editor_cover(sample_cover());
             ui.set_tag_editor_has_cover(true);
             ui.set_tag_editor_cover_info("700x700, 77 KB, image/jpeg, Front Cover".into());
@@ -2924,6 +2931,13 @@ mod tests {
             ui.set_tag_editor_disc("1/1".into());
             ui.set_tag_editor_comment("Visit http://nilsfrahm.bandcamp.com".into());
             ui.set_tag_editor_compilation(false);
+            ui.set_tag_editor_musicbrainz_track_id("a4ec6700-5ddb-4d4f-98b0-f82a480c50e0".into());
+            ui.set_tag_editor_musicbrainz_release_id("9c2b8f10-4d3e-4a1b-8f2a-1c2d3e4f5a6b".into());
+            ui.set_tag_editor_musicbrainz_artist_id("".into());
+            ui.set_tag_editor_musicbrainz_album_artist_id("".into());
+            ui.set_tag_editor_acoustid_id("".into());
+            ui.set_tag_editor_embedded_lyrics_info("Embedded synced lyrics · 4.1 KB".into());
+            ui.set_tag_editor_embedded_lyrics_preview("[00:01.00]Solenni in this …".into());
             ui.set_tag_editor_batch_mode(false);
             ui.set_tag_editor_cover(sample_cover());
             ui.set_tag_editor_has_cover(true);

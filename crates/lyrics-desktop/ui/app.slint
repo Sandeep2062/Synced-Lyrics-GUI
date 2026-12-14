@@ -15,6 +15,7 @@ import { ManageDirectoriesDialog } from "manage_directories.slint";
 import { LyricsProviderChooser, ProviderCandidate, ProviderSearchState } from "lyrics_provider_chooser.slint";
 import { LyricsEditor, EditorSyncedLine, EditorPlainLine } from "lyrics_editor.slint";
 import { TagEditor } from "tag_editor.slint";
+import { PreviewDialog } from "preview_dialog.slint";
 import { BatchDownloadDialog, BatchLogEntry, BatchStats } from "batch_download_dialog.slint";
 import { BatchDownloadPill } from "batch_download_pill.slint";
 
@@ -53,7 +54,7 @@ export component MainWindow inherits Window {
     private property <bool> tracks-focus-pending: false;
     in-out property <bool> shortcuts-help-open: false;
 
-    private property <bool> batch-pill-visible: (root.batch-is-running || (root.batch-is-finished && root.batch-download-stage == 1 && !root.batch-pill-dismissed)) && !root.batch-download-open && !root.chooser-open && !root.editor-open && !root.tag-editor-open && !root.directories-open && !root.health-preview-modal-open;
+    private property <bool> batch-pill-visible: (root.batch-is-running || (root.batch-is-finished && root.batch-download-stage == 1 && !root.batch-pill-dismissed)) && !root.batch-download-open && !root.chooser-open && !root.editor-open && !root.tag-editor-open && !root.directories-open && !root.health-preview-modal-open && !root.preview-open;
 
     private property <bool> tab-content-ready: true;
     changed active-tab => {
@@ -179,6 +180,15 @@ export component MainWindow inherits Window {
             if root.editor-open {
                 if event.text == Key.Escape {
                     root.editor-close();
+                    return EventResult.accept;
+                }
+                return EventResult.reject;
+            }
+
+            // The generic preview dialog is modal too: Escape cancels it.
+            if root.preview-open {
+                if event.text == Key.Escape {
+                    root.preview-cancel();
                     return EventResult.accept;
                 }
                 return EventResult.reject;
@@ -534,6 +544,9 @@ export component MainWindow inherits Window {
     callback add-to-queue(int);
     callback create-playlist-from-filter();
     callback resolve-duplicates();
+    callback export-library-tags();
+    callback undo-tag-changes();
+    callback identify-selected-acoustid();
     in-out property <[PlaylistData]> playlists: [];
     in-out property <int> selected-playlist: -1;
     
@@ -550,6 +563,12 @@ export component MainWindow inherits Window {
     callback back-to-album-grid();
     callback download-album(int);
     callback play-album-track(int);
+    callback edit-tags-for-album(int);
+    callback edit-tags-for-album-track(int);
+    callback fetch-album-cover(int);
+    callback fetch-missing-covers();
+    callback albums-covers-filter-changed(bool);
+    in-out property <bool> albums-show-missing-covers: false;
     
     // ArtistsView properties
     in-out property <[ArtistData]> artists: [];
@@ -559,12 +578,15 @@ export component MainWindow inherits Window {
     callback select-artist(int);
     callback download-artist(int);
     callback play-artist-track(int);
+    callback edit-tags-for-artist(int);
+    callback edit-tags-for-artist-track(int);
     
     // SettingsView properties
     in-out property <[string]> settings-music-dirs: [];
     in-out property <string> settings-lrclib-url: "https://lrclib.net";
     in-out property <string> settings-musixmatch-key: "";
     in-out property <string> settings-genius-token: "";
+    in-out property <string> settings-acoustid-key: "";
     in-out property <bool> settings-enable-lrclib: true;
     in-out property <bool> settings-enable-musixmatch: true;
     in-out property <bool> settings-enable-netease: true;
@@ -795,6 +817,13 @@ export component MainWindow inherits Window {
     in-out property <string> tag-editor-disc: "";
     in-out property <string> tag-editor-comment: "";
     in-out property <bool> tag-editor-compilation: false;
+    in-out property <string> tag-editor-musicbrainz-track-id: "";
+    in-out property <string> tag-editor-musicbrainz-release-id: "";
+    in-out property <string> tag-editor-musicbrainz-artist-id: "";
+    in-out property <string> tag-editor-musicbrainz-album-artist-id: "";
+    in-out property <string> tag-editor-acoustid-id: "";
+    in-out property <string> tag-editor-embedded-lyrics-info: "";
+    in-out property <string> tag-editor-embedded-lyrics-preview: "";
     in-out property <image> tag-editor-cover;
     in-out property <bool> tag-editor-has-cover: false;
     in-out property <string> tag-editor-cover-info: "";
@@ -814,6 +843,25 @@ export component MainWindow inherits Window {
     callback tag-editor-from-filename();
     callback tag-editor-rename-file();
     callback tag-editor-field-edited(string);
+    callback tag-editor-extract-lyrics();
+    callback tag-editor-embed-lyrics();
+    callback tag-editor-remove-embedded-lyrics();
+    callback tag-editor-lookup-musicbrainz();
+    callback tag-editor-identify-acoustid();
+    callback tag-editor-batch-filename-to-tags();
+    callback tag-editor-batch-rename-preview();
+
+    // Generic review-before-write preview (batch rename, duplicates cleanup).
+    in-out property <bool> preview-open: false;
+    in-out property <string> preview-title: "";
+    in-out property <string> preview-subtitle: "";
+    in-out property <[string]> preview-lines: [];
+    in-out property <string> preview-confirm-label: "Apply";
+    // Routing key read by the Rust confirm handler ("batch-rename" |
+    // "duplicates"). Not user-visible.
+    in-out property <string> preview-kind: "";
+    callback preview-confirm();
+    callback preview-cancel();
 
     // Batch download modal
     in-out property <bool> batch-download-open: false;
@@ -957,6 +1005,9 @@ export component MainWindow inherits Window {
                     add-to-queue(idx) => { root.add-to-queue(idx); }
                     create-playlist-from-filter => { root.create-playlist-from-filter(); }
                     resolve-duplicates => { root.resolve-duplicates(); }
+                    export-library-tags => { root.export-library-tags(); }
+                    undo-tag-changes => { root.undo-tag-changes(); }
+                    identify-selected-acoustid => { root.identify-selected-acoustid(); }
                 }
                 if root.active-tab == 1: AlbumsView {
                     albums: root.albums;
@@ -972,6 +1023,12 @@ export component MainWindow inherits Window {
                     back-to-grid => { root.back-to-album-grid(); }
                     download-album(idx) => { root.download-album(idx); }
                     play-track(idx) => { root.play-album-track(idx); }
+                    show-missing-covers <=> root.albums-show-missing-covers;
+                    edit-album-tags(idx) => { root.edit-tags-for-album(idx); }
+                    edit-album-track-tags(idx) => { root.edit-tags-for-album-track(idx); }
+                    fetch-album-cover(idx) => { root.fetch-album-cover(idx); }
+                    fetch-missing-covers => { root.fetch-missing-covers(); }
+                    covers-filter-changed(v) => { root.albums-covers-filter-changed(v); }
                 }
                 if root.active-tab == 2: ArtistsView {
                     artists: root.artists;
@@ -982,6 +1039,8 @@ export component MainWindow inherits Window {
                     select-artist(idx) => { root.select-artist(idx); }
                     download-artist(idx) => { root.download-artist(idx); }
                     play-track(idx) => { root.play-artist-track(idx); }
+                    edit-artist-tags(idx) => { root.edit-tags-for-artist(idx); }
+                    edit-artist-track-tags(idx) => { root.edit-tags-for-artist-track(idx); }
                 }
                 if root.active-tab == 3: HealthView {
                     total-count: root.health-total-count;
@@ -1028,6 +1087,7 @@ export component MainWindow inherits Window {
                     lrclib-url <=> root.settings-lrclib-url;
                     musixmatch-key <=> root.settings-musixmatch-key;
                     genius-token <=> root.settings-genius-token;
+                    acoustid-key <=> root.settings-acoustid-key;
                     enable-lrclib <=> root.settings-enable-lrclib;
                     enable-musixmatch <=> root.settings-enable-musixmatch;
                     enable-netease <=> root.settings-enable-netease;
@@ -1746,6 +1806,13 @@ export component MainWindow inherits Window {
         disc <=> root.tag-editor-disc;
         comment <=> root.tag-editor-comment;
         compilation <=> root.tag-editor-compilation;
+        musicbrainz-track-id <=> root.tag-editor-musicbrainz-track-id;
+        musicbrainz-release-id <=> root.tag-editor-musicbrainz-release-id;
+        musicbrainz-artist-id <=> root.tag-editor-musicbrainz-artist-id;
+        musicbrainz-album-artist-id <=> root.tag-editor-musicbrainz-album-artist-id;
+        acoustid-id <=> root.tag-editor-acoustid-id;
+        embedded-lyrics-info: root.tag-editor-embedded-lyrics-info;
+        embedded-lyrics-preview: root.tag-editor-embedded-lyrics-preview;
         cover: root.tag-editor-cover;
         has-cover: root.tag-editor-has-cover;
         cover-info: root.tag-editor-cover-info;
@@ -1763,6 +1830,29 @@ export component MainWindow inherits Window {
         from-filename => { root.tag-editor-from-filename(); }
         rename-file => { root.tag-editor-rename-file(); }
         field-edited(name) => { root.tag-editor-field-edited(name); }
+        extract-lyrics => { root.tag-editor-extract-lyrics(); }
+        embed-lyrics => { root.tag-editor-embed-lyrics(); }
+        remove-embedded-lyrics => { root.tag-editor-remove-embedded-lyrics(); }
+        lookup-musicbrainz => { root.tag-editor-lookup-musicbrainz(); }
+        identify-acoustid => { root.tag-editor-identify-acoustid(); }
+        batch-filename-to-tags => { root.tag-editor-batch-filename-to-tags(); }
+        batch-rename-preview => { root.tag-editor-batch-rename-preview(); }
+    }
+
+    // Generic review-before-write preview (batch rename / duplicates).
+    // Declared after the tag editor so it paints above it.
+    if root.preview-open: PreviewDialog {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        title: root.preview-title;
+        subtitle: root.preview-subtitle;
+        lines: root.preview-lines;
+        confirm-label: root.preview-confirm-label;
+
+        confirm-preview => { root.preview-confirm(); }
+        cancel-preview => { root.preview-cancel(); }
     }
 
     // Floating minimized pill for background batch downloads. Hidden behind any

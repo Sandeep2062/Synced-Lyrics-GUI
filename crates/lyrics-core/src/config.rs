@@ -36,6 +36,10 @@ pub struct AppSettings {
     pub unison_enabled: bool,
     pub qqmusic_enabled: bool,
     pub genius_api_token: String,
+    /// AcoustID API key for fingerprint identification (free key from
+    /// acoustid.org). Stored in the OS credential store like other keys.
+    #[serde(default)]
+    pub acoustid_api_key: String,
     pub lrclib_base_url: String,
     pub request_interval_secs: f64,
     pub retry_days: u32,
@@ -91,6 +95,7 @@ impl Default for AppSettings {
             unison_enabled: true,
             qqmusic_enabled: true,
             genius_api_token: String::new(),
+            acoustid_api_key: String::new(),
             lrclib_base_url: "https://lrclib.net".to_string(),
             request_interval_secs: 0.8,
             retry_days: 14,
@@ -320,6 +325,7 @@ pub fn load_settings() -> Result<AppSettings, ConfigError> {
     };
     settings.musixmatch_api_key = load_credential("musixmatch-api-key").unwrap_or_default();
     settings.genius_api_token = load_credential("genius-api-token").unwrap_or_default();
+    settings.acoustid_api_key = load_credential("acoustid-api-key").unwrap_or_default();
     Ok(settings)
 }
 
@@ -330,9 +336,11 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), ConfigError> {
     }
     save_credential("musixmatch-api-key", &settings.musixmatch_api_key)?;
     save_credential("genius-api-token", &settings.genius_api_token)?;
+    save_credential("acoustid-api-key", &settings.acoustid_api_key)?;
     let mut persisted = settings.clone();
     persisted.musixmatch_api_key.clear();
     persisted.genius_api_token.clear();
+    persisted.acoustid_api_key.clear();
     let contents = serde_json::to_string_pretty(&persisted).map_err(ConfigError::Serialize)?;
     fs::write(path, contents).map_err(ConfigError::Write)
 }

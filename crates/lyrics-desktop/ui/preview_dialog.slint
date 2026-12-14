@@ -1,0 +1,160 @@
+import { Theme } from "theme.slint";
+import { ListView } from "std-widgets.slint";
+import { IconButton } from "components.slint";
+
+// Generic review-before-write dialog: one line per planned change, a
+// Cancel that drops the plan, and one confirm button that applies it.
+// Used by batch rename-from-tags and the duplicates cleanup so both show
+// exactly what will happen before anything moves.
+export component PreviewDialog inherits Rectangle {
+    background: Theme.scrim-dialog;
+
+    in-out property <string> title: "";
+    in-out property <string> subtitle: "";
+    in-out property <[string]> lines: [];
+    in-out property <string> confirm-label: "Apply";
+
+    callback confirm-preview();
+    callback cancel-preview();
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.cancel-preview(); }
+    }
+
+    card := Rectangle {
+        width: min(820px, parent.width - 40px);
+        height: min(560px, parent.height - 40px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Theme.bg-dialog;
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.stroke-strong;
+        clip: true;
+
+        TouchArea { width: 100%; height: 100%; }
+
+        VerticalLayout {
+            padding: 18px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                height: 38px;
+                spacing: 12px;
+                cross-axis-alignment: center;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 1px;
+                    Text {
+                        text: root.title;
+                        color: Theme.text-primary;
+                        font-size: 14px;
+                        font-weight: 700;
+                        overflow: elide;
+                        min-width: 0px;
+                    }
+                    if root.subtitle != "": Text {
+                        text: root.subtitle;
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        overflow: elide;
+                        min-width: 0px;
+                    }
+                }
+
+                IconButton {
+                    icon: @image-url("../assets/close.svg");
+                    tooltip: "Cancel";
+                    button-size: 32px;
+                    icon-size: 14px;
+                    icon-color: Theme.text-muted;
+                    icon-hover-color: Theme.accent-red;
+                    clicked => { root.cancel-preview(); }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.divider; }
+
+            ListView {
+                vertical-stretch: 1;
+                for line in root.lines: Rectangle {
+                    height: 28px;
+                    border-radius: Theme.radius-sm;
+                    background: Theme.bg-card;
+                    border-width: 1px;
+                    border-color: Theme.stroke-soft;
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        Text {
+                            text: line;
+                            color: Theme.text-primary;
+                            font-size: 11px;
+                            overflow: elide;
+                            vertical-alignment: center;
+                            min-width: 0px;
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.divider; }
+
+            HorizontalLayout {
+                height: 34px;
+                spacing: 10px;
+                cross-axis-alignment: center;
+                alignment: end;
+
+                Rectangle {
+                    width: 92px;
+                    height: 30px;
+                    border-radius: 15px;
+                    background: cancel_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                    border-width: 1px;
+                    border-color: Theme.stroke-soft;
+                    HorizontalLayout {
+                        alignment: center;
+                        Text {
+                            text: "Cancel";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                    cancel_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.cancel-preview(); }
+                    }
+                }
+
+                Rectangle {
+                    width: 160px;
+                    height: 30px;
+                    border-radius: 15px;
+                    background: confirm_ta.pressed ? Theme.accent-violet-active : (confirm_ta.has-hover ? Theme.accent-violet-hover : Theme.accent-violet);
+                    animate background { duration: Theme.motion-fast; easing: ease-out; }
+                    HorizontalLayout {
+                        alignment: center;
+                        Text {
+                            text: root.confirm-label;
+                            color: Theme.text-on-accent;
+                            font-size: 11px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                    confirm_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.confirm-preview(); }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -23,6 +23,13 @@ export component TagEditor inherits Rectangle {
     in-out property <string> disc: "";
     in-out property <string> comment: "";
     in-out property <bool> compilation: false;
+    in-out property <string> musicbrainz-track-id: "";
+    in-out property <string> musicbrainz-release-id: "";
+    in-out property <string> musicbrainz-artist-id: "";
+    in-out property <string> musicbrainz-album-artist-id: "";
+    in-out property <string> acoustid-id: "";
+    in-out property <string> embedded-lyrics-info: "";
+    in-out property <string> embedded-lyrics-preview: "";
     in-out property <image> cover;
     in-out property <bool> has-cover: false;
     in-out property <string> cover-info: "";
@@ -39,6 +46,13 @@ export component TagEditor inherits Rectangle {
     callback fetch-cover();
     callback from-filename();
     callback rename-file();
+    callback extract-lyrics();
+    callback embed-lyrics();
+    callback remove-embedded-lyrics();
+    callback lookup-musicbrainz();
+    callback identify-acoustid();
+    callback batch-filename-to-tags();
+    callback batch-rename-preview();
     // Rust records which fields the user touched: in batch mode only those
     // change on save (blank-but-edited clears, untouched keeps).
     callback field-edited(string);
@@ -110,12 +124,12 @@ export component TagEditor inherits Rectangle {
             // Single-file helpers: prefill from the file name, or rename
             // the file (and its .lrc) from a {placeholder} template built
             // from the fields currently on screen.
-            if !root.batch-mode: HorizontalLayout {
+            HorizontalLayout {
                 height: 34px;
                 spacing: 8px;
                 cross-axis-alignment: center;
 
-                Rectangle {
+                if !root.batch-mode: Rectangle {
                     width: 118px;
                     height: 28px;
                     border-radius: 14px;
@@ -166,7 +180,7 @@ export component TagEditor inherits Rectangle {
                     HorizontalLayout {
                         alignment: center;
                         Text {
-                            text: "Rename file";
+                            text: root.batch-mode ? "Rename all…" : "Rename file";
                             color: Theme.accent-violet;
                             font-size: 11px;
                             font-weight: 700;
@@ -176,7 +190,39 @@ export component TagEditor inherits Rectangle {
 
                     rename_ta := TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { root.rename-file(); }
+                        clicked => {
+                            if (root.batch-mode) {
+                                root.batch-rename-preview();
+                            } else {
+                                root.rename-file();
+                            }
+                        }
+                    }
+                }
+
+                if root.batch-mode: Rectangle {
+                    width: 176px;
+                    height: 28px;
+                    border-radius: 14px;
+                    background: bft_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                    border-width: 1px;
+                    border-color: Theme.stroke-soft;
+                    animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                    HorizontalLayout {
+                        alignment: center;
+                        Text {
+                            text: "Filename → Tags (all)";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    bft_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.batch-filename-to-tags(); }
                     }
                 }
             }
@@ -300,6 +346,62 @@ export component TagEditor inherits Rectangle {
                                 placeholder: root.batch-mode ? "(keep)" : "";
                                 text <=> root.comment;
                                 edited => { root.is-dirty = true; root.field-edited("comment"); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 3px;
+                            Text { text: "MusicBrainz Track ID"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
+                            TextField {
+                                placeholder: root.batch-mode ? "(keep)" : "";
+                                text <=> root.musicbrainz-track-id;
+                                edited => { root.is-dirty = true; root.field-edited("musicbrainz-track-id"); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 3px;
+                            Text { text: "MusicBrainz Release ID"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
+                            TextField {
+                                placeholder: root.batch-mode ? "(keep)" : "";
+                                text <=> root.musicbrainz-release-id;
+                                edited => { root.is-dirty = true; root.field-edited("musicbrainz-release-id"); }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 3px;
+                                Text { text: "MusicBrainz Artist ID"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
+                                TextField {
+                                    placeholder: root.batch-mode ? "(keep)" : "";
+                                    text <=> root.musicbrainz-artist-id;
+                                    edited => { root.is-dirty = true; root.field-edited("musicbrainz-artist-id"); }
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 3px;
+                                Text { text: "Album Artist MBID"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
+                                TextField {
+                                    placeholder: root.batch-mode ? "(keep)" : "";
+                                    text <=> root.musicbrainz-album-artist-id;
+                                    edited => { root.is-dirty = true; root.field-edited("musicbrainz-album-artist-id"); }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: 3px;
+                            Text { text: "AcoustID"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
+                            TextField {
+                                placeholder: root.batch-mode ? "(keep)" : "";
+                                text <=> root.acoustid-id;
+                                edited => { root.is-dirty = true; root.field-edited("acoustid-id"); }
                             }
                         }
 
@@ -461,6 +563,148 @@ export component TagEditor inherits Rectangle {
                         fetch_cover_ta := TouchArea {
                             mouse-cursor: pointer;
                             clicked => { root.fetch-cover(); }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 30px;
+                        border-radius: 15px;
+                        background: mb_lookup_ta.has-hover ? Theme.accent-violet-soft : Theme.bg-card;
+                        border-width: 1px;
+                        border-color: mb_lookup_ta.has-hover ? Theme.accent-violet : Theme.stroke-soft;
+                        animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                        HorizontalLayout {
+                            alignment: center;
+                            Text {
+                                text: "Look up MusicBrainz tags…";
+                                color: Theme.accent-violet;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        mb_lookup_ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.lookup-musicbrainz(); }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 30px;
+                        border-radius: 15px;
+                        background: acoustid_ta.has-hover ? Theme.accent-violet-soft : Theme.bg-card;
+                        border-width: 1px;
+                        border-color: acoustid_ta.has-hover ? Theme.accent-violet : Theme.stroke-soft;
+                        animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                        HorizontalLayout {
+                            alignment: center;
+                            Text {
+                                text: "Identify by fingerprint (AcoustID)…";
+                                color: Theme.accent-violet;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        acoustid_ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.identify-acoustid(); }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 5px;
+                        Text {
+                            text: root.embedded-lyrics-info != ""
+                                ? root.embedded-lyrics-info
+                                : "No lyrics embedded in tags";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                            min-width: 0px;
+                        }
+                        if root.embedded-lyrics-preview != "": Text {
+                            text: root.embedded-lyrics-preview;
+                            color: Theme.text-dim;
+                            font-size: 10px;
+                            horizontal-alignment: center;
+                            overflow: elide;
+                            min-width: 0px;
+                        }
+                        HorizontalLayout {
+                            height: 28px;
+                            spacing: 8px;
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                border-radius: 14px;
+                                background: extract_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                                border-width: 1px;
+                                border-color: Theme.stroke-soft;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    Text {
+                                        text: "Extract to .lrc";
+                                        color: Theme.text-muted;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                extract_ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.extract-lyrics(); }
+                                }
+                            }
+
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                border-radius: 14px;
+                                background: embed_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                                border-width: 1px;
+                                border-color: Theme.stroke-soft;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    Text {
+                                        text: "Embed sidecar";
+                                        color: Theme.text-muted;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                embed_ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.embed-lyrics(); }
+                                }
+                            }
+
+                            if root.embedded-lyrics-info != "": Rectangle {
+                                horizontal-stretch: 1;
+                                border-radius: 14px;
+                                background: rmlyr_ta.has-hover ? Theme.badge-red-bg : Theme.bg-card;
+                                border-width: 1px;
+                                border-color: rmlyr_ta.has-hover ? Theme.accent-red-strong : Theme.stroke-soft;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    Text {
+                                        text: "Remove";
+                                        color: rmlyr_ta.has-hover ? Theme.accent-red : Theme.text-muted;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                rmlyr_ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.remove-embedded-lyrics(); }
+                                }
+                            }
                         }
                     }
 

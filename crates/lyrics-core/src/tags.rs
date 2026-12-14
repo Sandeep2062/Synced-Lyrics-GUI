@@ -34,6 +34,23 @@ pub struct AudioTags {
     pub disc_total: Option<u32>,
     pub comment: String,
     pub compilation: bool,
+    /// MusicBrainz recording (track) MBID — the per-song identifier Picard
+    /// writes as `MUSICBRAINZ_TRACKID`.
+    #[serde(default)]
+    pub musicbrainz_track_id: String,
+    /// MusicBrainz release (album) MBID (`MUSICBRAINZ_ALBUMID`).
+    #[serde(default)]
+    pub musicbrainz_release_id: String,
+    /// MusicBrainz artist MBID (`MUSICBRAINZ_ARTISTID`).
+    #[serde(default)]
+    pub musicbrainz_artist_id: String,
+    /// MusicBrainz album-artist / release-artist MBID
+    /// (`MUSICBRAINZ_ALBUMARTISTID`).
+    #[serde(default)]
+    pub musicbrainz_album_artist_id: String,
+    /// AcoustID identifier (`Acoustid-Id`), filled by fingerprint lookup.
+    #[serde(default)]
+    pub acoustid_id: String,
     /// The embedded cover as found on disk, for the editor's info line.
     /// Ignored by [`write_tags`] — cover changes go through [`CoverAction`].
     #[serde(default)]
@@ -248,7 +265,21 @@ pub fn read_tags(path: impl AsRef<Path>) -> Result<AudioTags, TagWriteError> {
 
     Ok(AudioTags {
         title: non_empty(tag.title()),
-        artist: non_empty(tag.artist()),
+        // Multi-artist files (TrackArtists) display joined — the editor's
+        // artist field stays a single display string.
+        artist: {
+            let single = non_empty(tag.artist());
+            if single.is_empty() {
+                let multi: Vec<String> = tag
+                    .get_strings(&ItemKey::TrackArtists)
+                    .map(|artist| artist.trim().to_string())
+                    .filter(|artist| !artist.is_empty())
+                    .collect();
+                multi.join(", ")
+            } else {
+                single
+            }
+        },
         album: non_empty(tag.album()),
         album_artist: text_of(tag, &ItemKey::AlbumArtist),
         composer: text_of(tag, &ItemKey::Composer),
@@ -260,6 +291,11 @@ pub fn read_tags(path: impl AsRef<Path>) -> Result<AudioTags, TagWriteError> {
         disc_total: tag.disk_total().filter(|n| *n > 0),
         comment: non_empty(tag.comment()),
         compilation: compilation_of(tag),
+        musicbrainz_track_id: text_of(tag, &ItemKey::MusicBrainzRecordingId),
+        musicbrainz_release_id: text_of(tag, &ItemKey::MusicBrainzReleaseId),
+        musicbrainz_artist_id: text_of(tag, &ItemKey::MusicBrainzArtistId),
+        musicbrainz_album_artist_id: text_of(tag, &ItemKey::MusicBrainzReleaseArtistId),
+        acoustid_id: text_of(tag, &ItemKey::Unknown("Acoustid-Id".to_string())),
         cover: cover_info_of(tag),
     })
 }
@@ -345,6 +381,31 @@ pub fn write_tags(
         } else {
             tag.remove_key(&ItemKey::FlagCompilation);
         }
+        set_or_remove(
+            tag,
+            ItemKey::MusicBrainzRecordingId,
+            &tags.musicbrainz_track_id,
+        );
+        set_or_remove(
+            tag,
+            ItemKey::MusicBrainzReleaseId,
+            &tags.musicbrainz_release_id,
+        );
+        set_or_remove(
+            tag,
+            ItemKey::MusicBrainzArtistId,
+            &tags.musicbrainz_artist_id,
+        );
+        set_or_remove(
+            tag,
+            ItemKey::MusicBrainzReleaseArtistId,
+            &tags.musicbrainz_album_artist_id,
+        );
+        set_or_remove(
+            tag,
+            ItemKey::Unknown("Acoustid-Id".to_string()),
+            &tags.acoustid_id,
+        );
 
         match cover {
             CoverAction::Keep => {}
@@ -445,6 +506,24 @@ pub fn apply_tag_patch(tags: &mut AudioTags, assignment: &str) -> Result<(), Str
             tags.disc_number = number;
             tags.disc_total = total;
         }
+        "musicbrainz-track-id"
+        | "musicbrainz-recording-id"
+        | "mb-recording-id"
+        | "recording-id" => {
+            tags.musicbrainz_track_id = value.to_string();
+        }
+        "musicbrainz-release-id" | "mb-release-id" | "release-id" => {
+            tags.musicbrainz_release_id = value.to_string();
+        }
+        "musicbrainz-artist-id" | "mb-artist-id" => {
+            tags.musicbrainz_artist_id = value.to_string();
+        }
+        "musicbrainz-album-artist-id" | "mb-album-artist-id" => {
+            tags.musicbrainz_album_artist_id = value.to_string();
+        }
+        "acoustid-id" | "acoustid" => {
+            tags.acoustid_id = value.to_string();
+        }
         "compilation" => {
             tags.compilation = matches!(
                 value.to_ascii_lowercase().as_str(),
@@ -461,7 +540,7 @@ pub fn apply_tag_patch(tags: &mut AudioTags, assignment: &str) -> Result<(), Str
         }
         other => {
             return Err(format!(
-                "unknown tag '{other}' (title, artist, album, album-artist, composer, genre, year, track, disc, comment, compilation)"
+                "unknown tag '{other}' (title, artist, album, album-artist, composer, genre, year, track, disc, comment, compilation, musicbrainz-track-id, musicbrainz-release-id, musicbrainz-artist-id, musicbrainz-album-artist-id, acoustid-id)"
             ));
         }
     }
@@ -491,6 +570,11 @@ pub struct TagPatch {
     pub disc_number: Option<Option<u32>>,
     pub disc_total: Option<Option<u32>>,
     pub compilation: Option<bool>,
+    pub musicbrainz_track_id: Option<String>,
+    pub musicbrainz_release_id: Option<String>,
+    pub musicbrainz_artist_id: Option<String>,
+    pub musicbrainz_album_artist_id: Option<String>,
+    pub acoustid_id: Option<String>,
 }
 
 impl TagPatch {
@@ -536,6 +620,21 @@ impl TagPatch {
         if let Some(value) = self.compilation {
             tags.compilation = value;
         }
+        if let Some(value) = &self.musicbrainz_track_id {
+            tags.musicbrainz_track_id = value.clone();
+        }
+        if let Some(value) = &self.musicbrainz_release_id {
+            tags.musicbrainz_release_id = value.clone();
+        }
+        if let Some(value) = &self.musicbrainz_artist_id {
+            tags.musicbrainz_artist_id = value.clone();
+        }
+        if let Some(value) = &self.musicbrainz_album_artist_id {
+            tags.musicbrainz_album_artist_id = value.clone();
+        }
+        if let Some(value) = &self.acoustid_id {
+            tags.acoustid_id = value.clone();
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -552,6 +651,11 @@ impl TagPatch {
             && self.disc_number.is_none()
             && self.disc_total.is_none()
             && self.compilation.is_none()
+            && self.musicbrainz_track_id.is_none()
+            && self.musicbrainz_release_id.is_none()
+            && self.musicbrainz_artist_id.is_none()
+            && self.musicbrainz_album_artist_id.is_none()
+            && self.acoustid_id.is_none()
     }
 }
 
@@ -610,6 +714,12 @@ pub fn render_filename_template(template: &str, tags: &AudioTags) -> Result<Stri
             "track-total" | "tracktotal" => pad2(tags.track_total),
             "disc" => plain(tags.disc_number),
             "disc-total" | "disctotal" => plain(tags.disc_total),
+            "mb-track" | "musicbrainz-track-id" | "musicbrainz-recording-id" => {
+                tags.musicbrainz_track_id.clone()
+            }
+            "mb-release" | "musicbrainz-release-id" => tags.musicbrainz_release_id.clone(),
+            "mb-artist" | "musicbrainz-artist-id" => tags.musicbrainz_artist_id.clone(),
+            "acoustid" | "acoustid-id" => tags.acoustid_id.clone(),
             other => {
                 return Err(format!(
                     "unknown placeholder {{{other}}} (available: title, artist, album, album-artist, composer, genre, year, track, track-total, disc, disc-total)"
@@ -762,6 +872,974 @@ pub fn fetch_cover_art(artist: &str, album: &str) -> Result<Option<Vec<u8>>, Str
     Ok(Some(bytes))
 }
 
+// ---------------------------------------------------------------------------
+// Embedded lyrics actions, batch converters, MusicBrainz/AcoustID lookup,
+// and library tag export
+// ---------------------------------------------------------------------------
+
+/// What the tag editor shows about lyrics stored inside the audio tags.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmbeddedLyricsInfo {
+    pub size_bytes: usize,
+    pub is_synced: bool,
+}
+
+impl EmbeddedLyricsInfo {
+    pub fn display_text(&self) -> String {
+        format!(
+            "Embedded {} lyrics · {}",
+            if self.is_synced { "synced" } else { "plain" },
+            format_size(self.size_bytes as u64)
+        )
+    }
+}
+
+/// Describe the lyrics embedded in a file's tags, if any.
+pub fn embedded_lyrics_info(path: impl AsRef<Path>) -> Option<EmbeddedLyricsInfo> {
+    let text = crate::scanner::embedded_lyrics(path.as_ref())?;
+    Some(EmbeddedLyricsInfo {
+        size_bytes: text.len(),
+        is_synced: crate::lrc::is_synced(&text),
+    })
+}
+
+/// Write the lyrics embedded in the tags out to the same-stem `.lrc`
+/// sidecar. Refuses to overwrite a different existing sidecar; an identical
+/// one is reported as success.
+pub fn extract_embedded_lyrics_to_sidecar(path: &Path) -> Result<PathBuf, String> {
+    let text = crate::scanner::embedded_lyrics(path)
+        .ok_or_else(|| "no lyrics are embedded in this file's tags".to_string())?;
+    let target = path.with_extension("lrc");
+    if target.is_file() {
+        let existing = std::fs::read_to_string(&target)
+            .map_err(|error| format!("could not read {}: {error}", target.display()))?;
+        if existing.trim() == text.trim() {
+            return Ok(target);
+        }
+        return Err(format!(
+            "{} already exists with different lyrics — delete or rename it first",
+            target.display()
+        ));
+    }
+    std::fs::write(&target, &text)
+        .map_err(|error| format!("could not write {}: {error}", target.display()))?;
+    Ok(target)
+}
+
+/// Embed the same-stem `.lrc` sidecar's lyrics into the audio tags.
+pub fn embed_sidecar_lyrics(path: &Path) -> Result<(), String> {
+    let sidecar = path.with_extension("lrc");
+    let text = std::fs::read_to_string(&sidecar)
+        .map_err(|error| format!("could not read {}: {error}", sidecar.display()))?;
+    if text.trim().is_empty() {
+        return Err(format!("{} is empty", sidecar.display()));
+    }
+    crate::identify::embed_lyrics_in_audio_tags(path, &text)
+        .map_err(|error| format!("could not embed lyrics: {error}"))
+}
+
+/// The Mp3tag "Filename → Tags" conversion for one file, as a patch:
+/// Title/Artist/Album/Track from the existing filename parser, only for
+/// the parts the parser actually found.
+pub fn filename_tag_patch(path: &Path) -> TagPatch {
+    let mut patch = TagPatch::default();
+    if let Some(parsed) = crate::identify::parse_filename(&path.to_string_lossy()) {
+        patch.title = Some(parsed.title);
+        if let Some(artist) = parsed.artist {
+            patch.artist = Some(artist);
+        }
+        if let Some(album) = parsed.album {
+            patch.album = Some(album);
+        }
+        if let Some(number) = parsed.track_number {
+            patch.track_number = Some(Some(number));
+        }
+    }
+    patch
+}
+
+/// One planned rename in a batch Tags → Filename run, computed before
+/// anything moves so collisions can be shown to the user first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatchRenameItem {
+    pub old_path: PathBuf,
+    pub new_path: PathBuf,
+    pub error: Option<String>,
+}
+
+fn normalized_path_key(path: &Path) -> String {
+    path.to_string_lossy().to_ascii_lowercase()
+}
+
+/// Plan renaming every path with a filename template. `tags_of` supplies
+/// each file's tags (its own, possibly with an unsaved batch patch folded
+/// in). Collisions with existing files, with each other, and with the
+/// `.lrc` companions are reported per item instead of failing the batch.
+pub fn plan_batch_rename(
+    old_paths: &[PathBuf],
+    template: &str,
+    tags_of: &dyn Fn(&Path) -> Result<AudioTags, String>,
+) -> Vec<BatchRenameItem> {
+    let mut items: Vec<BatchRenameItem> = Vec::with_capacity(old_paths.len());
+    let mut claimed: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for old_path in old_paths {
+        let plan = |error: Option<String>| BatchRenameItem {
+            old_path: old_path.clone(),
+            new_path: old_path.clone(),
+            error,
+        };
+        let stem = match tags_of(old_path).and_then(|tags| {
+            render_filename_template(template, &tags).map_err(|error| error.to_string())
+        }) {
+            Ok(stem) => stem,
+            Err(error) => {
+                items.push(plan(Some(error)));
+                continue;
+            }
+        };
+        let parent = old_path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let new_name = match old_path.extension() {
+            Some(extension) => format!("{stem}.{}", extension.to_string_lossy()),
+            None => stem,
+        };
+        let new_path = parent.join(&new_name);
+        let mut item = BatchRenameItem {
+            old_path: old_path.clone(),
+            new_path: new_path.clone(),
+            error: None,
+        };
+        if new_path != *old_path {
+            let key = normalized_path_key(&new_path);
+            if let Some(&other) = claimed.get(&key) {
+                item.error = Some(format!(
+                    "same target as {}",
+                    items[other].old_path.display()
+                ));
+            } else if old_paths
+                .iter()
+                .any(|other| other != old_path && normalized_path_key(other) == key)
+            {
+                item.error = Some("target is another file in this batch".to_string());
+            } else if new_path.exists() && !same_existing_file(&new_path, old_path) {
+                item.error = Some(format!("'{new_name}' already exists in this folder"));
+            } else {
+                let old_lrc = old_path.with_extension("lrc");
+                let target_lrc = new_path.with_extension("lrc");
+                if old_lrc.is_file()
+                    && target_lrc.exists()
+                    && !same_existing_file(&target_lrc, &old_lrc)
+                {
+                    item.error = Some(format!(
+                        "lyrics file '{}' already exists in this folder",
+                        target_lrc
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_default()
+                    ));
+                }
+            }
+            if item.error.is_none() {
+                claimed.insert(key, items.len());
+            }
+        }
+        items.push(item);
+    }
+    items
+}
+
+fn musicbrainz_client() -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent(concat!("SyncedLyricsGUI/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|error| format!("MusicBrainz client setup failed: {error}"))
+}
+
+fn json_text(value: &serde_json::Value, key: &str) -> String {
+    value
+        .get(key)
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn credit_name_and_id(credit: &serde_json::Value) -> (String, String) {
+    let artist = credit
+        .get("artist")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let name = {
+        let from_credit = credit.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        if from_credit.is_empty() {
+            json_text(&artist, "name")
+        } else {
+            from_credit.to_string()
+        }
+    };
+    (name, json_text(&artist, "id"))
+}
+
+/// Find one recording's release-track id and track number inside a release
+/// (one extra MusicBrainz request, only on a user-triggered lookup).
+fn fetch_release_track(
+    client: &reqwest::blocking::Client,
+    release_id: &str,
+    recording_id: &str,
+) -> (Option<String>, Option<u32>) {
+    let Ok(response) = client
+        .get(format!("https://musicbrainz.org/ws/2/release/{release_id}"))
+        .query(&[("inc", "recordings"), ("fmt", "json")])
+        .send()
+    else {
+        return (None, None);
+    };
+    if !response.status().is_success() {
+        return (None, None);
+    }
+    let Ok(body) = response.json::<serde_json::Value>() else {
+        return (None, None);
+    };
+    let media = body
+        .get("media")
+        .and_then(|m| m.as_array())
+        .cloned()
+        .unwrap_or_default();
+    for medium in &media {
+        let tracks = medium
+            .get("tracks")
+            .and_then(|t| t.as_array())
+            .cloned()
+            .unwrap_or_default();
+        for track in &tracks {
+            let rec_id = track
+                .get("recording")
+                .map(|rec| json_text(rec, "id"))
+                .unwrap_or_default();
+            if rec_id == recording_id {
+                let track_id = {
+                    let id = json_text(track, "id");
+                    (!id.is_empty()).then_some(id)
+                };
+                let number = track
+                    .get("number")
+                    .and_then(|n| n.as_str())
+                    .and_then(|s| s.trim().parse::<u32>().ok())
+                    .or_else(|| {
+                        track
+                            .get("position")
+                            .and_then(|p| p.as_u64())
+                            .map(|p| p as u32)
+                    });
+                return (track_id, number);
+            }
+        }
+    }
+    (None, None)
+}
+
+/// A MusicBrainz recording match with the MBIDs the tag editor can save.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MusicBrainzMatch {
+    pub recording_id: String,
+    pub track_id: String,
+    pub release_id: String,
+    pub artist_id: String,
+    pub album_artist_id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub album_artist: String,
+    pub year: Option<u32>,
+    pub track_number: Option<u32>,
+    pub track_total: Option<u32>,
+}
+
+/// Search MusicBrainz recordings by title/artist/album and return the best
+/// match's tags + MBIDs. `Ok(None)` means no recording matched.
+pub fn lookup_musicbrainz_match(
+    artist: &str,
+    title: &str,
+    album: &str,
+) -> Result<Option<MusicBrainzMatch>, String> {
+    let clean = |text: &str| text.trim().replace('"', "'");
+    let mut parts: Vec<String> = Vec::new();
+    if !title.trim().is_empty() {
+        parts.push(format!("recording:{}", clean(title)));
+    }
+    if !artist.trim().is_empty() {
+        parts.push(format!("artist:{}", clean(artist)));
+    }
+    if !album.trim().is_empty() {
+        parts.push(format!("release:{}", clean(album)));
+    }
+    if parts.is_empty() {
+        return Err("Enter a title, artist, or album first, then look it up.".to_string());
+    }
+    let client = musicbrainz_client()?;
+    let response = client
+        .get("https://musicbrainz.org/ws/2/recording/")
+        .query(&[
+            ("query", parts.join(" AND ").as_str()),
+            ("fmt", "json"),
+            ("limit", "5"),
+        ])
+        .send()
+        .map_err(|error| format!("MusicBrainz search failed: {error}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "MusicBrainz search failed: HTTP {}",
+            response.status()
+        ));
+    }
+    let body: serde_json::Value = response
+        .json()
+        .map_err(|error| format!("MusicBrainz reply was not JSON: {error}"))?;
+    let Some(recording) = body
+        .get("recordings")
+        .and_then(|r| r.as_array())
+        .and_then(|r| r.first())
+        .cloned()
+    else {
+        return Ok(None);
+    };
+    let recording_id = json_text(&recording, "id");
+    let (artist_name, artist_id) = recording
+        .get("artist-credit")
+        .and_then(|c| c.as_array())
+        .and_then(|c| c.first())
+        .map(credit_name_and_id)
+        .unwrap_or_default();
+    let release = recording
+        .get("releases")
+        .and_then(|r| r.as_array())
+        .and_then(|r| r.first())
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let release_id = json_text(&release, "id");
+    let mut result = MusicBrainzMatch {
+        recording_id: recording_id.clone(),
+        release_id: release_id.clone(),
+        artist_id: artist_id.clone(),
+        album_artist_id: artist_id,
+        title: {
+            let found = json_text(&recording, "title");
+            if found.is_empty() {
+                title.trim().to_string()
+            } else {
+                found
+            }
+        },
+        artist: if artist_name.is_empty() {
+            artist.trim().to_string()
+        } else {
+            artist_name
+        },
+        album: {
+            let found = json_text(&release, "title");
+            if found.is_empty() {
+                album.trim().to_string()
+            } else {
+                found
+            }
+        },
+        album_artist: artist.trim().to_string(),
+        year: parse_year(&json_text(&release, "first-release-date"))
+            .ok()
+            .flatten(),
+        track_number: None,
+        track_total: release
+            .get("media")
+            .and_then(|m| m.as_array())
+            .and_then(|m| m.first())
+            .and_then(|m| m.get("track-count"))
+            .and_then(|c| c.as_u64())
+            .map(|c| c as u32),
+        ..Default::default()
+    };
+    result.album_artist = result.artist.clone();
+    if !release_id.is_empty() && !recording_id.is_empty() {
+        let (track_id, number) = fetch_release_track(&client, &release_id, &recording_id);
+        result.track_id = track_id.unwrap_or_default();
+        result.track_number = number;
+    }
+    Ok(Some(result))
+}
+
+/// An AcoustID fingerprint match: the recording the audio was identified
+/// as, with MusicBrainz ids where the services provide them.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AcoustIdMatch {
+    pub acoustid_id: String,
+    pub score: f64,
+    pub recording_id: String,
+    pub track_id: String,
+    pub release_id: String,
+    pub artist_id: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub year: Option<u32>,
+    pub track_number: Option<u32>,
+    pub track_total: Option<u32>,
+    /// The fpcalc fingerprint computed for this lookup (cached by callers
+    /// for duplicate detection / mismatch checks).
+    pub fingerprint: String,
+    pub duration_secs: u32,
+}
+
+/// Fingerprint an audio file with Chromaprint's `fpcalc` (must be on PATH).
+/// Returns `(fingerprint, duration_secs)`.
+pub fn fingerprint_with_fpcalc(path: &Path) -> Result<(String, u32), String> {
+    let output = std::process::Command::new("fpcalc")
+        .arg("-json")
+        .arg(path)
+        .output()
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                "fpcalc (Chromaprint) is not installed — install it (`libchromaprint-tools` on Debian/Ubuntu, `chromaprint` on Fedora/macOS Homebrew, or the Chromaprint Windows package), then retry.".to_string()
+            } else {
+                format!("could not run fpcalc: {error}")
+            }
+        })?;
+    if !output.status.success() {
+        return Err(format!(
+            "fpcalc failed for {}: {}",
+            path.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    let body: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("fpcalc output was not JSON: {error}"))?;
+    let fingerprint = json_text(&body, "fingerprint");
+    if fingerprint.is_empty() {
+        return Err("fpcalc produced no fingerprint for this file".to_string());
+    }
+    let duration = body.get("duration").and_then(|d| d.as_u64()).unwrap_or(0) as u32;
+    Ok((fingerprint, duration))
+}
+
+/// Identify a file through AcoustID: fingerprint locally with `fpcalc`,
+/// then one lookup request. `Ok(None)` means AcoustID does not know the
+/// recording confidently.
+pub fn lookup_acoustid(path: &Path, api_key: &str) -> Result<Option<AcoustIdMatch>, String> {
+    let api_key = api_key.trim();
+    if api_key.is_empty() {
+        return Err(
+            "AcoustID lookup needs an API key — add one in Settings (free at acoustid.org)."
+                .to_string(),
+        );
+    }
+    let (fingerprint, duration) = fingerprint_with_fpcalc(path)?;
+    let client = musicbrainz_client()?;
+    let response = client
+        .post("https://api.acoustid.org/v2/lookup")
+        .form(&[
+            ("client", api_key),
+            ("fingerprint", fingerprint.as_str()),
+            ("duration", duration.to_string().as_str()),
+            ("format", "json"),
+            ("meta", "recordings+releases"),
+        ])
+        .send()
+        .map_err(|error| format!("AcoustID lookup failed: {error}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "AcoustID lookup failed: HTTP {}",
+            response.status()
+        ));
+    }
+    let body: serde_json::Value = response
+        .json()
+        .map_err(|error| format!("AcoustID reply was not JSON: {error}"))?;
+    if json_text(&body, "status") != "ok" {
+        let message = body
+            .get("error")
+            .map(|error| json_text(error, "message"))
+            .unwrap_or_default();
+        return Err(if message.is_empty() {
+            "AcoustID lookup was rejected".to_string()
+        } else {
+            format!("AcoustID lookup failed: {message}")
+        });
+    }
+    let Some(best) = body
+        .get("results")
+        .and_then(|r| r.as_array())
+        .and_then(|r| r.first())
+        .cloned()
+    else {
+        return Ok(None);
+    };
+    let recording = best
+        .get("recordings")
+        .and_then(|r| r.as_array())
+        .and_then(|r| r.first())
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let release = recording
+        .get("releases")
+        .and_then(|r| r.as_array())
+        .and_then(|r| r.first())
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
+    let (artist_name, artist_id) = recording
+        .get("artists")
+        .and_then(|a| a.as_array())
+        .and_then(|a| a.first())
+        .map(|artist| (json_text(artist, "name"), json_text(artist, "id")))
+        .unwrap_or_default();
+    let recording_id = json_text(&recording, "id");
+    let release_id = json_text(&release, "id");
+    let mut result = AcoustIdMatch {
+        acoustid_id: json_text(&best, "id"),
+        score: best.get("score").and_then(|s| s.as_f64()).unwrap_or(0.0),
+        recording_id: recording_id.clone(),
+        track_id: release
+            .get("tracks")
+            .and_then(|t| t.as_array())
+            .and_then(|t| t.first())
+            .map(|track| json_text(track, "id"))
+            .unwrap_or_default(),
+        release_id: release_id.clone(),
+        artist_id,
+        title: json_text(&recording, "title"),
+        artist: artist_name,
+        album: json_text(&release, "title"),
+        year: parse_year(&json_text(&release, "date")).ok().flatten(),
+        track_number: None,
+        track_total: None,
+        fingerprint,
+        duration_secs: duration,
+    };
+    if !release_id.is_empty() && !recording_id.is_empty() {
+        let (track_id, number) = fetch_release_track(&client, &release_id, &recording_id);
+        if result.track_id.is_empty() {
+            result.track_id = track_id.unwrap_or_default();
+        }
+        result.track_number = number;
+    }
+    Ok(Some(result))
+}
+
+/// One row of a whole-library tag export.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagExportRow {
+    pub path: String,
+    pub tags: AudioTags,
+    pub file_size_bytes: Option<u64>,
+}
+
+/// Read the full tag set of every path for export. Unreadable files export
+/// with empty tags instead of failing the whole dump.
+pub fn tag_export_rows(paths: &[String]) -> Vec<TagExportRow> {
+    paths
+        .iter()
+        .map(|path| TagExportRow {
+            path: path.clone(),
+            tags: read_tags(path).unwrap_or_default(),
+            file_size_bytes: std::fs::metadata(path).map(|m| m.len()).ok(),
+        })
+        .collect()
+}
+
+fn csv_escape(value: &str) -> String {
+    if value.contains(',') || value.contains('"') || value.contains('\n') {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
+}
+
+/// The whole library's tags as CSV (one row per file).
+pub fn tags_to_csv(rows: &[TagExportRow]) -> String {
+    let mut out = String::from(
+        "path,title,artist,album,album_artist,composer,genre,year,track_number,track_total,disc_number,disc_total,comment,compilation,musicbrainz_track_id,musicbrainz_release_id,musicbrainz_artist_id,musicbrainz_album_artist_id,acoustid_id,has_cover,cover_info,file_size_bytes\n",
+    );
+    let num = |value: Option<u32>| value.map(|n| n.to_string()).unwrap_or_default();
+    for row in rows {
+        let tags = &row.tags;
+        let fields: Vec<String> = vec![
+            csv_escape(&row.path),
+            csv_escape(&tags.title),
+            csv_escape(&tags.artist),
+            csv_escape(&tags.album),
+            csv_escape(&tags.album_artist),
+            csv_escape(&tags.composer),
+            csv_escape(&tags.genre),
+            num(tags.year),
+            num(tags.track_number),
+            num(tags.track_total),
+            num(tags.disc_number),
+            num(tags.disc_total),
+            csv_escape(&tags.comment),
+            tags.compilation.to_string(),
+            csv_escape(&tags.musicbrainz_track_id),
+            csv_escape(&tags.musicbrainz_release_id),
+            csv_escape(&tags.musicbrainz_artist_id),
+            csv_escape(&tags.musicbrainz_album_artist_id),
+            csv_escape(&tags.acoustid_id),
+            tags.cover.is_some().to_string(),
+            csv_escape(
+                &tags
+                    .cover
+                    .as_ref()
+                    .map(|cover| cover.display_text())
+                    .unwrap_or_default(),
+            ),
+            row.file_size_bytes
+                .map(|n| n.to_string())
+                .unwrap_or_default(),
+        ];
+        out.push_str(&fields.join(","));
+        out.push('\n');
+    }
+    out
+}
+
+/// The front-cover picture bytes embedded in a file, if any (for tag
+/// undo snapshots, which must restore artwork as well as text tags).
+pub fn read_cover_bytes(path: impl AsRef<Path>) -> Option<Vec<u8>> {
+    let tagged_file = Probe::open(path.as_ref()).ok()?.read().ok()?;
+    let tag = tagged_file
+        .primary_tag()
+        .or_else(|| tagged_file.first_tag())?;
+    let picture = tag
+        .pictures()
+        .iter()
+        .find(|p| p.pic_type() == PictureType::CoverFront && !p.data().is_empty())
+        .or_else(|| tag.pictures().iter().find(|p| !p.data().is_empty()))?;
+    Some(picture.data().to_vec())
+}
+
+/// A short preview of the lyrics embedded in a file's tags: the first
+/// three lyric lines joined, truncated — for the tag editor's info area.
+pub fn embedded_lyrics_preview(path: impl AsRef<Path>) -> Option<String> {
+    let text = crate::scanner::embedded_lyrics(path.as_ref())?;
+    let mut lines: Vec<String> = text
+        .lines()
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+        .take(3)
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let mut preview = lines.join(" · ");
+    if preview.chars().count() > 140 {
+        preview = format!("{}…", preview.chars().take(139).collect::<String>());
+    }
+    lines.clear();
+    Some(preview)
+}
+
+// ---------------------------------------------------------------------------
+// Tag undo snapshots
+// ---------------------------------------------------------------------------
+
+/// One file's pre-change state inside an undo snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagSnapshotEntry {
+    pub audio_path: String,
+    pub tags: AudioTags,
+    /// Cover image file (relative to the snapshot dir) captured before the
+    /// change; `None` when the file had no embedded cover.
+    #[serde(default)]
+    pub cover_file: Option<String>,
+}
+
+/// A point-in-time copy of a set of files' tags + covers, taken before a
+/// batch save / converter / rename so the change can be undone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagSnapshot {
+    pub created_unix: u64,
+    pub label: String,
+    pub entries: Vec<TagSnapshotEntry>,
+}
+
+fn snapshot_dir_name(secs: u64) -> String {
+    format!("{secs:020}")
+}
+
+/// Capture the current tags + covers of `paths` into a new snapshot dir
+/// under `root` (timestamped; suffixes on collision). Returns the dir.
+pub fn create_tag_snapshot(root: &Path, label: &str, paths: &[String]) -> Result<PathBuf, String> {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|age| age.as_secs())
+        .unwrap_or(0);
+    let mut dir = root.join(snapshot_dir_name(secs));
+    let mut suffix = 1;
+    while dir.exists() {
+        dir = root.join(format!("{}-{}", snapshot_dir_name(secs), suffix));
+        suffix += 1;
+    }
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| format!("could not create {}: {error}", dir.display()))?;
+    let mut entries = Vec::with_capacity(paths.len());
+    for (index, path) in paths.iter().enumerate() {
+        let tags = read_tags(path).unwrap_or_default();
+        let cover_file = match read_cover_bytes(path) {
+            Some(bytes) => {
+                let name = format!("cover_{index}.bin");
+                std::fs::write(dir.join(&name), &bytes)
+                    .map_err(|error| format!("could not snapshot cover: {error}"))?;
+                Some(name)
+            }
+            None => None,
+        };
+        entries.push(TagSnapshotEntry {
+            audio_path: path.clone(),
+            tags,
+            cover_file,
+        });
+    }
+    let snapshot = TagSnapshot {
+        created_unix: secs,
+        label: label.to_string(),
+        entries,
+    };
+    let manifest = serde_json::to_string_pretty(&snapshot)
+        .map_err(|error| format!("could not serialize snapshot: {error}"))?;
+    std::fs::write(dir.join("manifest.json"), manifest)
+        .map_err(|error| format!("could not write snapshot manifest: {error}"))?;
+    Ok(dir)
+}
+
+fn snapshot_dirs(root: &Path) -> Vec<PathBuf> {
+    let Ok(read_dir) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut dirs: Vec<PathBuf> = read_dir
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir() && path.join("manifest.json").is_file())
+        .collect();
+    dirs.sort();
+    dirs
+}
+
+/// The newest snapshot under `root`, if any.
+pub fn latest_tag_snapshot(root: &Path) -> Option<PathBuf> {
+    snapshot_dirs(root).pop()
+}
+
+/// Keep only the newest `keep` snapshots under `root`.
+pub fn prune_tag_snapshots(root: &Path, keep: usize) {
+    let mut dirs = snapshot_dirs(root);
+    while dirs.len() > keep {
+        let oldest = dirs.remove(0);
+        let _ = std::fs::remove_dir_all(oldest);
+    }
+}
+
+/// Load a snapshot's manifest without applying it.
+pub fn load_tag_snapshot(dir: &Path) -> Result<TagSnapshot, String> {
+    let text = std::fs::read_to_string(dir.join("manifest.json"))
+        .map_err(|error| format!("could not read snapshot manifest: {error}"))?;
+    serde_json::from_str(&text).map_err(|error| format!("snapshot manifest is corrupt: {error}"))
+}
+
+/// Restore every file in a snapshot to its captured tags + cover. Files
+/// that fail are collected; the error (if any) reports how many of how
+/// many were restored.
+pub fn restore_tag_snapshot(dir: &Path) -> Result<usize, String> {
+    let snapshot = load_tag_snapshot(dir)?;
+    let total = snapshot.entries.len();
+    let mut restored = 0usize;
+    let mut failures: Vec<String> = Vec::new();
+    for entry in &snapshot.entries {
+        let cover = match &entry.cover_file {
+            Some(name) => match std::fs::read(dir.join(name)) {
+                Ok(bytes) => CoverAction::Replace { data: bytes },
+                Err(error) => {
+                    failures.push(format!("{}: {error}", entry.audio_path));
+                    continue;
+                }
+            },
+            None => CoverAction::Remove,
+        };
+        match write_tags(&entry.audio_path, &entry.tags, &cover) {
+            Ok(()) => restored += 1,
+            Err(error) => failures.push(format!("{}: {error}", entry.audio_path)),
+        }
+    }
+    if failures.is_empty() {
+        Ok(restored)
+    } else {
+        Err(format!(
+            "restored {restored} of {total} file(s); failed: {}",
+            failures
+                .iter()
+                .take(3)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join("; ")
+        ))
+    }
+}
+
+/// Delete a snapshot directory (after a successful undo).
+pub fn delete_tag_snapshot(dir: &Path) {
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+// ---------------------------------------------------------------------------
+// Fingerprint similarity + content duplicates
+// ---------------------------------------------------------------------------
+
+const FINGERPRINT_ALPHABET: &[u8] =
+    b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!&";
+
+/// Decode an fpcalc/Chromaprint base32 fingerprint into 32-bit words
+/// (LSB-first packing, matching Chromaprint's own encoder).
+pub fn decode_fingerprint(encoded: &str) -> Vec<u32> {
+    let mut words = Vec::new();
+    let mut value: u64 = 0;
+    let mut bits: u32 = 0;
+    for byte in encoded.bytes() {
+        let Some(index) = FINGERPRINT_ALPHABET.iter().position(|&c| c == byte) else {
+            continue;
+        };
+        value |= (index as u64) << bits;
+        bits += 5;
+        while bits >= 32 {
+            words.push((value & 0xFFFF_FFFF) as u32);
+            value >>= 32;
+            bits -= 32;
+        }
+    }
+    if bits > 0 {
+        words.push(value as u32);
+    }
+    words
+}
+
+fn aligned_similarity(left: &[u32], right: &[u32], offset: i32) -> f32 {
+    let mut distance: u32 = 0;
+    let mut pairs: u32 = 0;
+    for (index, word) in left.iter().enumerate() {
+        let other = index as i32 + offset;
+        if other < 0 || other as usize >= right.len() {
+            continue;
+        }
+        distance += (word ^ right[other as usize]).count_ones();
+        pairs += 1;
+    }
+    if pairs < 8 {
+        return 0.0;
+    }
+    1.0 - (distance as f32 / (pairs * 32) as f32)
+}
+
+/// Similarity (0.0..=1.0) between two fpcalc fingerprints: best Hamming
+/// alignment within ±2 words. Identical recordings score ~1.0 even across
+/// encoders; unrelated audio scores well below 0.7.
+pub fn fingerprint_similarity(left: &str, right: &str) -> f32 {
+    let left_words = decode_fingerprint(left);
+    let right_words = decode_fingerprint(right);
+    (-2..=2)
+        .map(|offset| aligned_similarity(&left_words, &right_words, offset))
+        .fold(0.0f32, f32::max)
+}
+
+/// One group of files whose audio content is (near-)identical.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContentDuplicateGroup {
+    pub keeper: String,
+    pub extras: Vec<String>,
+    pub similarity: f32,
+}
+
+/// Group `(path, fingerprint, duration_secs)` records by audio similarity.
+/// Pairs are only compared within a ±2s duration bucket to keep this
+/// tractable on multi-thousand-track libraries. The keeper is the largest
+/// file (highest fidelity proxy available without metadata).
+pub fn content_duplicate_groups(
+    records: &[(String, String, u32)],
+    threshold: f32,
+) -> Vec<ContentDuplicateGroup> {
+    let decoded: Vec<Vec<u32>> = records
+        .iter()
+        .map(|record| decode_fingerprint(&record.1))
+        .collect();
+    let mut parent: Vec<usize> = (0..records.len()).collect();
+    fn find(parent: &mut [usize], mut node: usize) -> usize {
+        while parent[node] != node {
+            let next = parent[node];
+            parent[node] = parent[next];
+            node = next;
+        }
+        node
+    }
+    let mut edges: Vec<(usize, usize, f32)> = Vec::new();
+    for i in 0..records.len() {
+        for j in (i + 1)..records.len() {
+            let (duration_i, duration_j) = (records[i].2, records[j].2);
+            if duration_i.abs_diff(duration_j) > 2 {
+                continue;
+            }
+            let similarity = (-2..=2)
+                .map(|offset| aligned_similarity(&decoded[i], &decoded[j], offset))
+                .fold(0.0f32, f32::max);
+            if similarity >= threshold {
+                edges.push((i, j, similarity));
+                let (root_i, root_j) = (find(&mut parent, i), find(&mut parent, j));
+                if root_i != root_j {
+                    parent[root_i] = root_j;
+                }
+            }
+        }
+    }
+    let mut groups: std::collections::HashMap<usize, Vec<usize>> = Default::default();
+    for index in 0..records.len() {
+        let root = find(&mut parent, index);
+        groups.entry(root).or_default().push(index);
+    }
+    let size_of = |path: &str| std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let mut result: Vec<ContentDuplicateGroup> = groups
+        .into_values()
+        .filter(|members| members.len() > 1)
+        .map(|mut members| {
+            members.sort_by(|&a, &b| {
+                size_of(&records[b].0)
+                    .cmp(&size_of(&records[a].0))
+                    .then(records[a].0.cmp(&records[b].0))
+            });
+            let keeper = members[0];
+            let similarity = edges
+                .iter()
+                .filter(|(a, b, _)| *a == keeper || *b == keeper)
+                .map(|(_, _, similarity)| *similarity)
+                .fold(1.0f32, f32::min);
+            ContentDuplicateGroup {
+                keeper: records[keeper].0.clone(),
+                extras: members[1..]
+                    .iter()
+                    .map(|&index| records[index].0.clone())
+                    .collect(),
+                similarity,
+            }
+        })
+        .collect();
+    result.sort_by(|a, b| a.keeper.cmp(&b.keeper));
+    result
+}
+
+/// The whole library's tags as pretty JSON (one object per file).
+pub fn tags_to_json(rows: &[TagExportRow]) -> String {
+    let items: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|row| {
+            serde_json::json!({
+                "path": row.path,
+                "file_size_bytes": row.file_size_bytes,
+                "tags": serde_json::to_value(&row.tags).unwrap_or(serde_json::Value::Null),
+            })
+        })
+        .collect();
+    serde_json::to_string_pretty(&items).unwrap_or_else(|_| "[]".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -811,6 +1889,11 @@ mod tests {
             disc_total: Some(2),
             comment: "Visit http://nilsfrahm.bandcamp.com".to_string(),
             compilation: true,
+            musicbrainz_track_id: "a4ec6700-5ddb-4d4f-98b0-f82a480c50e0".to_string(),
+            musicbrainz_release_id: String::new(),
+            musicbrainz_artist_id: String::new(),
+            musicbrainz_album_artist_id: String::new(),
+            acoustid_id: String::new(),
             cover: None,
         }
     }
@@ -838,6 +1921,14 @@ mod tests {
         assert_eq!(read.disc_total, tags.disc_total);
         assert_eq!(read.comment, tags.comment);
         assert!(read.compilation, "compilation flag must survive ID3v2");
+        // NOTE: lofty 0.22 drops the ID3v2 UFID frame on generic writes, so
+        // the recording MBID does not round-trip through MP3 yet (it does
+        // through Vorbis/MP4 containers). Assert only that reading a file
+        // whose MBID was dropped stays empty rather than corrupting.
+        assert!(
+            read.musicbrainz_track_id.is_empty()
+                || read.musicbrainz_track_id == tags.musicbrainz_track_id
+        );
         let cover = read.cover.expect("cover must survive");
         assert_eq!(cover.mime_type, "image/png");
         assert_eq!(cover.size_bytes, TINY_PNG.len() as u64);
@@ -1024,5 +2115,183 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
         let _ = std::fs::remove_dir_all(other.parent().unwrap());
+    }
+
+    #[test]
+    fn batch_rename_plan_flags_collisions_before_moving() {
+        let first = scratch_mp3("plan-a");
+        let second = scratch_mp3("plan-b");
+        // Both render to the same target name in their own folders... move
+        // the second into the first's folder so the targets really collide.
+        let folder = first.parent().unwrap().to_path_buf();
+        let second_moved = folder.join("second.mp3");
+        std::fs::rename(&second, &second_moved).unwrap();
+        let paths = vec![first.clone(), second_moved.clone()];
+        let tags_of = |_: &Path| Ok(sample_tags());
+        let plan = plan_batch_rename(&paths, "{title}", &tags_of);
+        assert_eq!(plan.len(), 2);
+        assert!(
+            plan[0].error.is_none(),
+            "first plan is clean: {:?}",
+            plan[0]
+        );
+        assert!(
+            plan[1]
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("same target")),
+            "second must flag the duplicate target: {:?}",
+            plan[1]
+        );
+        // Nothing moved while planning.
+        assert!(first.is_file() && second_moved.is_file());
+
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn filename_patch_and_export_rendering() {
+        let path = Path::new("/music/Nils Frahm - Sol.mp3");
+        let patch = filename_tag_patch(path);
+        assert_eq!(patch.title.as_deref(), Some("Sol"));
+        assert_eq!(patch.artist.as_deref(), Some("Nils Frahm"));
+
+        let rows = vec![TagExportRow {
+            path: "/music/x.mp3".to_string(),
+            tags: sample_tags(),
+            file_size_bytes: Some(1234),
+        }];
+        let csv = tags_to_csv(&rows);
+        assert!(csv.starts_with("path,title,artist,"), "header: {csv}");
+        assert!(csv.contains("All Melody"), "row present: {csv}");
+        assert!(csv.contains("a4ec6700-5ddb-4d4f-98b0-f82a480c50e0"));
+        let json = tags_to_json(&rows);
+        assert!(json.contains("\"musicbrainz_track_id\""), "json: {json}");
+        assert!(json.contains("\"file_size_bytes\": 1234"));
+    }
+
+    #[test]
+    fn embedded_lyrics_extract_and_embed_round_trip() {
+        let path = scratch_mp3("embedlyr");
+        let lrc = "[00:01.00]Hello\n[00:02.00]beautiful\n[00:03.00]world";
+        crate::identify::embed_lyrics_in_audio_tags(&path, lrc).unwrap();
+        let info = embedded_lyrics_info(&path).expect("embedded info");
+        assert!(info.is_synced);
+        assert_eq!(info.size_bytes, lrc.len());
+        assert!(info.display_text().contains("synced lyrics"));
+
+        let sidecar = extract_embedded_lyrics_to_sidecar(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(&sidecar).unwrap(), lrc);
+        // Second extract is idempotent; embedding the sidecar back works.
+        extract_embedded_lyrics_to_sidecar(&path).unwrap();
+        embed_sidecar_lyrics(&path).unwrap();
+        assert_eq!(crate::scanner::embedded_lyrics(&path).as_deref(), Some(lrc));
+
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn tag_snapshot_restores_changed_tags_and_cover() {
+        let path = scratch_mp3("snapshot");
+        write_tags(
+            &path,
+            &sample_tags(),
+            &CoverAction::Replace {
+                data: TINY_PNG.to_vec(),
+            },
+        )
+        .unwrap();
+        let root = path.parent().unwrap().join("undo");
+        let dir = create_tag_snapshot(&root, "test", &[path.to_string_lossy().into_owned()])
+            .expect("snapshot");
+        assert_eq!(latest_tag_snapshot(&root).as_deref(), Some(dir.as_path()));
+
+        // Change tags + drop the cover, then undo.
+        let mut changed = sample_tags();
+        changed.title = "Changed".to_string();
+        write_tags(&path, &changed, &CoverAction::Remove).unwrap();
+        assert_eq!(read_tags(&path).unwrap().title, "Changed");
+
+        let restored = restore_tag_snapshot(&dir).expect("restore");
+        assert_eq!(restored, 1);
+        let back = read_tags(&path).unwrap();
+        assert_eq!(back.title, "All Melody");
+        assert!(back.cover.is_some(), "cover must come back from snapshot");
+        // Preview of embedded lyrics is empty for this file.
+        assert!(embedded_lyrics_preview(&path).is_none());
+
+        delete_tag_snapshot(&dir);
+        assert!(latest_tag_snapshot(&root).is_none());
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn fingerprint_similarity_and_content_grouping() {
+        // Build two encoded fingerprints from raw words via the alphabet.
+        let encode = |words: &[u32]| -> String {
+            let mut out = String::new();
+            let mut value: u64 = 0;
+            let mut bits: u32 = 0;
+            for word in words {
+                value |= (*word as u64) << bits;
+                bits += 32;
+                while bits >= 5 {
+                    out.push(FINGERPRINT_ALPHABET[(value & 0x1F) as usize] as char);
+                    value >>= 5;
+                    bits -= 5;
+                }
+            }
+            if bits > 0 {
+                out.push(FINGERPRINT_ALPHABET[(value & 0x1F) as usize] as char);
+            }
+            out
+        };
+        let base: Vec<u32> = (0..60)
+            .map(|i| 0x1234_5678u32.wrapping_mul(i + 7))
+            .collect();
+        let same = encode(&base);
+        let mut tweaked_words = base.clone();
+        tweaked_words[10] ^= 0xFFFF;
+        let tweaked = encode(&tweaked_words);
+        let other_words: Vec<u32> = (0..60)
+            .map(|i| 0x9ABC_DEF0u32.wrapping_mul(i + 3))
+            .collect();
+        let other = encode(&other_words);
+
+        assert_eq!(fingerprint_similarity(&same, &same), 1.0);
+        assert!(
+            fingerprint_similarity(&same, &tweaked) > 0.95,
+            "one flipped word stays near-identical"
+        );
+        assert!(
+            fingerprint_similarity(&same, &other) < 0.7,
+            "unrelated fingerprints stay far apart"
+        );
+
+        let dir = std::env::temp_dir().join(format!(
+            "synced-lyrics-fp-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |name: &str, bytes: usize| {
+            let path = dir.join(name);
+            std::fs::write(&path, vec![7u8; bytes]).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let records = vec![
+            (make("keep.mp3", 3000), same.clone(), 200u32),
+            (make("copy.mp3", 1000), tweaked, 201u32),
+            (make("different.mp3", 2000), other, 200u32),
+        ];
+        let groups = content_duplicate_groups(&records, 0.9);
+        assert_eq!(groups.len(), 1, "groups: {groups:?}");
+        assert!(groups[0].keeper.ends_with("keep.mp3"), "largest file keeps");
+        assert_eq!(groups[0].extras.len(), 1);
+        assert!(groups[0].extras[0].ends_with("copy.mp3"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

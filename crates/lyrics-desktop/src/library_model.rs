@@ -620,6 +620,49 @@ pub(crate) fn build_album_data(tracks: &[Track], art_loader: &ArtLoader) -> Vec<
         .collect()
 }
 
+/// Publish the album grid model, honoring the "No cover only" filter: the
+/// filtered list is what the UI shows, so card indices stay aligned with
+/// `open-album` lookups.
+pub(crate) fn publish_album_data(window: &MainWindow, mut albums: Vec<AlbumData>) {
+    if window.get_albums_show_missing_covers() {
+        albums.retain(|album| !album.has_cover);
+    }
+    window.set_album_rows(ModelRc::new(VecModel::from(album_rows(albums.len()))));
+    window.set_albums(ModelRc::new(VecModel::from(albums)));
+}
+
+/// Preview lines for the duplicates cleanup: one block per group naming
+/// the keeper (highest bitrate) and every extra's planned destination.
+pub(crate) fn duplicates_preview_lines(
+    groups: &[lyrics_core::DuplicateGroup],
+    resolutions: &[lyrics_core::DuplicateResolution],
+    metadata: &HashMap<String, TrackMetadata>,
+) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (group, resolution) in groups.iter().zip(resolutions.iter()) {
+        let keeper_kbps = metadata
+            .get(&group.keeper)
+            .and_then(|m| m.bitrate_kbps)
+            .unwrap_or(0);
+        let keeper_file = std::path::Path::new(&group.keeper)
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| group.keeper.clone());
+        lines.push(format!(
+            "{} — {}: keep {} ({} kbps) · move {} duplicate(s)",
+            group.artist,
+            group.title,
+            keeper_file,
+            keeper_kbps,
+            resolution.moved.len()
+        ));
+        for (from, to) in &resolution.moved {
+            lines.push(format!("    {from} → {to}"));
+        }
+    }
+    lines
+}
+
 pub(crate) fn build_artist_data(tracks: &[Track]) -> Vec<ArtistData> {
     let mut artists = BTreeMap::<String, (std::collections::BTreeSet<String>, usize, usize)>::new();
     for track in tracks {
@@ -800,8 +843,7 @@ pub(crate) fn load_library_into_ui(
     art_loader.remember_library_rows(&visible_tracks);
     art_loader.remember_album_cards(&albums);
     window.set_tracks(ModelRc::new(VecModel::from(visible_tracks)));
-    window.set_album_rows(ModelRc::new(VecModel::from(album_rows(albums.len()))));
-    window.set_albums(ModelRc::new(VecModel::from(albums)));
+    publish_album_data(window, albums);
     window.set_artists(ModelRc::new(VecModel::from(artists)));
     window.set_tracks_summary(display_summary.into());
     window.set_playlists(ModelRc::new(VecModel::from(
@@ -1256,49 +1298,168 @@ pub(crate) fn wire_search_and_filters(
         });
     }
     {
-        // Duplicates banner: move extra copies into _Duplicates folders.
+        // Duplicates banner: preview first (keeper = highest bitrate), then
+        // the generic preview dialog's confirm performs the move.
         let weak = window.as_weak();
-        let state = Arc::clone(app_state);
-        let loader = Arc::clone(art_loader);
         window.on_resolve_duplicates(move || {
             let Some(w) = weak.upgrade() else { return };
-            w.set_lyrics_action_is_busy(true);
-            w.set_lyrics_action_is_error(false);
-            w.set_lyrics_action_sticky(false);
-            w.set_lyrics_action_status("Resolving duplicates…".into());
-            let weak2 = w.as_weak();
-            let state2 = Arc::clone(&state);
-            let loader2 = Arc::clone(&loader);
-            std::thread::spawn(move || {
-                let result = open_database().and_then(|db| {
-                    db.resolve_duplicates(false, None)
-                        .map_err(|e| e.to_string())
-                });
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(w) = weak2.upgrade() {
-                        load_library_into_ui(&w, &state2, &loader2);
-                        w.set_lyrics_action_is_busy(false);
-                        match result {
-                            Ok(resolutions) => {
-                                let moved: usize = resolutions.iter().map(|r| r.moved.len()).sum();
-                                w.set_lyrics_action_is_error(false);
-                                w.set_lyrics_action_status(
-                                    format!(
-                                        "Moved {moved} duplicate file(s) into _Duplicates folders"
-                                    )
-                                    .into(),
-                                );
-                            }
-                            Err(error) => {
-                                w.set_lyrics_action_is_error(true);
-                                w.set_lyrics_action_status(
-                                    format!("Duplicate resolve failed: {error}").into(),
-                                );
-                            }
-                        }
+            let preview = open_database().and_then(|db| {
+                let groups = db.duplicate_groups().map_err(|e| e.to_string())?;
+                let resolutions = db
+                    .resolve_duplicates(true, None)
+                    .map_err(|e| e.to_string())?;
+                let metadata = db.track_metadata_map().unwrap_or_default();
+                // Fingerprint-content groups (same audio, possibly
+                // different tags): dry-run destinations included.
+                let fingerprints = db.fingerprint_map().unwrap_or_default();
+                let records: Vec<(String, String, u32)> = fingerprints
+                    .values()
+                    .filter(|record| !record.fingerprint.is_empty())
+                    .map(|record| {
+                        (
+                            record.audio_path.clone(),
+                            record.fingerprint.clone(),
+                            record.duration_secs,
+                        )
+                    })
+                    .collect();
+                let content_groups = lyrics_core::content_duplicate_groups(&records, 0.9);
+                let content_extras: Vec<String> = content_groups
+                    .iter()
+                    .flat_map(|group| group.extras.clone())
+                    .collect();
+                let content_plan = db
+                    .resolve_content_duplicates(&content_extras, true)
+                    .unwrap_or_default();
+                let mut content_lines: Vec<String> = Vec::new();
+                for group in &content_groups {
+                    content_lines.push(format!(
+                        "Same audio (fingerprint {}%): keep {} · move {}",
+                        (group.similarity * 100.0).round() as i32,
+                        std::path::Path::new(&group.keeper)
+                            .file_name()
+                            .map(|name| name.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| group.keeper.clone()),
+                        group.extras.len()
+                    ));
+                    for (from, to) in content_plan
+                        .iter()
+                        .filter(|(from, _)| group.extras.contains(from))
+                    {
+                        content_lines.push(format!("    {from} → {to}"));
                     }
-                });
+                }
+                Ok((groups, resolutions, metadata, content_lines))
             });
+            match preview {
+                Ok((groups, resolutions, metadata, content_lines))
+                    if !groups.is_empty() || !content_lines.is_empty() =>
+                {
+                    let moved: usize = resolutions.iter().map(|r| r.moved.len()).sum();
+                    let content_moved = content_lines
+                        .iter()
+                        .filter(|line| line.starts_with("    "))
+                        .count();
+                    w.set_preview_kind("duplicates".into());
+                    w.set_preview_title(format!(
+                        "Resolve {} duplicate group(s)?",
+                        groups.len()
+                    ).into());
+                    w.set_preview_subtitle(format!(
+                        "Keeps the highest-bitrate copy of each song; moves {moved} extra file(s) into _Duplicates folders{} . Nothing is deleted.",
+                        if content_moved > 0 {
+                            format!(" (+ {content_moved} by fingerprint match)")
+                        } else {
+                            String::new()
+                        }
+                    ).into());
+                    let mut lines = duplicates_preview_lines(&groups, &resolutions, &metadata);
+                    lines.extend(content_lines);
+                    w.set_preview_lines(ModelRc::new(VecModel::from(
+                        lines
+                            .into_iter()
+                            .map(SharedString::from)
+                            .collect::<Vec<_>>(),
+                    )));
+                    w.set_preview_confirm_label("Move duplicates".into());
+                    w.set_preview_open(true);
+                }
+                Ok(_) => {
+                    w.set_lyrics_action_is_busy(false);
+                    w.set_lyrics_action_is_error(false);
+                    w.set_lyrics_action_sticky(false);
+                    w.set_lyrics_action_status("No duplicate groups found.".into());
+                }
+                Err(error) => {
+                    w.set_lyrics_action_is_busy(false);
+                    w.set_lyrics_action_is_error(true);
+                    w.set_lyrics_action_sticky(false);
+                    w.set_lyrics_action_status(
+                        format!("Duplicate preview failed: {error}").into(),
+                    );
+                }
+            }
+        });
+    }
+    {
+        // Whole-library tag export (Tracks toolbar): CSV or JSON dump of
+        // every track's full tag set, chosen by the save dialog's extension.
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        window.on_export_library_tags(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let paths: Vec<String> = match state.lock() {
+                Ok(guard) => guard
+                    .all_tracks
+                    .iter()
+                    .map(|t| t.audio_path.clone())
+                    .collect(),
+                Err(_) => Vec::new(),
+            };
+            if paths.is_empty() {
+                w.set_lyrics_action_is_busy(false);
+                w.set_lyrics_action_is_error(false);
+                w.set_lyrics_action_sticky(false);
+                w.set_lyrics_action_status("No tracks in the library to export.".into());
+                return;
+            }
+            let Some(destination) = rfd::FileDialog::new()
+                .set_title("Export library tags")
+                .set_file_name("synced-lyrics-tags.csv")
+                .add_filter("CSV", &["csv"])
+                .add_filter("JSON", &["json"])
+                .save_file()
+            else {
+                return;
+            };
+            let rows = lyrics_core::tag_export_rows(&paths);
+            let body = if destination
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+            {
+                lyrics_core::tags_to_json(&rows)
+            } else {
+                lyrics_core::tags_to_csv(&rows)
+            };
+            w.set_lyrics_action_is_busy(false);
+            w.set_lyrics_action_sticky(false);
+            match std::fs::write(&destination, body) {
+                Ok(()) => {
+                    w.set_lyrics_action_is_error(false);
+                    w.set_lyrics_action_status(
+                        format!(
+                            "Exported tags for {} track(s) to {}",
+                            rows.len(),
+                            destination.display()
+                        )
+                        .into(),
+                    );
+                }
+                Err(error) => {
+                    w.set_lyrics_action_is_error(true);
+                    w.set_lyrics_action_status(format!("Export failed: {error}").into());
+                }
+            }
         });
     }
 }
@@ -1429,6 +1590,22 @@ pub(crate) fn wire_album_and_artist_views(
                 s.batch_scope = BatchScope::for_artist(artist.name.to_string(), &s.all_tracks);
             }
             crate::downloads::open_batch_dialog(&w, &state);
+        });
+    }
+    {
+        // "No cover only" toggle on the Albums grid: re-publish the grid
+        // filtered to albums without cover art (indices stay aligned).
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        let cache = Arc::clone(art_loader);
+        window.on_albums_covers_filter_changed(move |show_missing| {
+            let Some(w) = weak.upgrade() else { return };
+            w.set_albums_show_missing_covers(show_missing);
+            let tracks = state
+                .lock()
+                .map(|guard| guard.all_tracks.clone())
+                .unwrap_or_default();
+            publish_album_data(&w, build_album_data(&tracks, &cache));
         });
     }
 }

@@ -259,6 +259,59 @@ all files agree and stays blank — `(keep)` — otherwise. Only fields you
 actually edit are applied: an edited blank clears that tag on every file,
 untouched fields keep each file's own value. Cover replace/remove/fetch
 applies to all selected files; per-file failures are reported by name.
+
+**Album/artist entry points:** right-click an album card → *Edit Tags for
+All Tracks…* (or *Edit Tags (Album)* / *(Artist)* on the detail pages)
+opens the same batch editor over the whole album/artist; tag buttons in
+album/artist detail rows edit single tracks.
+
+**Batch converters (in the batch editor):** *Filename → Tags (all)*
+retags every selected file from its file name; *Rename all…* plans a
+Tags → Filename run from the template and shows a preview — collisions
+flagged — before anything moves.
+
+**Missing covers:** the Albums grid's *No cover only* filter lists albums
+without artwork; *Fetch missing covers* (or *Fetch Album Cover* on one
+album) embeds the MusicBrainz front cover into every track of the album.
+
+**Embedded lyrics:** the editor shows an *Embedded synced/plain lyrics ·
+size* line when the tags carry lyrics, with *Extract to .lrc* (writes the
+same-stem sidecar, refusing to overwrite a different one) and *Embed
+sidecar* (writes the `.lrc` into the tags).
+
+**MusicBrainz IDs & AcoustID:** the editor also carries MusicBrainz
+Track/Release/Artist/Album-Artist MBIDs and the AcoustID. (Known limit:
+the recording MBID does not round-trip through MP3 yet — Lofty 0.22 drops
+ID3 UFID writes; FLAC/Vorbis/MP4 are unaffected.) *Look up MusicBrainz
+tags…* fills the fields from a recording search; *Identify by fingerprint
+(AcoustID)…* runs `fpcalc` (Chromaprint must be installed) and an AcoustID
+lookup — add a free AcoustID API key in Settings first — then fills the
+fields for you to review and Save.
+
+**Duplicates cleanup:** with the Duplicates filter on, *Resolve
+duplicates…* now previews every group (highest-bitrate keeper, extras and
+their `_Duplicates` destinations) and only moves files on confirm.
+
+**Library tag export:** *Export Tags…* in the Tracks toolbar writes every
+track's full tag set to a CSV or JSON file (chosen by the save dialog's
+extension); `synced-lyrics-cli export-tags [--json] [--export <path>]`
+does the same headless.
+
+**Undo Tags:** every batch save, Filename → Tags conversion, AcoustID
+apply, and embedded-lyrics removal first snapshots the affected files'
+tags + covers (last 10 kept in the data dir's `tag-undo/`). *Undo Tags*
+(Tracks toolbar, or `synced-lyrics-cli undo-tags`) restores the newest
+snapshot. Batch renames are not covered — filenames don't move back.
+
+**Batch AcoustID identification:** multi-select tracks (Ctrl/Cmd+click),
+then *Identify (AcoustID)…* on the Tracks toolbar fingerprints each file
+(via `fpcalc`), previews the MusicBrainz recording each one matches
+(flagging where tags differ), and applies on confirm. Every fingerprint
+is cached in the library database, which powers two more views: Health
+flags confident fingerprint/tag disagreements as wrong-song issues, and
+the duplicates cleanup also groups *same audio by fingerprint* (not just
+same artist+title) — keepers are the largest files, extras move to
+`_Duplicates` like the title groups.
 - From your file manager you can also reach the editor directly:
   Windows Explorer → *Edit Tags with Synced Lyrics* (installer-registered;
   on Windows 11 it may sit under **Show more options…**), Linux → the

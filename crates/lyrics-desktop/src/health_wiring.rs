@@ -10,8 +10,8 @@ use lyrics_core::{
     apply_offset_to_lrc, compute_health_summary, download_track_dry_run,
     download_track_with_options, generate_unified_diff, load_settings, parse_offset_from_reason,
     save_settings, write_atomic_with_backup, AppSettings, BatchJobItemDraft, BatchJobItemRecord,
-    BatchJobRecord, DownloadMode, DownloadOptions, DownloadOutcome, HealthCategory, HealthIssue,
-    LibraryDb, LrcLine, LyricsStatus, Track,
+    BatchJobRecord, DownloadMode, DownloadOptions, DownloadOutcome, FingerprintRecord,
+    HealthCategory, HealthIssue, LibraryDb, LrcLine, LyricsStatus, Track,
 };
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::fs;
@@ -39,6 +39,21 @@ pub(crate) fn load_health_into_ui(window: &MainWindow, all_tracks: &[Track]) {
 
     // Check for resumable batch run in SQLite
     if let Ok(db) = open_database() {
+        // Fingerprint mismatches count as wrong-song issues on top of the
+        // lyrics-based audit (see filtered_health_tracks_with_fingerprints).
+        let fingerprints = db.fingerprint_map().unwrap_or_default();
+        let mismatch_count = all_tracks
+            .iter()
+            .filter(|track| {
+                fingerprints
+                    .get(&track.audio_path)
+                    .and_then(|record| record.mismatch_reason(track))
+                    .is_some()
+            })
+            .count();
+        if mismatch_count > 0 {
+            window.set_health_wrong_song_count((stats.wrong_song_count + mismatch_count) as i32);
+        }
         if let Ok(Some(job)) = db.get_resumable_batch_job() {
             window.set_health_has_resumable_job(true);
             window.set_health_resumable_progress_text(
@@ -90,10 +105,35 @@ pub(crate) fn load_health_into_ui(window: &MainWindow, all_tracks: &[Track]) {
     refresh_filtered_health_issues(window, all_tracks);
 }
 
+/// Cached AcoustID fingerprints keyed by audio path (empty when the
+/// database has none yet).
+fn load_fingerprint_map() -> std::collections::HashMap<String, FingerprintRecord> {
+    open_database()
+        .and_then(|db| db.fingerprint_map().map_err(|e| e.to_string()))
+        .unwrap_or_default()
+}
+
+#[allow(dead_code)] // exercised by tests; production uses the fingerprint-aware variant
+fn filtered_health_tracks(tracks: &[Track], filter: i32, search: &str) -> Vec<HealthIssue> {
+    filtered_health_tracks_with_fingerprints(
+        tracks,
+        filter,
+        search,
+        &std::collections::HashMap::new(),
+    )
+}
+
 /// Complete Health browser, kept separate from the repair-only core summary.
 /// Both the list and inspection use this selector so a row always refers to
 /// the same song, including when search and a status filter are combined.
-fn filtered_health_tracks(tracks: &[Track], filter: i32, search: &str) -> Vec<HealthIssue> {
+/// Fingerprint mismatches (confident AcoustID match disagreeing with the
+/// tags) surface as wrong-song issues.
+fn filtered_health_tracks_with_fingerprints(
+    tracks: &[Track],
+    filter: i32,
+    search: &str,
+    fingerprints: &std::collections::HashMap<String, FingerprintRecord>,
+) -> Vec<HealthIssue> {
     let search = search.trim().to_lowercase();
     tracks
         .iter()
@@ -119,6 +159,20 @@ fn filtered_health_tracks(tracks: &[Track], filter: i32, search: &str) -> Vec<He
                     is_safe: false,
                     suggested_offset_ms: None,
                 });
+            // A confident AcoustID fingerprint that disagrees with the
+            // tags is a wrong-song issue regardless of lyrics status.
+            let mut issue = issue;
+            if let Some(reason) = fingerprints
+                .get(&track.audio_path)
+                .and_then(|record| record.mismatch_reason(track))
+            {
+                issue = HealthIssue {
+                    category: HealthCategory::WrongSong,
+                    reason,
+                    is_safe: false,
+                    ..issue
+                };
+            }
             let matches = match filter {
                 1 => issue.status == LyricsStatus::Missing,
                 2 => issue.category == HealthCategory::WrongSong,
@@ -138,51 +192,53 @@ pub(crate) fn refresh_filtered_health_issues(window: &MainWindow, tracks: &[Trac
     let filter = window.get_health_issue_filter();
     let search = window.get_health_search_text();
 
-    let rows: Vec<HealthTrackRow> = filtered_health_tracks(tracks, filter, &search)
-        .iter()
-        .map(|issue| {
-            let duration_str = issue
-                .duration_seconds
-                .map(|d| format!("{}:{:02}", d as u64 / 60, d as u64 % 60))
-                .unwrap_or_else(|| "--:--".to_string());
-            let status_str = match issue.status {
-                LyricsStatus::Missing => "missing",
-                LyricsStatus::Plain => "plain",
-                LyricsStatus::Synced => "synced",
-                LyricsStatus::Suspicious => "suspicious",
-            };
-            let cover_opt = cached_cover_image(&track_art_key(&issue.audio_path))
-                .flatten()
-                .or_else(|| {
-                    if !issue.album.is_empty() {
-                        cached_cover_image(&album_image_key(&issue.album)).flatten()
+    let fingerprints = load_fingerprint_map();
+    let rows: Vec<HealthTrackRow> =
+        filtered_health_tracks_with_fingerprints(tracks, filter, &search, &fingerprints)
+            .iter()
+            .map(|issue| {
+                let duration_str = issue
+                    .duration_seconds
+                    .map(|d| format!("{}:{:02}", d as u64 / 60, d as u64 % 60))
+                    .unwrap_or_else(|| "--:--".to_string());
+                let status_str = match issue.status {
+                    LyricsStatus::Missing => "missing",
+                    LyricsStatus::Plain => "plain",
+                    LyricsStatus::Synced => "synced",
+                    LyricsStatus::Suspicious => "suspicious",
+                };
+                let cover_opt = cached_cover_image(&track_art_key(&issue.audio_path))
+                    .flatten()
+                    .or_else(|| {
+                        if !issue.album.is_empty() {
+                            cached_cover_image(&album_image_key(&issue.album)).flatten()
+                        } else {
+                            None
+                        }
+                    });
+                let has_cover = cover_opt.is_some();
+                let cover = cover_opt.unwrap_or_default();
+                HealthTrackRow {
+                    path: issue.audio_path.clone().into(),
+                    title: issue.title.clone().into(),
+                    artist: issue.artist.clone().into(),
+                    album: issue.album.clone().into(),
+                    duration: duration_str.into(),
+                    status: status_str.into(),
+                    category: issue.category.as_str().into(),
+                    category_label: if issue.status == LyricsStatus::Synced {
+                        "Healthy".into()
                     } else {
-                        None
-                    }
-                });
-            let has_cover = cover_opt.is_some();
-            let cover = cover_opt.unwrap_or_default();
-            HealthTrackRow {
-                path: issue.audio_path.clone().into(),
-                title: issue.title.clone().into(),
-                artist: issue.artist.clone().into(),
-                album: issue.album.clone().into(),
-                duration: duration_str.into(),
-                status: status_str.into(),
-                category: issue.category.as_str().into(),
-                category_label: if issue.status == LyricsStatus::Synced {
-                    "Healthy".into()
-                } else {
-                    issue.category.display_label().into()
-                },
-                reason: issue.reason.clone().into(),
-                is_safe: issue.is_safe,
-                suggested_offset_ms: issue.suggested_offset_ms.unwrap_or(0) as i32,
-                cover,
-                has_cover,
-            }
-        })
-        .collect();
+                        issue.category.display_label().into()
+                    },
+                    reason: issue.reason.clone().into(),
+                    is_safe: issue.is_safe,
+                    suggested_offset_ms: issue.suggested_offset_ms.unwrap_or(0) as i32,
+                    cover,
+                    has_cover,
+                }
+            })
+            .collect();
 
     window.set_health_issues(ModelRc::new(VecModel::from(rows)));
 }
@@ -544,7 +600,13 @@ pub(crate) fn wire_health_preview(window: &MainWindow, app_state: &Arc<Mutex<App
             let Ok(s) = state.lock() else { return };
             let filter = w.get_health_issue_filter();
             let search = w.get_health_search_text();
-            let filtered_issues = filtered_health_tracks(&s.all_tracks, filter, &search);
+            let fingerprints = load_fingerprint_map();
+            let filtered_issues = filtered_health_tracks_with_fingerprints(
+                &s.all_tracks,
+                filter,
+                &search,
+                &fingerprints,
+            );
             drop(s);
 
             let Some(issue) = filtered_issues.get(idx.max(0) as usize).cloned() else {
