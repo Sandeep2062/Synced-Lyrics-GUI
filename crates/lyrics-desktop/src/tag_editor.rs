@@ -3927,7 +3927,7 @@ pub(crate) fn wire_tag_editor(
                             }
                             _ => match &issue.suggested_patch {
                                 Some(patch) => {
-                                    lyrics_core::apply_tag_health_patch(path, patch).and_then(
+                                    lyrics_core::apply_tag_health_patch(path, patch).map(
                                         |()| {
                                             if let Some(track) =
                                                 track_by_path.get(issue.audio_path.as_str())
@@ -3943,7 +3943,7 @@ pub(crate) fn wire_tag_editor(
                                                     }
                                                 }
                                             }
-                                            Ok(())
+                                            ()
                                         },
                                     )
                                 }
