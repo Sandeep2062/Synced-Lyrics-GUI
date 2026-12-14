@@ -201,13 +201,12 @@ export component StarRating inherits Rectangle {
                 root.rated(root.rating);
                 return EventResult.accept;
             }
-            if event.text == "1" || event.text == "2" || event.text == "3" || event.text == "4" || event.text == "5" {
-                root.rating = event.text.to-float() as int;
-                root.rated(root.rating);
-                return EventResult.accept;
-            }
-            if event.text == "0" {
-                root.rating = 0;
+            if event.text == "0" || event.text == "1" || event.text == "2" || event.text == "3" || event.text == "4" || event.text == "5" {
+                root.rating = event.text == "0" ? 0
+                    : event.text == "1" ? 1
+                    : event.text == "2" ? 2
+                    : event.text == "3" ? 3
+                    : event.text == "4" ? 4 : 5;
                 root.rated(root.rating);
                 return EventResult.accept;
             }
