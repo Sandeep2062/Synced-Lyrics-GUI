@@ -113,8 +113,12 @@ export component TracksView inherits Rectangle {
     callback export-library-tags();
     callback undo-tag-changes();
     callback identify-selected-acoustid();
+    callback new-smart-playlist();
+    callback open-health();
     in-out property <[PlaylistData]> playlists: [];
     in-out property <int> selected-playlist: -1;
+    // One-line library health readout (missing files, last prune, ...).
+    in-out property <string> library-health-text: "";
 
     in-out property <bool> focus-pending: false;
     changed focus-pending => {
