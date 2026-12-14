@@ -237,7 +237,8 @@ pub(crate) fn wire_library_tools(
                     subtitle: subtitle.into(),
                 });
             }
-            push_row(&mut rows, 
+            push_row(
+                &mut rows,
                 format!(
                     "{} plays · {} of {} tracks played",
                     insights.total_plays, insights.unique_tracks_played, insights.total_tracks
@@ -276,7 +277,8 @@ pub(crate) fn wire_library_tools(
                 push_row(&mut rows, format!("Unplayed album: {album}"), "No plays recorded".into());
             }
             if insights.never_played > 0 {
-                push_row(&mut rows, 
+                push_row(
+                    &mut rows,
                     format!("{} track(s) never played", insights.never_played),
                     "Across the whole library".into(),
                 );
