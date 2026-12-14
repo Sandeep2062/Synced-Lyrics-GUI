@@ -1,0 +1,319 @@
+import { Theme } from "theme.slint";
+import { ScrollView } from "std-widgets.slint";
+import { TextField, ToggleSwitch } from "components.slint";
+
+export struct SmartPlaylistRow {
+    id: int,
+    name: string,
+    summary: string,
+}
+
+// Builder for smart playlists: a name plus metadata rules (all set rules
+// must match). Presets fill the form for common wants. Existing smart
+// playlists are listed with delete buttons.
+export component SmartPlaylistDialog inherits Rectangle {
+    background: Theme.scrim-dialog;
+
+    in-out property <string> name: "";
+    in-out property <string> genre: "";
+    in-out property <string> artist: "";
+    in-out property <string> album: "";
+    in-out property <string> decade: "";
+    in-out property <string> year-from: "";
+    in-out property <string> year-to: "";
+    in-out property <string> min-bitrate: "";
+    in-out property <string> max-plays: "";
+    // 0 any, 1 synced, 2 plain, 3 missing, 4 suspicious.
+    in-out property <int> status-idx: 0;
+    in-out property <bool> favorites-only: false;
+    in-out property <bool> lossless-only: false;
+    in-out property <bool> word-only: false;
+    in-out property <[SmartPlaylistRow]> existing: [];
+    in-out property <string> status-message: "";
+
+    callback close();
+    callback create();
+    callback delete-smart(int);
+
+    function clear-form() {
+        root.name = "";
+        root.genre = "";
+        root.artist = "";
+        root.album = "";
+        root.decade = "";
+        root.year-from = "";
+        root.year-to = "";
+        root.min-bitrate = "";
+        root.max-plays = "";
+        root.status-idx = 0;
+        root.favorites-only = false;
+        root.lossless-only = false;
+        root.word-only = false;
+    }
+
+    function preset-90s-rock() {
+        root.clear-form();
+        root.name = "90s Rock";
+        root.genre = "rock";
+        root.decade = "1990";
+    }
+
+    function preset-never-played() {
+        root.clear-form();
+        root.name = "Unplayed synced";
+        root.status-idx = 1;
+        root.max-plays = "0";
+    }
+
+    function preset-lossless-favorites() {
+        root.clear-form();
+        root.name = "Lossless favorites";
+        root.lossless-only = true;
+        root.favorites-only = true;
+    }
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.close(); }
+    }
+
+    card := Rectangle {
+        width: min(560px, parent.width - 40px);
+        height: min(640px, parent.height - 40px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Theme.bg-dialog;
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.stroke-strong;
+        clip: true;
+
+        TouchArea { width: 100%; height: 100%; }
+
+        ScrollView {
+            width: 100%;
+            height: 100%;
+
+            VerticalLayout {
+                padding: 18px;
+                spacing: 12px;
+
+                Text {
+                    text: "⚡ New Smart Playlist";
+                    color: Theme.text-primary;
+                    font-size: 16px;
+                    font-weight: 800;
+                }
+                Text {
+                    text: "Smart playlists update themselves: every track matching all set rules below is included, from your stored metadata.";
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    for label in ["90s Rock", "Unplayed synced", "Lossless favorites"]: Rectangle {
+                        height: 26px;
+                        border-radius: 13px;
+                        background: preset_ta.has-hover ? Theme.accent-violet-soft : Theme.bg-card;
+                        border-width: 1px;
+                        border-color: Theme.stroke-strong;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 10px;
+                            alignment: center;
+                            Text {
+                                text: label;
+                                color: Theme.accent-violet;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+                        preset_ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if label == "90s Rock" {
+                                    root.preset-90s-rock();
+                                } else if label == "Unplayed synced" {
+                                    root.preset-never-played();
+                                } else {
+                                    root.preset-lossless-favorites();
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Text { text: "Name"; color: Theme.text-dim; font-size: 10px; font-weight: 700; letter-spacing: 0.6px; }
+                TextField { text <=> root.name; placeholder: "e.g. 90s Rock"; height: 34px; }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        Text { text: "GENRE CONTAINS"; color: Theme.text-dim; font-size: 10px; font-weight: 700; letter-spacing: 0.6px; }
+                        TextField { text <=> root.genre; placeholder: "rock"; height: 34px; }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        Text { text: "ARTIST CONTAINS"; color: Theme.text-dim; font-size: 10px; font-weight: 700; letter-spacing: 0.6px; }
+                        TextField { text <=> root.artist; placeholder: "nirvana"; height: 34px; }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        Text { text: "ALBUM CONTAINS"; color: Theme.text-dim; font-size: 10px; font-weight: 700; letter-spacing: 0.6px; }
+                        TextField { text <=> root.album; placeholder: "nevermind"; height: 34px; }
+                    }
+                    VerticalLayout {
+                        width: 120px;
+                        spacing: 4px;
+                        Text { text: "DECADE"; color: Theme.text-dim; font-size: 10px; font-weight: 700; letter-spacing: 0.6px; }
+                        TextField { text <=> root.decade; placeholder: "1990"; height: 34px; }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        Text { text: "YEAR FROM"; color: Theme.text-dim; font-size: 10px; font-weight: 700; letter-spacing: 0.6px; }
+                        TextField { text <=> root.year-from; placeholder: "1991"; height: 34px; }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        Text { text: "YEAR TO"; color: Theme.text-dim; font-size: 10px; font-weight: 700; letter-spacing: 0.6px; }
+                        TextField { text <=> root.year-to; placeholder: "1999"; height: 34px; }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+                        Text { text: "MIN BITRATE (KBPS)"; color: Theme.text-dim; font-size: 10px; font-weight: 700; letter-spacing: 0.6px; }
+                        TextField { text <=> root.min-bitrate; placeholder: "320"; height: 34px; }
+                    }
+                    VerticalLayout {
+                        width: 110px;
+                        spacing: 4px;
+                        Text { text: "MAX PLAYS"; color: Theme.text-dim; font-size: 10px; font-weight: 700; letter-spacing: 0.6px; }
+                        TextField { text <=> root.max-plays; placeholder: "any"; height: 34px; }
+                    }
+                }
+
+                Text { text: "LYRICS STATUS"; color: Theme.text-dim; font-size: 10px; font-weight: 700; letter-spacing: 0.6px; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    height: 28px;
+                    for label[i] in ["Any", "Synced", "Plain", "Missing", "Audit"]: Rectangle {
+                        horizontal-stretch: 1;
+                        height: 28px;
+                        border-radius: 14px;
+                        background: root.status-idx == i ? Theme.accent-violet : Theme.bg-card;
+                        border-width: 1px;
+                        border-color: root.status-idx == i ? Theme.accent-violet : Theme.stroke-soft;
+                        Text {
+                            text: label;
+                            color: root.status-idx == i ? Theme.text-on-accent : Theme.text-muted;
+                            font-size: 11px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        status_ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.status-idx = i; }
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 18px;
+                    HorizontalLayout {
+                        spacing: 8px;
+                        ToggleSwitch { checked <=> root.favorites-only; y: (parent.height - self.height) / 2; }
+                        Text { text: "Favorites only"; color: Theme.text-primary; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        ToggleSwitch { checked <=> root.lossless-only; y: (parent.height - self.height) / 2; }
+                        Text { text: "Lossless only"; color: Theme.text-primary; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        ToggleSwitch { checked <=> root.word-only; y: (parent.height - self.height) / 2; }
+                        Text { text: "Word-synced only"; color: Theme.text-primary; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                    }
+                }
+
+                if root.status-message != "": Text {
+                    text: root.status-message;
+                    color: Theme.status-synced;
+                    font-size: 11px;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 10px;
+                    Rectangle {
+                        width: 110px;
+                        height: 34px;
+                        border-radius: 17px;
+                        background: cancel_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                        border-width: 1px;
+                        border-color: Theme.stroke-strong;
+                        Text { text: "Cancel"; color: Theme.text-primary; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                        cancel_ta := TouchArea { mouse-cursor: pointer; clicked => { root.close(); } }
+                    }
+                    Rectangle {
+                        width: 170px;
+                        height: 34px;
+                        border-radius: 17px;
+                        background: create_ta.has-hover ? Theme.accent-violet-hover : Theme.accent-violet;
+                        Text { text: "Create Smart Playlist"; color: Theme.text-on-accent; font-size: 12px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+                        create_ta := TouchArea { mouse-cursor: pointer; clicked => { root.create(); } }
+                    }
+                }
+
+                if root.existing.length > 0: VerticalLayout {
+                    spacing: 8px;
+                    Rectangle { height: 1px; background: Theme.divider; }
+                    Text { text: "EXISTING SMART PLAYLISTS"; color: Theme.text-dim; font-size: 10px; font-weight: 700; letter-spacing: 0.6px; }
+                    for row in root.existing: HorizontalLayout {
+                        height: 34px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            spacing: 1px;
+                            Text { text: "⚡ " + row.name; color: Theme.text-primary; font-size: 12px; font-weight: 600; overflow: elide; }
+                            Text { text: row.summary; color: Theme.text-muted; font-size: 11px; overflow: elide; }
+                        }
+                        Rectangle {
+                            width: 70px;
+                            height: 26px;
+                            border-radius: 13px;
+                            background: del_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.stroke-strong;
+                            y: (parent.height - self.height) / 2;
+                            Text { text: "Delete"; color: Theme.status-missing; font-size: 11px; font-weight: 600; horizontal-alignment: center; vertical-alignment: center; }
+                            del_ta := TouchArea { mouse-cursor: pointer; clicked => { root.delete-smart(row.id); } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

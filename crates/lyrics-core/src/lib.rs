@@ -18,7 +18,9 @@ pub mod playlist;
 pub mod providers;
 pub mod rate_limiter;
 pub mod scanner;
+pub mod smart;
 pub mod tags;
+pub mod translation;
 
 pub use art::{
     artwork_stamp, clear_folder_art_cache, extract_cover_art, extract_cover_art_with_fallback,
@@ -33,7 +35,8 @@ pub use config::{
 };
 pub use db::{
     BatchJobItemDraft, BatchJobItemRecord, BatchJobRecord, DuplicateGroup, DuplicateResolution,
-    FingerprintRecord, HistoryEntry, LibraryDb, PlaylistInfo, RepositoryError, TrackMetadata,
+    FingerprintRecord, HistoryEntry, LibraryDb, PlaylistInfo, RepositoryError, SmartPlaylistInfo,
+    TrackMetadata,
 };
 pub use diff::{compute_line_diff, generate_unified_diff, DiffLine, DiffLineType};
 pub use download::{
@@ -91,6 +94,7 @@ pub use scanner::{
     scan_directory_incremental, scan_directory_incremental_with_progress, IncrementalScanResult,
     ScanError, ScanSummary,
 };
+pub use smart::{evaluate_smart, track_matches_smart, SmartRules};
 pub use tags::{
     apply_tag_patch, content_duplicate_groups, cover_info_for_bytes, create_tag_snapshot,
     delete_tag_snapshot, embed_sidecar_lyrics, embedded_lyrics_info, embedded_lyrics_preview,
@@ -102,6 +106,10 @@ pub use tags::{
     tag_export_rows, tags_to_csv, tags_to_json, write_tags, write_tags_patch, AcoustIdMatch,
     AudioTags, BatchRenameItem, ContentDuplicateGroup, CoverAction, CoverInfo, EmbeddedLyricsInfo,
     MusicBrainzMatch, TagExportRow, TagPatch, TagSnapshot, TagSnapshotEntry,
+};
+pub use translation::{
+    align_translations, aligned_plain_text, load_translation_lines, translate_lines,
+    translation_candidates, translation_sidecar_path, write_translation_sidecar,
 };
 
 /// Helper trait to acquire a `Mutex` guard, recovering the data even if the mutex

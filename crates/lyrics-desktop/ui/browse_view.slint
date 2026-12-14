@@ -1,0 +1,371 @@
+import { Theme } from "theme.slint";
+import { ListView } from "std-widgets.slint";
+import { CoverTile, IconButton, StatusPill, TextField } from "components.slint";
+import { TrackData } from "tracks_view.slint";
+
+// One browse group (a genre, a year, or a decade) with its counts.
+export struct BrowseGroupData {
+    name: string,
+    sublabel: string,
+    track-count: int,
+    synced-count: int,
+}
+
+// Genre / Year / Decade browsing, built on the stored track metadata.
+// Left: the groups for the active mode. Right: the group's songs with the
+// same per-song actions as the album/artist pages (play, tags, lyrics,
+// favorite, queue) — clicking a song plays it.
+export component BrowseView inherits Rectangle {
+    in-out property <[BrowseGroupData]> groups: [];
+    // 0 = genres, 1 = years, 2 = decades.
+    in-out property <int> mode: 0;
+    in-out property <int> selected-group-index: -1;
+    in-out property <[TrackData]> group-tracks: [];
+    in property <string> playing-path: "";
+    in property <bool> is-playing: false;
+
+    callback mode-changed(int);
+    callback select-group(int);
+    callback play-track(int);
+    callback play-all();
+    callback edit-track-tags(int);
+    callback edit-track-lyrics(int);
+    callback toggle-track-favorite(int);
+    callback queue-track(int);
+
+    background: Theme.bg-primary;
+
+    function mode-label() -> string {
+        return root.mode == 1 ? "Years" : (root.mode == 2 ? "Decades" : "Genres");
+    }
+
+    HorizontalLayout {
+        padding: Theme.spacing-md;
+        spacing: Theme.spacing-md;
+
+        // Left panel: mode switch + group list.
+        VerticalLayout {
+            width: 340px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                height: 30px;
+                spacing: 6px;
+
+                for m in 3: Rectangle {
+                    horizontal-stretch: 1;
+                    height: 30px;
+                    border-radius: 15px;
+                    background: root.mode == m
+                        ? Theme.accent-violet
+                        : (mode_ta.has-hover ? Theme.bg-hover : Theme.bg-card);
+                    border-width: 1px;
+                    border-color: root.mode == m ? Theme.accent-violet : Theme.stroke-soft;
+                    animate background { duration: Theme.motion-fast; easing: ease-out; }
+                    Text {
+                        text: m == 1 ? "Years" : (m == 2 ? "Decades" : "Genres");
+                        color: root.mode == m ? Theme.text-on-accent : Theme.text-muted;
+                        font-size: 12px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    mode_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.mode-changed(m); }
+                    }
+                }
+            }
+
+            TextField {
+                placeholder: "Search " + root.mode-label() + "...";
+                with-search-icon: true;
+            }
+
+            if root.groups.length == 0: VerticalLayout {
+                alignment: center;
+                spacing: 10px;
+                Rectangle { height: 40px; }
+                Text { text: "No " + root.mode-label() + " Found"; color: Theme.text-primary; font-size: 16px; font-weight: 700; horizontal-alignment: center; }
+                Text {
+                    text: root.mode == 0 ? "Genre tags are read when folders are scanned — add folders or refresh to populate this page." : "Years come from your file tags — add folders or refresh to populate this page.";
+                    color: Theme.text-muted;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+            }
+
+            if root.groups.length > 0: ListView {
+                for group[idx] in root.groups: Rectangle {
+                    height: 52px;
+                    border-radius: Theme.radius-sm;
+                    background: idx == root.selected-group-index
+                        ? Theme.accent-violet-soft
+                        : (ta.has-hover ? Theme.bg-hover : transparent);
+                    border-width: idx == root.selected-group-index ? 1px : 0px;
+                    border-color: Theme.accent-violet-strong;
+
+                    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+                    ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.select-group(idx); }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 12px;
+
+                        Rectangle {
+                            width: 3px;
+                            height: 100%;
+                            border-radius: 1.5px;
+                            background: Theme.accent-violet;
+                            opacity: idx == root.selected-group-index ? 1 : 0;
+                            animate opacity { duration: Theme.motion-base; easing: ease-out; }
+                        }
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            vertical-stretch: 1;
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: group.name; color: Theme.text-primary; font-size: 13px; font-weight: 600; overflow: elide; }
+                            Text { text: group.track-count + " tracks  •  " + group.sublabel; color: Theme.text-muted; font-size: 11px; overflow: elide; }
+                        }
+
+                        Text {
+                            text: group.synced-count + "/" + group.track-count;
+                            color: group.synced-count == group.track-count ? Theme.status-synced : Theme.text-dim;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle { width: 1px; background: Theme.divider; }
+
+        // Right panel: the group's songs.
+        VerticalLayout {
+            horizontal-stretch: 1;
+            padding-left: Theme.spacing-md;
+            spacing: Theme.spacing-md;
+
+            if root.selected-group-index >= 0: VerticalLayout {
+                spacing: Theme.spacing-md;
+
+                HorizontalLayout {
+                    spacing: 16px;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        spacing: 4px;
+                        vertical-stretch: 1;
+                        alignment: center;
+                        Text {
+                            text: root.groups[root.selected-group-index].name;
+                            color: Theme.text-primary;
+                            font-size: 24px;
+                            font-weight: 800;
+                            overflow: elide;
+                            min-width: 0px;
+                        }
+                        Text {
+                            text: root.groups[root.selected-group-index].track-count + " tracks  •  " + root.groups[root.selected-group-index].synced-count + " with synced lyrics";
+                            color: Theme.text-muted;
+                            font-size: 13px;
+                            overflow: elide;
+                            min-width: 0px;
+                        }
+                    }
+
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        height: 36px;
+                        width: 150px;
+                        border-radius: 18px;
+                        background: playall_ta.pressed
+                            ? Theme.accent-violet-strong
+                            : (playall_ta.has-hover ? Theme.accent-violet-hover : Theme.accent-violet);
+                        animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 7px;
+                            Image {
+                                source: @image-url("../assets/play.svg");
+                                y: (parent.height - self.height) / 2;
+                                width: 13px;
+                                height: 13px;
+                                colorize: Theme.text-on-accent;
+                            }
+                            Text {
+                                text: "Play All";
+                                color: Theme.text-on-accent;
+                                font-size: 12px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                            }
+                        }
+                        playall_ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.play-all(); }
+                        }
+                    }
+                }
+
+                ListView {
+                    for track[idx] in root.group-tracks: Rectangle {
+                        height: 64px;
+                        border-radius: Theme.radius-sm;
+                        background: track.path == root.playing-path
+                            ? (row_ta.pressed ? Theme.bg-active : (root.is-playing ? Theme.row-playing-tint : Theme.bg-hover))
+                            : (row_ta.pressed
+                                ? Theme.bg-active
+                                : (row_ta.has-hover ? Theme.bg-hover : (Math.mod(idx, 2) == 0 ? Theme.bg-card : transparent)));
+                        animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                        if track.path == root.playing-path: Rectangle {
+                            x: 4px;
+                            y: (parent.height - self.height) / 2;
+                            width: 3px;
+                            height: 28px;
+                            border-radius: 2px;
+                            background: root.is-playing ? Theme.accent-violet : Theme.accent-violet-soft;
+                        }
+
+                        row_ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.play-track(idx); }
+                        }
+
+                        HorizontalLayout {
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            spacing: 12px;
+
+                            Text {
+                                width: 26px;
+                                text: idx + 1;
+                                color: Theme.text-dim;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                horizontal-alignment: right;
+                            }
+
+                            CoverTile {
+                                cover: track.cover;
+                                has-cover: track.has-cover;
+                                tile-size: 44px;
+                                icon-size: 22px;
+                                tile-radius: 8px;
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                vertical-stretch: 1;
+                                alignment: center;
+                                spacing: 3px;
+                                min-width: 0px;
+                                Text { text: track.title; color: track.path == root.playing-path ? Theme.accent-violet : (row_ta.has-hover ? Theme.text-emphasis : Theme.text-primary); font-size: 14px; font-weight: 600; overflow: elide; animate color { duration: Theme.motion-fast; easing: ease-out; } }
+                                Text { text: track.artist + "  •  " + track.album; color: Theme.text-muted; font-size: 12px; overflow: elide; }
+                            }
+
+                            Text {
+                                width: 44px;
+                                text: track.duration;
+                                color: Theme.text-muted;
+                                font-size: 12px;
+                                vertical-alignment: center;
+                                horizontal-alignment: right;
+                            }
+
+                            HorizontalLayout {
+                                width: 100px;
+                                alignment: center;
+                                StatusPill { status: track.status; }
+                            }
+
+                            IconButton {
+                                icon: @image-url("../assets/heart.svg");
+                                tooltip: track.is-favorite ? "Remove from Favorites" : "Add to Favorites";
+                                button-size: 30px;
+                                icon-size: 13px;
+                                icon-color: track.is-favorite ? Theme.accent-red-bright : Theme.text-muted;
+                                icon-hover-color: Theme.accent-red-bright;
+                                hover-border: Theme.accent-red-strong;
+                                idle-tint: track.is-favorite ? Theme.tint-red : transparent;
+                                clicked => { root.toggle-track-favorite(idx); }
+                            }
+
+                            IconButton {
+                                icon: @image-url("../assets/edit.svg");
+                                tooltip: "Edit lyrics";
+                                button-size: 30px;
+                                icon-size: 13px;
+                                icon-color: Theme.text-muted;
+                                hover-border: Theme.stroke-strong;
+                                clicked => { root.edit-track-lyrics(idx); }
+                            }
+
+                            IconButton {
+                                icon: @image-url("../assets/tag.svg");
+                                tooltip: "Edit tags";
+                                button-size: 30px;
+                                icon-size: 13px;
+                                icon-color: Theme.text-muted;
+                                hover-border: Theme.stroke-strong;
+                                clicked => { root.edit-track-tags(idx); }
+                            }
+
+                            IconButton {
+                                icon: @image-url("../assets/queue.svg");
+                                tooltip: "Add to play queue";
+                                button-size: 30px;
+                                icon-size: 13px;
+                                icon-color: Theme.text-muted;
+                                icon-hover-color: Theme.accent-violet-bright;
+                                hover-border: Theme.accent-violet;
+                                clicked => { root.queue-track(idx); }
+                            }
+
+                            IconButton {
+                                icon: @image-url("../assets/track_play.svg");
+                                tooltip: "Play";
+                                button-size: 30px;
+                                icon-size: 13px;
+                                icon-color: Theme.text-muted;
+                                hover-border: Theme.stroke-strong;
+                                clicked => { root.play-track(idx); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.selected-group-index < 0: VerticalLayout {
+                alignment: center;
+                spacing: 10px;
+                HorizontalLayout {
+                    width: 100%;
+                    alignment: center;
+                    Image {
+                        source: @image-url("../assets/music_note.svg");
+                        width: 34px;
+                        height: 34px;
+                        colorize: Theme.text-dim;
+                    }
+                }
+                Text { text: "Select a " + root.mode-label(); color: Theme.text-primary; font-size: 16px; font-weight: 700; horizontal-alignment: center; }
+                Text { text: "Choose from the list on the left to see and play its songs."; color: Theme.text-muted; font-size: 13px; horizontal-alignment: center; }
+            }
+        }
+    }
+}

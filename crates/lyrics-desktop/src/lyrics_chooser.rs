@@ -428,6 +428,7 @@ fn publish_preview_lines(window: &MainWindow, lines: &[LrcLine], offset_ms: i64)
         .map(|line| LyricLine {
             timestamp: (line.timestamp_seconds - offset).max(0.0) as f32,
             text: line.text.clone().into(),
+            translation: "".into(),
         })
         .collect();
     window.set_chooser_preview_lines(ModelRc::new(VecModel::from(rows)));
@@ -1022,6 +1023,7 @@ fn apply_selected(
                                     .map(|l| LyricLine {
                                         timestamp: l.timestamp_seconds as f32,
                                         text: l.text.clone().into(),
+                                        translation: "".into(),
                                     })
                                     .collect();
                                 w.set_lyrics_lines(ModelRc::new(VecModel::from(ui_lines)));

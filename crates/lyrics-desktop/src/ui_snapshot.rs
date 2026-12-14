@@ -327,6 +327,8 @@ pub(crate) fn worst_case_tracks(count: usize) -> Vec<TrackData> {
                 year: 0,
                 bitrate_kbps: 0,
                 has_word_timings: false,
+                loudness_lufs: 0.0,
+                has_loudness: false,
             }
         })
         .collect()
@@ -470,6 +472,7 @@ pub(crate) fn worst_case_lyrics() -> Vec<LyricLine> {
     .map(|(i, text)| LyricLine {
         timestamp: i as f32 * 4.0,
         text: SharedString::from(*text),
+        translation: SharedString::default(),
     })
     .collect()
 }
@@ -712,6 +715,7 @@ fn chooser_preview_lyrics() -> Vec<LyricLine> {
     .map(|(timestamp, text)| LyricLine {
         timestamp: *timestamp as f32,
         text: SharedString::from(*text),
+        translation: SharedString::default(),
     })
     .collect()
 }
@@ -1559,8 +1563,8 @@ const TAB_COUNT: f64 = 5.0;
 /// The indicator is `tab-width - 40px` wide.
 const TAB_INDICATOR_WIDTH: usize = 56;
 
-const TAB_WIDTH_SHRUNK: f64 = 78.0;
-const TAB_GAP_SHRUNK: f64 = 5.0;
+const TAB_WIDTH_SHRUNK: f64 = 56.0;
+const TAB_GAP_SHRUNK: f64 = 6.0;
 const TAB_INDICATOR_WIDTH_SHRUNK: usize = 38;
 
 /// Fixed-size elements are placed by the layout engine, so they must be exact.
@@ -1626,12 +1630,13 @@ fn check_header_tabs_centred(frame: &Frame, report: &mut Report) {
     );
 }
 
-/// Locates the table header and its TRACK / STATUS / ACTIONS column groups.
-/// The toolbar sits above, so the first painted band below it is the header.
+/// Locates the table header and its TRACK / STATUS / LUFS / ACTIONS column
+/// groups. The toolbar sits above, so the first painted band below it is
+/// the header.
 fn table_header_columns(frame: &Frame) -> Option<Vec<Island>> {
     let (top, bottom) = frame.first_ink_band(0, W, 148, 230)?;
     let columns = frame.ink_islands(0, W, top, bottom + 1);
-    (columns.len() == 3).then_some(columns)
+    (columns.len() == 4).then_some(columns)
 }
 
 /// Table header labels and body cells must share one column geometry, otherwise
@@ -1640,7 +1645,7 @@ fn check_tracks_columns_line_up(frame: &Frame, report: &mut Report) {
     let Some(header_columns) = table_header_columns(frame) else {
         report.require(
             false,
-            "[01-tracks] table header TRACK/STATUS/ACTIONS columns were not painted",
+            "[01-tracks] table header TRACK/STATUS/LUFS/ACTIONS columns were not painted",
         );
         return;
     };
@@ -1683,7 +1688,7 @@ fn check_tracks_columns_line_up(frame: &Frame, report: &mut Report) {
     // row's rightmost group does.
     let actions_right = row_columns.last().expect("row is non-empty").x1;
     report.require(
-        header_columns[2].x1.abs_diff(actions_right) <= 3,
+        header_columns[3].x1.abs_diff(actions_right) <= 3,
         format!(
             "[01-tracks] ACTIONS right edge: header x{} vs row x{}",
             header_columns[2].x1, actions_right
@@ -2422,6 +2427,8 @@ mod tests {
                     year: 0,
                     bitrate_kbps: 0,
                     has_word_timings: false,
+                    loudness_lufs: 0.0,
+                    has_loudness: false,
                 },
             )
             .collect()
@@ -2517,6 +2524,7 @@ mod tests {
             .map(|(timestamp, text)| LyricLine {
                 timestamp,
                 text: SharedString::from(text),
+                translation: SharedString::default(),
             })
             .collect()
     }

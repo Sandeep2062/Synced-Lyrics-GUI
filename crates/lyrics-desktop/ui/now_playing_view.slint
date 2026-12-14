@@ -32,6 +32,7 @@ export component NowPlayingView inherits Rectangle {
     in-out property <[LyricWord]> active-words-row1: [];
     in-out property <[LyricWord]> active-words-row2: [];
     in-out property <int> lyrics-offset-ms: 0;
+    in-out property <bool> show-translation: false;
     in-out property <string> offset-save-status: "";
     in-out property <string> action-status: "";
     in-out property <bool> action-is-error: false;
@@ -569,6 +570,15 @@ export component NowPlayingView inherits Rectangle {
                                     animate color, opacity { duration: 250ms; easing: ease-out; }
                                 }
                             }
+
+                            if root.show-translation && line.translation != "": Text {
+                                text: line.translation;
+                                color: Theme.text-muted;
+                                font-size: 15px;
+                                font-weight: 500;
+                                overflow: elide;
+                                animate color { duration: 250ms; easing: ease-out; }
+                            }
                         }
 
                         // Standard text line
@@ -577,18 +587,29 @@ export component NowPlayingView inherits Rectangle {
                             padding-right: 20px;
                             alignment: start;
 
-                            Text {
-                                text: line.text;
-                                color: idx == root.active-line-index
-                                    ? Theme.lyrics-active
-                                    : (np_line_ta.has-hover ? Theme.text-primary : Theme.lyrics-inactive);
-                                font-size: 22px;
-                                font-weight: 600;
-                                opacity: idx == root.active-line-index ? 1.0 : 0.62;
-                                wrap: word-wrap;
+                            VerticalLayout {
                                 horizontal-stretch: 1;
-                                vertical-alignment: center;
-                                animate color, opacity { duration: 250ms; easing: ease-out; }
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: line.text;
+                                    color: idx == root.active-line-index
+                                        ? Theme.lyrics-active
+                                        : (np_line_ta.has-hover ? Theme.text-primary : Theme.lyrics-inactive);
+                                    font-size: 22px;
+                                    font-weight: 600;
+                                    opacity: idx == root.active-line-index ? 1.0 : 0.62;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                    animate color, opacity { duration: 250ms; easing: ease-out; }
+                                }
+                                if idx == root.active-line-index && root.show-translation && line.translation != "": Text {
+                                    text: line.translation;
+                                    color: Theme.text-muted;
+                                    font-size: 15px;
+                                    font-weight: 500;
+                                    overflow: elide;
+                                }
                             }
                         }
 

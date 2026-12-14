@@ -207,8 +207,12 @@ export component AlbumsView inherits Rectangle {
     callback back-to-grid();
     callback download-album(int);
     callback play-track(int);
+    callback play-all-album();
     callback edit-album-tags(int);
     callback edit-album-track-tags(int);
+    callback edit-album-track-lyrics(int);
+    callback toggle-album-track-favorite(int);
+    callback queue-album-track(int);
     callback fetch-album-cover(int);
     callback fetch-missing-covers();
     callback covers-filter-changed(bool);
@@ -423,6 +427,39 @@ export component AlbumsView inherits Rectangle {
                 Rectangle {
                     y: (parent.height - self.height) / 2;
                     height: 34px;
+                    width: 110px;
+                    border-radius: 17px;
+                    background: playall_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                    border-width: 1px;
+                    border-color: Theme.accent-violet;
+                    animate background { duration: Theme.motion-fast; easing: ease-out; }
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 7px;
+                        Image {
+                            source: @image-url("../assets/play.svg");
+                            y: (parent.height - self.height) / 2;
+                            width: 12px;
+                            height: 12px;
+                            colorize: Theme.accent-violet;
+                        }
+                        Text {
+                            text: "Play All";
+                            color: Theme.accent-violet;
+                            font-size: 12px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                    playall_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.play-all-album(); }
+                    }
+                }
+
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    height: 34px;
                     width: 236px;
                     border-radius: 17px;
                     background: dl_ta.pressed
@@ -576,6 +613,28 @@ export component AlbumsView inherits Rectangle {
                         }
 
                         IconButton {
+                            icon: @image-url("../assets/heart.svg");
+                            tooltip: track.is-favorite ? "Remove from Favorites" : "Add to Favorites";
+                            button-size: 30px;
+                            icon-size: 13px;
+                            icon-color: track.is-favorite ? Theme.accent-red-bright : Theme.text-muted;
+                            icon-hover-color: Theme.accent-red-bright;
+                            hover-border: Theme.accent-red-strong;
+                            idle-tint: track.is-favorite ? Theme.tint-red : transparent;
+                            clicked => { root.toggle-album-track-favorite(idx); }
+                        }
+
+                        IconButton {
+                            icon: @image-url("../assets/edit.svg");
+                            tooltip: "Edit lyrics";
+                            button-size: 30px;
+                            icon-size: 13px;
+                            icon-color: Theme.text-muted;
+                            hover-border: Theme.stroke-strong;
+                            clicked => { root.edit-album-track-lyrics(idx); }
+                        }
+
+                        IconButton {
                             icon: @image-url("../assets/tag.svg");
                             tooltip: "Edit tags";
                             button-size: 30px;
@@ -583,6 +642,17 @@ export component AlbumsView inherits Rectangle {
                             icon-color: Theme.text-muted;
                             hover-border: Theme.stroke-strong;
                             clicked => { root.edit-album-track-tags(idx); }
+                        }
+
+                        IconButton {
+                            icon: @image-url("../assets/queue.svg");
+                            tooltip: "Add to play queue";
+                            button-size: 30px;
+                            icon-size: 13px;
+                            icon-color: Theme.text-muted;
+                            icon-hover-color: Theme.accent-violet-bright;
+                            hover-border: Theme.accent-violet;
+                            clicked => { root.queue-album-track(idx); }
                         }
 
                         IconButton {

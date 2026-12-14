@@ -91,6 +91,15 @@ pub struct PlaylistInfo {
     pub track_count: usize,
 }
 
+/// One saved smart playlist: a name plus its rule set (see
+/// `crate::smart::SmartRules`, stored as JSON).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SmartPlaylistInfo {
+    pub id: i64,
+    pub name: String,
+    pub rules: crate::smart::SmartRules,
+}
+
 /// One duplicate group: same normalized artist+title in multiple copies.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DuplicateGroup {
@@ -849,6 +858,67 @@ impl LibraryDb {
         Ok(())
     }
 
+    // -- Smart playlists --------------------------------------------------
+
+    pub fn create_smart_playlist(
+        &self,
+        name: &str,
+        rules: &crate::smart::SmartRules,
+    ) -> Result<i64, RepositoryError> {
+        let json = serde_json::to_string(rules).map_err(|e| {
+            RepositoryError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+        })?;
+        self.connection.execute(
+            "INSERT INTO smart_playlists (name, rules_json) VALUES (?1, ?2)
+             ON CONFLICT(name) DO NOTHING",
+            params![name, json],
+        )?;
+        let id: i64 = self.connection.query_row(
+            "SELECT id FROM smart_playlists WHERE name = ?1",
+            params![name],
+            |row| row.get(0),
+        )?;
+        Ok(id)
+    }
+
+    pub fn list_smart_playlists(&self) -> Result<Vec<SmartPlaylistInfo>, RepositoryError> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, name, rules_json FROM smart_playlists ORDER BY name COLLATE NOCASE",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                let rules_json: String = row.get(2)?;
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, rules_json))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, name, rules_json)| SmartPlaylistInfo {
+                id,
+                name,
+                rules: serde_json::from_str(&rules_json).unwrap_or_default(),
+            })
+            .collect())
+    }
+
+    pub fn smart_playlist_by_name(
+        &self,
+        name: &str,
+    ) -> Result<Option<SmartPlaylistInfo>, RepositoryError> {
+        Ok(self
+            .list_smart_playlists()?
+            .into_iter()
+            .find(|p| p.name.eq_ignore_ascii_case(name)))
+    }
+
+    pub fn delete_smart_playlist(&self, playlist_id: i64) -> Result<(), RepositoryError> {
+        self.connection.execute(
+            "DELETE FROM smart_playlists WHERE id = ?1",
+            params![playlist_id],
+        )?;
+        Ok(())
+    }
+
     // -- Manual play queue ------------------------------------------------
 
     pub fn queue_paths(&self) -> Result<Vec<String>, RepositoryError> {
@@ -1579,6 +1649,12 @@ impl LibraryDb {
                  match_artist TEXT NOT NULL DEFAULT '',
                  score REAL NOT NULL DEFAULT 0,
                  checked_at INTEGER NOT NULL DEFAULT 0
+             );
+             CREATE TABLE IF NOT EXISTS smart_playlists (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 name TEXT NOT NULL UNIQUE,
+                 rules_json TEXT NOT NULL,
+                 created_at INTEGER NOT NULL DEFAULT (unixepoch())
              );",
         )?;
 

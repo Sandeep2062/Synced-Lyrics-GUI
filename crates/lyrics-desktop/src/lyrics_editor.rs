@@ -291,6 +291,21 @@ pub(crate) fn open_editor_for_track(
         window.set_editor_status_message(SharedString::new());
     }
     window.set_editor_active_line_index(-1);
+    // Translation panel starts closed with any existing sidecar loaded.
+    window.set_editor_translation_open(false);
+    window.set_editor_translation_busy(false);
+    let originals_for_translation = if has_sync {
+        parsed_lines.clone()
+    } else {
+        parse_lines(&plain)
+    };
+    window.set_editor_translation_text(
+        lyrics_core::aligned_plain_text(
+            &originals_for_translation,
+            std::path::Path::new(&track.audio_path),
+        )
+        .into(),
+    );
     window.set_editor_open(true);
 }
 
@@ -356,6 +371,173 @@ pub(crate) fn wire_lyrics_editor(
                 w.set_lyrics_action_is_error(false);
                 w.set_lyrics_action_status("No track selected.".into());
             }
+        });
+    }
+
+    // Open from album / artist / browse detail rows (same editor, the
+    // track is resolved through the detail-list indices).
+    for source in [
+        crate::DetailSource::Album,
+        crate::DetailSource::Artist,
+        crate::DetailSource::Browse,
+    ] {
+        let weak = window.as_weak();
+        let state = Arc::clone(state);
+        let audio = Arc::clone(audio);
+        let session = Arc::clone(&session);
+        let open_detail = move |row_idx: i32| {
+            let Some(w) = weak.upgrade() else { return };
+            let track = state
+                .lock()
+                .ok()
+                .and_then(|s| crate::detail_track_at(&s, source, row_idx.max(0) as usize));
+            match track {
+                Some(track) => open_editor_for_track(&w, track, &audio, &session),
+                None => {
+                    w.set_lyrics_action_is_busy(false);
+                    w.set_lyrics_action_is_error(false);
+                    w.set_lyrics_action_status("No track selected.".into());
+                }
+            }
+        };
+        match source {
+            crate::DetailSource::Album => window.on_edit_lyrics_for_album_track(open_detail),
+            crate::DetailSource::Artist => window.on_edit_lyrics_for_artist_track(open_detail),
+            crate::DetailSource::Browse => window.on_edit_lyrics_for_browse_track(open_detail),
+        }
+    }
+
+    // Translation panel: toggle, save sidecar, auto-translate.
+    {
+        let weak = window.as_weak();
+        window.on_editor_toggle_translation(move || {
+            if let Some(w) = weak.upgrade() {
+                w.set_editor_translation_open(!w.get_editor_translation_open());
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(state);
+        let session = Arc::clone(&session);
+        let lyrics = Arc::clone(lyric_state);
+        window.on_editor_save_translation(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let (audio_path, originals) = {
+                let Ok(s) = session.lock() else { return };
+                let Some(target) = &s.target else {
+                    w.set_editor_status_is_error(true);
+                    w.set_editor_status_message("No track is open in the editor.".into());
+                    return;
+                };
+                let originals = if !s.lines.is_empty() {
+                    s.lines.clone()
+                } else {
+                    parse_lines(&s.plain_text)
+                };
+                (target.audio_path.clone(), originals)
+            };
+            if originals.is_empty() {
+                w.set_editor_status_is_error(true);
+                w.set_editor_status_message(
+                    "Save the lyrics first — the translation aligns to them.".into(),
+                );
+                return;
+            }
+            let translations: Vec<String> = w
+                .get_editor_translation_text()
+                .split('\n')
+                .map(|l| l.trim().to_string())
+                .collect();
+            match lyrics_core::write_translation_sidecar(
+                std::path::Path::new(&audio_path),
+                &originals,
+                &translations,
+            ) {
+                Ok(path) => {
+                    w.set_editor_status_is_error(false);
+                    w.set_editor_status_message(
+                        format!(
+                            "Translation saved ({}). Turn on Settings → “Lyric translation” to show it in the player.",
+                            path.file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default()
+                        )
+                        .into(),
+                    );
+                    // Refresh the player if this song is the one playing.
+                    if w.get_playing_path().as_str() == audio_path {
+                        if let Ok(s) = state.lock() {
+                            if let Some(track) =
+                                s.all_tracks.iter().find(|t| t.audio_path == audio_path).cloned()
+                            {
+                                crate::setup_lyrics_for_track(&track, &w, &lyrics);
+                            }
+                        }
+                    }
+                }
+                Err(e) => {
+                    w.set_editor_status_is_error(true);
+                    w.set_editor_status_message(e.into());
+                }
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let session = Arc::clone(&session);
+        window.on_editor_auto_translate(move || {
+            let Some(w) = weak.upgrade() else { return };
+            if w.get_editor_translation_busy() {
+                return;
+            }
+            let texts: Vec<String> = {
+                let Ok(s) = session.lock() else { return };
+                if !s.lines.is_empty() {
+                    s.lines.iter().map(|l| l.text.clone()).collect()
+                } else {
+                    s.plain_text.lines().map(|l| l.to_string()).collect()
+                }
+            };
+            if texts.is_empty() || texts.iter().all(|t| t.trim().is_empty()) {
+                w.set_editor_status_is_error(true);
+                w.set_editor_status_message("Nothing to translate yet — add lyrics first.".into());
+                return;
+            }
+            let lang = w.get_settings_translation_lang().to_string();
+            let lang = if lang.trim().is_empty() {
+                "es".to_string()
+            } else {
+                lang
+            };
+            w.set_editor_translation_busy(true);
+            let weak_bg = w.as_weak();
+            std::thread::spawn(move || {
+                // Source language: let the service detect ("auto"), with an
+                // English retry when detection yields nothing usable.
+                let translated = lyrics_core::translate_lines(&texts, "auto", &lang)
+                    .or_else(|_| lyrics_core::translate_lines(&texts, "en", &lang));
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = weak_bg.upgrade() {
+                        w.set_editor_translation_busy(false);
+                        match translated {
+                            Ok(lines) => {
+                                w.set_editor_translation_text(lines.join("\n").into());
+                                w.set_editor_status_is_error(false);
+                                w.set_editor_status_message(
+                                    "Auto-translated — review it, then “Save translation”.".into(),
+                                );
+                            }
+                            Err(e) => {
+                                w.set_editor_status_is_error(true);
+                                w.set_editor_status_message(
+                                    format!("Auto-translate failed: {e}").into(),
+                                );
+                            }
+                        }
+                    }
+                });
+            });
         });
     }
 

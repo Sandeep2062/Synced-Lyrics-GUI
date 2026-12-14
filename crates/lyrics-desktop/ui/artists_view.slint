@@ -22,8 +22,12 @@ export component ArtistsView inherits Rectangle {
     callback select-artist(int);
     callback download-artist(int);
     callback play-track(int);
+    callback play-all-artist();
     callback edit-artist-tags(int);
     callback edit-artist-track-tags(int);
+    callback edit-artist-track-lyrics(int);
+    callback toggle-artist-track-favorite(int);
+    callback queue-artist-track(int);
 
     background: Theme.bg-primary;
 
@@ -158,6 +162,27 @@ export component ArtistsView inherits Rectangle {
                             width: 190px;
                             height: 36px;
                             border-radius: 18px;
+                            background: playall_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.accent-violet;
+                            animate background { duration: Theme.motion-fast; easing: ease-out; }
+                            HorizontalLayout {
+                                alignment: center;
+                                spacing: 7px;
+                                Text {
+                                    text: "▶  Play All";
+                                    color: Theme.accent-violet;
+                                    font-size: 12px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            playall_ta := TouchArea { mouse-cursor: pointer; clicked => { root.play-all-artist(); } }
+                        }
+                        Rectangle {
+                            width: 190px;
+                            height: 36px;
+                            border-radius: 18px;
                             background: ae_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
                             border-width: 1px;
                             border-color: Theme.stroke-strong;
@@ -280,6 +305,28 @@ export component ArtistsView inherits Rectangle {
                             }
 
                             IconButton {
+                                icon: @image-url("../assets/heart.svg");
+                                tooltip: track.is-favorite ? "Remove from Favorites" : "Add to Favorites";
+                                button-size: 30px;
+                                icon-size: 13px;
+                                icon-color: track.is-favorite ? Theme.accent-red-bright : Theme.text-muted;
+                                icon-hover-color: Theme.accent-red-bright;
+                                hover-border: Theme.accent-red-strong;
+                                idle-tint: track.is-favorite ? Theme.tint-red : transparent;
+                                clicked => { root.toggle-artist-track-favorite(idx); }
+                            }
+
+                            IconButton {
+                                icon: @image-url("../assets/edit.svg");
+                                tooltip: "Edit lyrics";
+                                button-size: 30px;
+                                icon-size: 13px;
+                                icon-color: Theme.text-muted;
+                                hover-border: Theme.stroke-strong;
+                                clicked => { root.edit-artist-track-lyrics(idx); }
+                            }
+
+                            IconButton {
                                 icon: @image-url("../assets/tag.svg");
                                 tooltip: "Edit tags";
                                 button-size: 30px;
@@ -287,6 +334,17 @@ export component ArtistsView inherits Rectangle {
                                 icon-color: Theme.text-muted;
                                 hover-border: Theme.stroke-strong;
                                 clicked => { root.edit-artist-track-tags(idx); }
+                            }
+
+                            IconButton {
+                                icon: @image-url("../assets/queue.svg");
+                                tooltip: "Add to play queue";
+                                button-size: 30px;
+                                icon-size: 13px;
+                                icon-color: Theme.text-muted;
+                                icon-hover-color: Theme.accent-violet-bright;
+                                hover-border: Theme.accent-violet;
+                                clicked => { root.queue-artist-track(idx); }
                             }
 
                             IconButton {

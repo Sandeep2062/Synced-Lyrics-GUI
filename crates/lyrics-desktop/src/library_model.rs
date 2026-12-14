@@ -2,7 +2,7 @@ use crate::art_loader::{
     album_cover_image, album_cover_image_now, art_stamp, cover_for, index_library_art,
     track_art_key, track_cover, track_cover_now, ArtLoader,
 };
-use crate::{AlbumData, ArtistData, MainWindow, TrackData};
+use crate::{AlbumData, ArtistData, BrowseGroupData, MainWindow, SmartPlaylistRow, TrackData};
 use lyrics_core::{app_data_dir, LibraryDb, LyricsStatus, Track, TrackMetadata};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -149,6 +149,29 @@ pub(crate) struct AppState {
     /// Path of the last plain/Ctrl-clicked track: the fixed end of a
     /// Shift+click range selection.
     pub(crate) selection_anchor_path: Option<String>,
+    /// Track indices of the open Browse (genre/year/decade) group, in the
+    /// order the detail list shows them.
+    pub(crate) browse_detail_tracks: Vec<usize>,
+    /// Active browse mode: 0 genres, 1 years, 2 decades.
+    pub(crate) browse_mode: i32,
+    /// Groups for the active browse mode, rebuilt on every library load.
+    pub(crate) browse_groups: Vec<BrowseGroup>,
+    /// Ghost tracks pruned by the most recent scan (shown in the Tracks
+    /// library-health strip).
+    pub(crate) last_pruned_count: usize,
+    /// Queue loudness normalization: apply stored per-track loudness gain
+    /// to −14 LUFS for queued playback (mirrors the queue drawer toggle).
+    pub(crate) queue_normalize: bool,
+}
+
+/// One Genre/Year/Decade browse group: display name, counts, and the
+/// library indices of its tracks (artist/title order for the detail list).
+#[derive(Debug, Clone)]
+pub(crate) struct BrowseGroup {
+    pub(crate) name: String,
+    pub(crate) sublabel: String,
+    pub(crate) track_indices: Vec<usize>,
+    pub(crate) synced_count: usize,
 }
 
 impl AppState {
@@ -177,6 +200,11 @@ impl AppState {
             manual_queue: Vec::new(),
             selected_paths: HashSet::new(),
             selection_anchor_path: None,
+            browse_detail_tracks: Vec::new(),
+            browse_mode: 0,
+            browse_groups: Vec::new(),
+            last_pruned_count: 0,
+            queue_normalize: false,
         }
     }
 
@@ -347,6 +375,21 @@ impl AppState {
                     .get(&self.all_tracks[i].audio_path)
                     .copied()
                     .unwrap_or(0)
+            }),
+            // 11 = Loudness (quietest first ascending; unmeasured = 0.0
+            // sorts first ascending, which reads as "unknown" group).
+            11 => filtered.sort_by(|&a, &b| {
+                let la = self
+                    .metadata
+                    .get(&self.all_tracks[a].audio_path)
+                    .and_then(|m| m.loudness_lufs)
+                    .unwrap_or(0.0);
+                let lb = self
+                    .metadata
+                    .get(&self.all_tracks[b].audio_path)
+                    .and_then(|m| m.loudness_lufs)
+                    .unwrap_or(0.0);
+                la.partial_cmp(&lb).unwrap_or(std::cmp::Ordering::Equal)
             }),
             _ => {}
         }
@@ -561,6 +604,8 @@ pub(crate) fn track_to_ui_with_metadata(
         has_word_timings: metadata.is_some_and(|m| m.has_word_timings),
         // Patched from the multi-selection set by the loader/publisher.
         is_selected: false,
+        loudness_lufs: metadata.and_then(|m| m.loudness_lufs).unwrap_or(0.0) as f32,
+        has_loudness: metadata.is_some_and(|m| m.loudness_lufs.is_some()),
     }
 }
 
@@ -686,6 +731,208 @@ pub(crate) fn build_artist_data(tracks: &[Track]) -> Vec<ArtistData> {
         .collect()
 }
 
+/// Group-key label for one track in a browse mode: its genre (trimmed,
+/// original case), its year, or its decade ("1990s"). `None` when the
+/// metadata needed for the mode is absent.
+pub(crate) fn browse_group_key(
+    track: &Track,
+    metadata: &HashMap<String, TrackMetadata>,
+    mode: i32,
+) -> Option<String> {
+    let meta = metadata.get(&track.audio_path)?;
+    match mode {
+        1 => meta.year.filter(|y| *y > 0).map(|y| y.to_string()),
+        2 => meta
+            .year
+            .filter(|y| *y > 0)
+            .map(|y| format!("{}s", (y / 10) * 10)),
+        _ => meta
+            .genre
+            .as_deref()
+            .map(str::trim)
+            .filter(|g| !g.is_empty())
+            .map(str::to_string),
+    }
+}
+
+/// Build the Genre/Year/Decade groups for `mode` from stored metadata.
+/// Genres sort A–Z; years/decades sort newest first. Detail tracks are
+/// ordered by artist, then album, then title.
+pub(crate) fn build_browse_groups(
+    tracks: &[Track],
+    metadata: &HashMap<String, TrackMetadata>,
+    mode: i32,
+) -> Vec<BrowseGroup> {
+    let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, track) in tracks.iter().enumerate() {
+        if let Some(key) = browse_group_key(track, metadata, mode) {
+            by_key.entry(key).or_default().push(idx);
+        }
+    }
+    let mut groups: Vec<BrowseGroup> = by_key
+        .into_iter()
+        .map(|(name, mut indices)| {
+            indices.sort_by(|&a, &b| {
+                let (ta, tb) = (&tracks[a], &tracks[b]);
+                ta.artist
+                    .to_lowercase()
+                    .cmp(&tb.artist.to_lowercase())
+                    .then_with(|| ta.artist.cmp(&tb.artist))
+                    .then_with(|| ta.album.cmp(&tb.album))
+                    .then_with(|| ta.title.cmp(&tb.title))
+            });
+            let synced_count = indices
+                .iter()
+                .filter(|&&i| tracks[i].status == LyricsStatus::Synced)
+                .count();
+            let mut artists: HashSet<String> = HashSet::new();
+            let mut albums: HashSet<String> = HashSet::new();
+            for &i in &indices {
+                artists.insert(tracks[i].artist.clone());
+                albums.insert(tracks[i].album.clone());
+            }
+            let sublabel = match mode {
+                0 => format!(
+                    "{} artist{}",
+                    artists.len(),
+                    if artists.len() == 1 { "" } else { "s" }
+                ),
+                _ => format!(
+                    "{} album{}",
+                    albums.len(),
+                    if albums.len() == 1 { "" } else { "s" }
+                ),
+            };
+            BrowseGroup {
+                name,
+                sublabel,
+                track_indices: indices,
+                synced_count,
+            }
+        })
+        .collect();
+    match mode {
+        0 => groups.sort_by_key(|a| a.name.to_lowercase()),
+        _ => groups.sort_by(|a, b| b.name.cmp(&a.name)),
+    }
+    groups
+}
+
+/// Publish browse groups + reset the detail selection (on load/mode change).
+pub(crate) fn publish_browse_groups(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
+    let (mode, groups) = match state.lock() {
+        Ok(mut s) => {
+            s.browse_groups = build_browse_groups(&s.all_tracks, &s.metadata, s.browse_mode);
+            s.browse_detail_tracks.clear();
+            (s.browse_mode, s.browse_groups.clone())
+        }
+        Err(_) => (0, Vec::new()),
+    };
+    let _ = mode;
+    window.set_selected_browse_group_index(-1);
+    window.set_browse_tracks(ModelRc::new(VecModel::from(Vec::<TrackData>::new())));
+    window.set_browse_groups(ModelRc::new(VecModel::from(
+        groups
+            .iter()
+            .map(|g| BrowseGroupData {
+                name: g.name.clone().into(),
+                sublabel: g.sublabel.clone().into(),
+                track_count: g.track_indices.len() as i32,
+                synced_count: g.synced_count as i32,
+            })
+            .collect::<Vec<_>>(),
+    )));
+}
+
+/// Combined manual + smart playlist rows for the Tracks playlist menu.
+/// Smart ids are negated so one `selected-playlist` value can address both
+/// tables (manual > 0, smart < 0); counts for smart lists are evaluated
+/// live against the current metadata.
+pub(crate) fn build_playlist_rows(
+    db: &LibraryDb,
+    tracks: &[Track],
+    metadata: &HashMap<String, TrackMetadata>,
+    favorites: &HashSet<String>,
+    play_counts: &HashMap<String, i64>,
+) -> Vec<crate::PlaylistData> {
+    let mut rows: Vec<crate::PlaylistData> = db
+        .list_playlists()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|p| crate::PlaylistData {
+            id: p.id as i32,
+            name: p.name.into(),
+            track_count: p.track_count as i32,
+            is_smart: false,
+        })
+        .collect();
+    for smart in db.list_smart_playlists().unwrap_or_default() {
+        let count =
+            lyrics_core::evaluate_smart(tracks, metadata, favorites, play_counts, &smart.rules)
+                .len();
+        rows.push(crate::PlaylistData {
+            id: -(smart.id as i32),
+            name: smart.name.into(),
+            track_count: count as i32,
+            is_smart: true,
+        });
+    }
+    rows
+}
+
+/// Paths for a smart playlist id from the live library state.
+pub(crate) fn smart_playlist_paths(
+    db: &LibraryDb,
+    state: &AppState,
+    smart_id: i64,
+) -> HashSet<String> {
+    let Some(info) = db
+        .list_smart_playlists()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|p| p.id == smart_id)
+    else {
+        return HashSet::new();
+    };
+    lyrics_core::evaluate_smart(
+        &state.all_tracks,
+        &state.metadata,
+        &state.favorite_paths,
+        &state.play_counts,
+        &info.rules,
+    )
+    .into_iter()
+    .collect()
+}
+
+/// One-line library health readout for the Tracks strip: files that
+/// vanished from disk since the last scan, and how many ghost tracks
+/// recent scans pruned. Empty-ish healthy state still reports a short
+/// all-clear so the strip is a visible heartbeat, not a surprise.
+pub(crate) fn build_library_health_text(tracks: &[Track], last_pruned: usize) -> String {
+    let missing_files = tracks
+        .iter()
+        .filter(|t| !std::path::Path::new(&t.audio_path).exists())
+        .count();
+    let mut parts: Vec<String> = Vec::new();
+    if missing_files > 0 {
+        parts.push(format!(
+            "{missing_files} track file(s) missing on disk — Refresh prunes them"
+        ));
+    }
+    if last_pruned > 0 {
+        parts.push(format!("last scan pruned {last_pruned} ghost track(s)"));
+    }
+    if parts.is_empty() {
+        format!(
+            "Library healthy: {} tracks, all files present",
+            tracks.len()
+        )
+    } else {
+        format!("Library health: {}", parts.join(" · "))
+    }
+}
+
 pub(crate) fn build_summary(tracks: &[Track]) -> String {
     let (mut synced, mut plain, mut missing, mut audit) = (0, 0, 0, 0);
     for t in tracks {
@@ -776,7 +1023,8 @@ pub(crate) fn load_library_into_ui(
     let recent_paths = db.recent_played_paths(500).unwrap_or_default();
     let metadata_map = db.track_metadata_map().unwrap_or_default();
     let play_counts = db.play_counts().unwrap_or_default();
-    let playlists = db.list_playlists().unwrap_or_default();
+    let playlist_rows =
+        build_playlist_rows(&db, &all_tracks, &metadata_map, &favorite_set, &play_counts);
     let manual_queue = db.queue_paths().unwrap_or_default();
 
     let mut ui_tracks: Vec<TrackData> = all_tracks
@@ -814,11 +1062,16 @@ pub(crate) fn load_library_into_ui(
         state.play_counts = play_counts;
         state.manual_queue = manual_queue;
         if let Some(playlist_id) = state.playlist_filter {
-            state.playlist_paths = db
-                .playlist_tracks(playlist_id)
-                .unwrap_or_default()
-                .into_iter()
-                .collect();
+            // Negative ids are smart playlists (see build_playlist_rows):
+            // re-evaluate rules against the fresh metadata every load.
+            state.playlist_paths = if playlist_id < 0 {
+                smart_playlist_paths(&db, &state, -playlist_id)
+            } else {
+                db.playlist_tracks(playlist_id)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect()
+            };
         }
         let (sort_mode, sort_ascending) = (state.sort_mode, state.sort_ascending);
         state.rebuild_filter(
@@ -846,16 +1099,16 @@ pub(crate) fn load_library_into_ui(
     publish_album_data(window, albums);
     window.set_artists(ModelRc::new(VecModel::from(artists)));
     window.set_tracks_summary(display_summary.into());
-    window.set_playlists(ModelRc::new(VecModel::from(
-        playlists
-            .into_iter()
-            .map(|p| crate::PlaylistData {
-                id: p.id as i32,
-                name: p.name.into(),
-                track_count: p.track_count as i32,
-            })
-            .collect::<Vec<_>>(),
-    )));
+    window.set_playlists(ModelRc::new(VecModel::from(playlist_rows)));
+    let (health_text, _) = match app_state.lock() {
+        Ok(s) => (
+            build_library_health_text(&s.all_tracks, s.last_pruned_count),
+            (),
+        ),
+        Err(_) => (String::new(), ()),
+    };
+    window.set_tracks_health_text(health_text.into());
+    publish_browse_groups(window, app_state);
 
     index_library_art(&all_tracks, art_loader);
     crate::load_health_into_ui(window, &all_tracks);
@@ -1095,6 +1348,50 @@ pub(crate) fn wire_track_selection(
     }
 }
 
+/// Apply a playlist-menu selection: positive ids are manual playlists,
+/// negative ids are smart playlists (re-evaluated live), 0/-1 = library.
+pub(crate) fn apply_playlist_selection(
+    window: &MainWindow,
+    app_state: &Arc<Mutex<AppState>>,
+    art_loader: &Arc<ArtLoader>,
+    playlist_id: i32,
+) {
+    let paths: HashSet<String> = if playlist_id > 0 {
+        open_database()
+            .and_then(|db| {
+                db.playlist_tracks(playlist_id as i64)
+                    .map_err(|e| e.to_string())
+            })
+            .unwrap_or_default()
+            .into_iter()
+            .collect()
+    } else if playlist_id < 0 {
+        let Ok(s) = app_state.lock() else { return };
+        match open_database() {
+            Ok(db) => smart_playlist_paths(&db, &s, -(playlist_id as i64)),
+            Err(_) => HashSet::new(),
+        }
+    } else {
+        HashSet::new()
+    };
+    if let Ok(mut s) = app_state.lock() {
+        s.playlist_filter = if playlist_id != 0 {
+            Some(playlist_id as i64)
+        } else {
+            None
+        };
+        s.playlist_paths = paths;
+        let (sort_mode, sort_ascending) = (s.sort_mode, s.sort_ascending);
+        s.rebuild_filter(
+            window.get_search_text().as_str(),
+            window.get_status_filter(),
+            sort_mode,
+            sort_ascending,
+        );
+        publish_filtered_tracks(window, &s, art_loader);
+    }
+}
+
 pub(crate) fn wire_search_and_filters(
     window: &MainWindow,
     app_state: &Arc<Mutex<AppState>>,
@@ -1158,30 +1455,8 @@ pub(crate) fn wire_search_and_filters(
         let state = Arc::clone(app_state);
         let loader = Arc::clone(art_loader);
         window.on_playlist_changed(move |playlist_id| {
-            let paths: HashSet<String> = if playlist_id > 0 {
-                open_database()
-                    .and_then(|db| {
-                        db.playlist_tracks(playlist_id as i64)
-                            .map_err(|e| e.to_string())
-                    })
-                    .unwrap_or_default()
-                    .into_iter()
-                    .collect()
-            } else {
-                HashSet::new()
-            };
-            if let (Some(w), Ok(mut s)) = (weak.upgrade(), state.lock()) {
-                s.playlist_filter = (playlist_id > 0).then_some(playlist_id as i64);
-                s.playlist_paths = paths;
-                let (sort_mode, sort_ascending) = (s.sort_mode, s.sort_ascending);
-                s.rebuild_filter(
-                    w.get_search_text().as_str(),
-                    w.get_status_filter(),
-                    sort_mode,
-                    sort_ascending,
-                );
-                publish_filtered_tracks(&w, &s, &loader);
-            }
+            let Some(w) = weak.upgrade() else { return };
+            apply_playlist_selection(&w, &state, &loader, playlist_id);
         });
     }
     {
@@ -1264,17 +1539,18 @@ pub(crate) fn wire_search_and_filters(
             for path in &paths {
                 let _ = db.playlist_add_track(id, path);
             }
-            if let Ok(playlists) = db.list_playlists() {
-                w.set_playlists(ModelRc::new(VecModel::from(
-                    playlists
-                        .into_iter()
-                        .map(|p| crate::PlaylistData {
-                            id: p.id as i32,
-                            name: p.name.into(),
-                            track_count: p.track_count as i32,
-                        })
-                        .collect::<Vec<_>>(),
-                )));
+            {
+                let rows = {
+                    let Ok(s) = state.lock() else { return };
+                    build_playlist_rows(
+                        &db,
+                        &s.all_tracks,
+                        &s.metadata,
+                        &s.favorite_paths,
+                        &s.play_counts,
+                    )
+                };
+                w.set_playlists(ModelRc::new(VecModel::from(rows)));
             }
             if let Ok(mut s) = state.lock() {
                 s.playlist_filter = Some(id);
@@ -1500,11 +1776,13 @@ pub(crate) fn wire_album_and_artist_views(
                     .filter(|(_, t)| t.album == album_name)
                     .map(|(i, t)| {
                         detail_rows.push(i);
-                        track_to_ui_with_metadata(
+                        let mut data = track_to_ui_with_metadata(
                             t,
                             s.metadata.get(&t.audio_path),
                             track_cover_now(t, &cache),
-                        )
+                        );
+                        data.is_favorite = s.favorite_paths.contains(&t.audio_path);
+                        data
                     })
                     .collect();
                 s.album_detail_tracks = detail_rows;
@@ -1564,11 +1842,13 @@ pub(crate) fn wire_album_and_artist_views(
                     .filter(|(_, t)| t.artist == artist_name)
                     .map(|(i, t)| {
                         detail_rows.push(i);
-                        track_to_ui_with_metadata(
+                        let mut data = track_to_ui_with_metadata(
                             t,
                             s.metadata.get(&t.audio_path),
                             track_cover_now(t, &cache),
-                        )
+                        );
+                        data.is_favorite = s.favorite_paths.contains(&t.audio_path);
+                        data
                     })
                     .collect();
                 s.artist_detail_tracks = detail_rows;
@@ -1606,6 +1886,344 @@ pub(crate) fn wire_album_and_artist_views(
                 .map(|guard| guard.all_tracks.clone())
                 .unwrap_or_default();
             publish_album_data(&w, build_album_data(&tracks, &cache));
+        });
+    }
+}
+
+/// Which detail list (album / artist / browse) a row index refers to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DetailSource {
+    Album,
+    Artist,
+    Browse,
+}
+
+pub(crate) fn detail_indices(state: &AppState, source: DetailSource) -> &Vec<usize> {
+    match source {
+        DetailSource::Album => &state.album_detail_tracks,
+        DetailSource::Artist => &state.artist_detail_tracks,
+        DetailSource::Browse => &state.browse_detail_tracks,
+    }
+}
+
+pub(crate) fn detail_track_at(state: &AppState, source: DetailSource, row: usize) -> Option<Track> {
+    detail_indices(state, source)
+        .get(row)
+        .and_then(|&idx| state.all_tracks.get(idx))
+        .cloned()
+}
+
+/// Rebuild one detail list's rows from state (favorite flags included) and
+/// publish them — used after a favorite flip on a detail row.
+pub(crate) fn refresh_detail_rows(
+    window: &MainWindow,
+    state: &AppState,
+    art_loader: &ArtLoader,
+    source: DetailSource,
+) {
+    let indices = detail_indices(state, source).clone();
+    let rows: Vec<TrackData> = indices
+        .iter()
+        .filter_map(|&i| state.all_tracks.get(i))
+        .map(|t| {
+            let mut data = track_to_ui_with_metadata(
+                t,
+                state.metadata.get(&t.audio_path),
+                track_cover_now(t, art_loader),
+            );
+            data.is_favorite = state.favorite_paths.contains(&t.audio_path);
+            data
+        })
+        .collect();
+    match source {
+        DetailSource::Album => window.set_album_tracks(ModelRc::new(VecModel::from(rows))),
+        DetailSource::Artist => window.set_artist_tracks(ModelRc::new(VecModel::from(rows))),
+        DetailSource::Browse => window.set_browse_tracks(ModelRc::new(VecModel::from(rows))),
+    }
+}
+
+/// Append a path to the manual play queue (state + persisted DB), matching
+/// the Tracks row action.
+pub(crate) fn queue_track_path(app_state: &Arc<Mutex<AppState>>, path: &str) {
+    if let Ok(mut s) = app_state.lock() {
+        s.manual_queue.retain(|p| p != path);
+        s.manual_queue.push(path.to_string());
+    }
+    let path = path.to_string();
+    std::thread::spawn(move || {
+        if let Ok(db) = open_database() {
+            if let Err(error) = db.queue_push(&path) {
+                crate::applog_warn!("Could not queue {path}: {error}");
+            }
+        }
+    });
+}
+
+fn parse_int_or(text: &str, default: i32) -> i32 {
+    text.trim().parse::<i32>().unwrap_or(default)
+}
+
+/// Wire the Browse tab (genre/year/decade), the smart-playlist dialog, and
+/// the per-song actions shared by album/artist/browse detail rows
+/// (favorite, queue, play-all). Play-per-row, tag and lyrics editing are
+/// registered by playback.rs / tag_editor.rs / lyrics_editor.rs.
+pub(crate) fn wire_browse_and_smart_views(
+    window: &MainWindow,
+    app_state: &Arc<Mutex<AppState>>,
+    art_loader: &Arc<ArtLoader>,
+) {
+    // --- Browse: mode switch + group selection --------------------------
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        window.on_browse_mode_changed(move |mode| {
+            let Some(w) = weak.upgrade() else { return };
+            if let Ok(mut s) = state.lock() {
+                s.browse_mode = mode.clamp(0, 2);
+            }
+            w.set_browse_mode(mode.clamp(0, 2));
+            publish_browse_groups(&w, &state);
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        let cache = Arc::clone(art_loader);
+        window.on_select_browse_group(move |group_idx| {
+            let Some(w) = weak.upgrade() else { return };
+            let (rows, indices) = {
+                let Ok(mut s) = state.lock() else { return };
+                let Some(group) = s.browse_groups.get(group_idx as usize).cloned() else {
+                    return;
+                };
+                s.browse_detail_tracks = group.track_indices.clone();
+                let rows: Vec<TrackData> = group
+                    .track_indices
+                    .iter()
+                    .filter_map(|&i| s.all_tracks.get(i))
+                    .map(|t| {
+                        let mut data = track_to_ui_with_metadata(
+                            t,
+                            s.metadata.get(&t.audio_path),
+                            track_cover_now(t, &cache),
+                        );
+                        data.is_favorite = s.favorite_paths.contains(&t.audio_path);
+                        data
+                    })
+                    .collect();
+                (rows, group.track_indices)
+            };
+            let _ = indices;
+            cache.remember_album_detail_rows(&rows);
+            w.set_browse_tracks(ModelRc::new(VecModel::from(rows)));
+            w.set_selected_browse_group_index(group_idx);
+        });
+    }
+    // --- Detail-row favorite / queue / play-all (album, artist, browse) -
+    for (source, label) in [
+        (DetailSource::Album, "album"),
+        (DetailSource::Artist, "artist"),
+        (DetailSource::Browse, "browse"),
+    ] {
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        let cache = Arc::clone(art_loader);
+        let toggle = move |row_idx: i32| {
+            let Some(w) = weak.upgrade() else { return };
+            let path = {
+                let Ok(s) = state.lock() else { return };
+                detail_track_at(&s, source, row_idx.max(0) as usize).map(|t| t.audio_path.clone())
+            };
+            if let Some(path) = path {
+                apply_favorite_toggle(&w, &state, &cache, &path);
+                if let Ok(s) = state.lock() {
+                    refresh_detail_rows(&w, &s, &cache, source);
+                }
+            }
+        };
+        let weak2 = window.as_weak();
+        let state2 = Arc::clone(app_state);
+        let queue = move |row_idx: i32| {
+            let path = {
+                let Ok(s) = state2.lock() else { return };
+                detail_track_at(&s, source, row_idx.max(0) as usize).map(|t| t.audio_path.clone())
+            };
+            if let (Some(w), Some(path)) = (weak2.upgrade(), path) {
+                let _ = &w;
+                queue_track_path(&state2, &path);
+            }
+        };
+        match label {
+            "album" => {
+                window.on_toggle_favorite_album_track(toggle);
+                window.on_queue_album_track(queue);
+            }
+            "artist" => {
+                window.on_toggle_favorite_artist_track(toggle);
+                window.on_queue_artist_track(queue);
+            }
+            _ => {
+                window.on_toggle_favorite_browse_track(toggle);
+                window.on_queue_browse_track(queue);
+            }
+        }
+    }
+    // Play-all handlers are registered in playback.rs next to the
+    // per-row play handlers (they need the audio engine).
+    // --- Smart playlist dialog ------------------------------------------
+    {
+        let weak = window.as_weak();
+        window.on_new_smart_playlist(move || {
+            let Some(w) = weak.upgrade() else { return };
+            w.set_smart_status_message("".into());
+            if let Ok(db) = open_database() {
+                let existing: Vec<SmartPlaylistRow> = db
+                    .list_smart_playlists()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|p| SmartPlaylistRow {
+                        id: p.id as i32,
+                        name: p.name.clone().into(),
+                        summary: p.rules.describe().into(),
+                    })
+                    .collect();
+                w.set_smart_existing(ModelRc::new(VecModel::from(existing)));
+            }
+            w.set_smart_dialog_open(true);
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_close_smart_dialog(move || {
+            if let Some(w) = weak.upgrade() {
+                w.set_smart_dialog_open(false);
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        let cache = Arc::clone(art_loader);
+        window.on_create_smart_playlist(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let name = w.get_smart_name().to_string();
+            if name.trim().is_empty() {
+                w.set_smart_status_message("Give the playlist a name first.".into());
+                return;
+            }
+            let status = match w.get_smart_status_idx() {
+                1 => "synced",
+                2 => "plain",
+                3 => "missing",
+                4 => "suspicious",
+                _ => "",
+            };
+            let rules = lyrics_core::SmartRules {
+                genre_contains: w.get_smart_genre().to_string(),
+                artist_contains: w.get_smart_artist().to_string(),
+                album_contains: w.get_smart_album().to_string(),
+                decade: parse_int_or(&w.get_smart_decade(), 0),
+                year_from: parse_int_or(&w.get_smart_year_from(), 0),
+                year_to: parse_int_or(&w.get_smart_year_to(), 0),
+                min_bitrate_kbps: parse_int_or(&w.get_smart_min_bitrate(), 0).max(0) as u32,
+                lossless_only: w.get_smart_lossless_only(),
+                status: status.to_string(),
+                favorites_only: w.get_smart_favorites_only(),
+                word_only: w.get_smart_word_only(),
+                max_plays: parse_int_or(&w.get_smart_max_plays(), -1),
+                min_loudness_lufs: 0.0,
+            };
+            let db = match open_database() {
+                Ok(db) => db,
+                Err(e) => {
+                    w.set_smart_status_message(format!("Could not open library: {e}").into());
+                    return;
+                }
+            };
+            match db.create_smart_playlist(name.trim(), &rules) {
+                Ok(id) => {
+                    w.set_smart_status_message(
+                        format!("Created “⚡ {}” — {}", name.trim(), rules.describe()).into(),
+                    );
+                    let rows = {
+                        let Ok(s) = state.lock() else { return };
+                        build_playlist_rows(
+                            &db,
+                            &s.all_tracks,
+                            &s.metadata,
+                            &s.favorite_paths,
+                            &s.play_counts,
+                        )
+                    };
+                    w.set_playlists(ModelRc::new(VecModel::from(rows)));
+                    w.set_smart_dialog_open(false);
+                    w.set_selected_playlist(-(id as i32));
+                    apply_playlist_selection(&w, &state, &cache, -(id as i32));
+                }
+                Err(e) => {
+                    w.set_smart_status_message(format!("Could not create: {e}").into());
+                }
+            }
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        let art_loader = Arc::clone(art_loader);
+        window.on_delete_smart_playlist(move |smart_id| {
+            let Some(w) = weak.upgrade() else { return };
+            let Ok(db) = open_database() else { return };
+            if db.delete_smart_playlist(smart_id as i64).is_err() {
+                return;
+            }
+            // Refresh the dialog list + menu; if the deleted list was the
+            // active filter, fall back to the whole library.
+            let existing: Vec<SmartPlaylistRow> = db
+                .list_smart_playlists()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|p| SmartPlaylistRow {
+                    id: p.id as i32,
+                    name: p.name.clone().into(),
+                    summary: p.rules.describe().into(),
+                })
+                .collect();
+            w.set_smart_existing(ModelRc::new(VecModel::from(existing)));
+            let rows = {
+                let Ok(s) = state.lock() else { return };
+                build_playlist_rows(
+                    &db,
+                    &s.all_tracks,
+                    &s.metadata,
+                    &s.favorite_paths,
+                    &s.play_counts,
+                )
+            };
+            w.set_playlists(ModelRc::new(VecModel::from(rows)));
+            if w.get_selected_playlist() == -smart_id {
+                w.set_selected_playlist(-1);
+                if let Ok(mut s) = state.lock() {
+                    s.playlist_filter = None;
+                    s.playlist_paths.clear();
+                    let (sort_mode, sort_ascending) = (s.sort_mode, s.sort_ascending);
+                    s.rebuild_filter(
+                        w.get_search_text().as_str(),
+                        w.get_status_filter(),
+                        sort_mode,
+                        sort_ascending,
+                    );
+                    publish_filtered_tracks(&w, &s, &art_loader);
+                }
+            }
+        });
+    }
+    {
+        // Tracks health strip "Open Health" jumps to the Health tab.
+        let weak = window.as_weak();
+        window.on_open_health(move || {
+            if let Some(w) = weak.upgrade() {
+                w.set_active_tab(3);
+            }
         });
     }
 }

@@ -1,7 +1,8 @@
 use crate::art_loader::{album_cover_image, track_cover_now, ArtLoader};
 use crate::audio_source;
 use crate::library_model::{
-    format_time, note_track_played, open_database, same_audio_path, AppState,
+    detail_indices, format_time, note_track_played, open_database, same_audio_path, AppState,
+    DetailSource,
 };
 use crate::lyrics_sync::*;
 use crate::MainWindow;
@@ -570,8 +571,14 @@ pub(crate) fn setup_track_for_playback(
         .unwrap_or(false);
     window.set_current_is_favorite(is_favorite);
 
-    // ReplayGain: stored per-track loudness normalized to −14 LUFS.
-    let replaygain_volume: Option<f32> = if window.get_settings_replay_gain() {
+    // ReplayGain: stored per-track loudness normalized to −14 LUFS. The
+    // queue drawer's Normalize toggle applies the same gain per track
+    // even when the global ReplayGain setting is off.
+    let normalize_active = app_state
+        .lock()
+        .map(|state| state.queue_normalize)
+        .unwrap_or(false);
+    let replaygain_volume: Option<f32> = if window.get_settings_replay_gain() || normalize_active {
         let loudness = app_state.lock().ok().and_then(|state| {
             state
                 .metadata
@@ -1093,16 +1100,12 @@ pub(crate) fn play_detail_row(
     art_loader: &Arc<ArtLoader>,
     waveform_cache: &WaveformCacheMap,
     row_idx: i32,
-    from_artist_view: bool,
+    source: DetailSource,
 ) {
     let Some(w) = window.upgrade() else { return };
     let track = {
         let Ok(mut s) = state.lock() else { return };
-        let indices = if from_artist_view {
-            &s.artist_detail_tracks
-        } else {
-            &s.album_detail_tracks
-        };
+        let indices = detail_indices(&s, source);
         let track = indices
             .get(row_idx as usize)
             .and_then(|&i| s.all_tracks.get(i))
@@ -1447,7 +1450,14 @@ pub(crate) fn wire_track_triggers(
         let wf_cache = Arc::clone(waveform_cache);
         window.on_play_album_track(move |row_idx| {
             play_detail_row(
-                &weak, &state, &engine, &lyrics, &cache, &wf_cache, row_idx, false,
+                &weak,
+                &state,
+                &engine,
+                &lyrics,
+                &cache,
+                &wf_cache,
+                row_idx,
+                DetailSource::Album,
             );
         });
     }
@@ -1460,9 +1470,255 @@ pub(crate) fn wire_track_triggers(
         let wf_cache = Arc::clone(waveform_cache);
         window.on_play_artist_track(move |row_idx| {
             play_detail_row(
-                &weak, &state, &engine, &lyrics, &cache, &wf_cache, row_idx, true,
+                &weak,
+                &state,
+                &engine,
+                &lyrics,
+                &cache,
+                &wf_cache,
+                row_idx,
+                DetailSource::Artist,
             );
         });
+    }
+}
+
+/// Register Browse-row playback and the three detail "Play All" actions.
+/// Play All starts the first detail row through the same path a row click
+/// takes, so Next/Previous then walk the detail list.
+pub(crate) fn wire_detail_playback(
+    window: &MainWindow,
+    app_state: &Arc<Mutex<AppState>>,
+    audio: &Arc<Mutex<RodioAudioEngine>>,
+    lyric_state: &Arc<Mutex<Vec<LrcLine>>>,
+    art_loader: &Arc<ArtLoader>,
+    waveform_cache: &WaveformCacheMap,
+) {
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        let engine = Arc::clone(audio);
+        let lyrics = Arc::clone(lyric_state);
+        let cache = Arc::clone(art_loader);
+        let wf_cache = Arc::clone(waveform_cache);
+        window.on_play_browse_track(move |row_idx| {
+            play_detail_row(
+                &weak,
+                &state,
+                &engine,
+                &lyrics,
+                &cache,
+                &wf_cache,
+                row_idx,
+                DetailSource::Browse,
+            );
+        });
+    }
+    for source in [
+        DetailSource::Album,
+        DetailSource::Artist,
+        DetailSource::Browse,
+    ] {
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        let engine = Arc::clone(audio);
+        let lyrics = Arc::clone(lyric_state);
+        let cache = Arc::clone(art_loader);
+        let wf_cache = Arc::clone(waveform_cache);
+        let play_all = move || {
+            play_detail_row(
+                &weak, &state, &engine, &lyrics, &cache, &wf_cache, 0, source,
+            );
+        };
+        match source {
+            DetailSource::Album => window.on_play_all_album_tracks(play_all),
+            DetailSource::Artist => window.on_play_all_artist_tracks(play_all),
+            DetailSource::Browse => window.on_play_all_browse_tracks(play_all),
+        }
+    }
+}
+
+/// Play/pause toggle shared by the main window and the floating
+/// mini-player.
+pub(crate) fn toggle_play_pause(window: &MainWindow, engine: &Arc<Mutex<RodioAudioEngine>>) {
+    if let Ok(mut eng) = engine.lock() {
+        match eng.toggle_pause() {
+            Ok(paused) => {
+                window.set_is_playing(!paused);
+                window.set_playback_icon(if paused { "▶" } else { "⏸" }.into());
+                if !paused && window.get_lyrics_lines().row_count() > 0 {
+                    window.set_lyrics_visible(true);
+                }
+            }
+            Err(e) => crate::applog_error!("Play/Pause toggle error: {e}"),
+        }
+    }
+}
+
+/// Queue-drawer loudness normalization: the Normalize toggle (per-track
+/// gain to −14 LUFS from stored measurements) and Measure (fills missing
+/// measurements for queued tracks in the background, then reloads).
+pub(crate) fn wire_queue_normalize(
+    window: &MainWindow,
+    app_state: &Arc<Mutex<AppState>>,
+    art_loader: &Arc<ArtLoader>,
+) {
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        window.on_toggle_queue_normalize(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let (enabled, measured, total) = {
+                let Ok(mut s) = state.lock() else { return };
+                s.queue_normalize = !s.queue_normalize;
+                let measured = s
+                    .manual_queue
+                    .iter()
+                    .filter(|p| {
+                        s.metadata
+                            .get(p.as_str())
+                            .and_then(|m| m.loudness_lufs)
+                            .is_some()
+                    })
+                    .count();
+                (s.queue_normalize, measured, s.manual_queue.len())
+            };
+            w.set_queue_normalize_enabled(enabled);
+            w.set_queue_normalize_status(
+                if enabled {
+                    format!(
+                        "Queue loudness normalization on: gain to −14 LUFS per track ({measured}/{total} measured — use “Measure queue” for the rest)."
+                    )
+                    .into()
+                } else {
+                    "Queue loudness normalization off.".into()
+                },
+            );
+        });
+    }
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        let cache = Arc::clone(art_loader);
+        window.on_measure_queue_loudness(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let (queue, missing): (Vec<String>, Vec<String>) = {
+                let Ok(s) = state.lock() else { return };
+                let missing = s
+                    .manual_queue
+                    .iter()
+                    .filter(|p| {
+                        s.metadata
+                            .get(p.as_str())
+                            .and_then(|m| m.loudness_lufs)
+                            .is_none()
+                    })
+                    .cloned()
+                    .collect();
+                (s.manual_queue.clone(), missing)
+            };
+            if queue.is_empty() {
+                w.set_queue_normalize_status("Queue is empty — nothing to measure.".into());
+                return;
+            }
+            if missing.is_empty() {
+                w.set_queue_normalize_status(
+                    format!(
+                        "All {} queued track(s) already have loudness measurements.",
+                        queue.len()
+                    )
+                    .into(),
+                );
+                return;
+            }
+            let total = missing.len();
+            w.set_queue_normalize_status(
+                format!("Measuring loudness for {total} queued track(s)…").into(),
+            );
+            let weak_bg = w.as_weak();
+            let state_bg = Arc::clone(&state);
+            let cache_bg = Arc::clone(&cache);
+            std::thread::spawn(move || {
+                let mut done = 0usize;
+                let mut failed = 0usize;
+                if let Ok(db) = crate::open_database() {
+                    for path in &missing {
+                        match lyrics_core::measure_loudness(std::path::Path::new(path)) {
+                            Ok(lufs) => {
+                                let _ = db.set_track_loudness(path, lufs);
+                                done += 1;
+                            }
+                            Err(_) => failed += 1,
+                        }
+                    }
+                }
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = weak_bg.upgrade() {
+                        crate::load_library_into_ui(&w, &state_bg, &cache_bg);
+                        w.set_queue_normalize_status(
+                            format!(
+                                "Measured {done} queued track(s) loudness{fails}.",
+                                fails = if failed > 0 {
+                                    format!(" ({failed} failed)")
+                                } else {
+                                    String::new()
+                                }
+                            )
+                            .into(),
+                        );
+                    }
+                });
+            });
+        });
+    }
+}
+
+/// Seek to a 0..1 fraction of the current track, shared by the main
+/// window and the floating mini-player's progress bar.
+pub(crate) fn seek_to_fraction(
+    window: &MainWindow,
+    app_state: &Arc<Mutex<AppState>>,
+    engine: &Arc<Mutex<RodioAudioEngine>>,
+    lyric_state: &Arc<Mutex<Vec<LrcLine>>>,
+    fraction: f32,
+) {
+    if let Ok(mut guard) = app_state.lock() {
+        guard.prepared_next_row = None;
+    }
+    let target_opt = if let Ok(mut eng) = engine.lock() {
+        if let Some(dur) = eng.duration_seconds() {
+            let target_pos = fraction as f64 * dur;
+            let _ = eng.seek(target_pos);
+            Some(target_pos)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if let Some(target_pos) = target_opt {
+        window.set_seek_position(fraction);
+        window.set_position_text(format_time(target_pos).into());
+        let offset_ms = window.get_lyrics_offset_ms() as i64;
+        let effective_pos = (target_pos + (offset_ms as f64 / 1000.0)).max(0.0);
+        if let Ok(lines) = lyric_state.lock() {
+            let active_idx = find_active_line_index(&lines, effective_pos);
+            window.set_active_line_index(active_idx);
+            if active_idx >= 0 {
+                if let Some(line) = lines.get(active_idx as usize) {
+                    if !line.words.is_empty() {
+                        let cur_word = find_active_word_index(&line.words, effective_pos);
+                        update_ui_words(window, &line.words, cur_word, effective_pos);
+                    } else if window.get_active_has_words() {
+                        window.set_active_has_words(false);
+                    }
+                } else if window.get_active_has_words() {
+                    window.set_active_has_words(false);
+                }
+            } else if window.get_active_has_words() {
+                window.set_active_has_words(false);
+            }
+        }
     }
 }
 
@@ -1478,19 +1734,8 @@ pub(crate) fn wire_transport_controls(
         let engine = Arc::clone(audio);
         let weak = window.as_weak();
         window.on_play_pause(move || {
-            if let Ok(mut eng) = engine.lock() {
-                match eng.toggle_pause() {
-                    Ok(paused) => {
-                        if let Some(w) = weak.upgrade() {
-                            w.set_is_playing(!paused);
-                            w.set_playback_icon(if paused { "▶" } else { "⏸" }.into());
-                            if !paused && w.get_lyrics_lines().row_count() > 0 {
-                                w.set_lyrics_visible(true);
-                            }
-                        }
-                    }
-                    Err(e) => crate::applog_error!("Play/Pause toggle error: {e}"),
-                }
+            if let Some(w) = weak.upgrade() {
+                toggle_play_pause(&w, &engine);
             }
         });
     }
@@ -1524,43 +1769,8 @@ pub(crate) fn wire_transport_controls(
         let state = Arc::clone(app_state);
         let weak = window.as_weak();
         window.on_seek(move |fraction| {
-            if let Ok(mut guard) = state.lock() {
-                guard.prepared_next_row = None;
-            }
-            let target_opt = if let Ok(mut eng) = engine.lock() {
-                if let Some(dur) = eng.duration_seconds() {
-                    let target_pos = fraction as f64 * dur;
-                    let _ = eng.seek(target_pos);
-                    Some(target_pos)
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-            if let (Some(target_pos), Some(w)) = (target_opt, weak.upgrade()) {
-                w.set_seek_position(fraction);
-                w.set_position_text(format_time(target_pos).into());
-                let offset_ms = w.get_lyrics_offset_ms() as i64;
-                let effective_pos = (target_pos + (offset_ms as f64 / 1000.0)).max(0.0);
-                if let Ok(lines) = lyrics.lock() {
-                    let active_idx = find_active_line_index(&lines, effective_pos);
-                    w.set_active_line_index(active_idx);
-                    if active_idx >= 0 {
-                        if let Some(line) = lines.get(active_idx as usize) {
-                            if !line.words.is_empty() {
-                                let cur_word = find_active_word_index(&line.words, effective_pos);
-                                update_ui_words(&w, &line.words, cur_word, effective_pos);
-                            } else if w.get_active_has_words() {
-                                w.set_active_has_words(false);
-                            }
-                        } else if w.get_active_has_words() {
-                            w.set_active_has_words(false);
-                        }
-                    } else if w.get_active_has_words() {
-                        w.set_active_has_words(false);
-                    }
-                }
+            if let Some(w) = weak.upgrade() {
+                seek_to_fraction(&w, &state, &engine, &lyrics, fraction);
             }
         });
     }
@@ -1989,6 +2199,8 @@ pub(crate) fn start_playback_timer(
         // Keep the desktop media widget and media-key router in step with the
         // player bar. It only talks to the session bus when something changed.
         crate::media_keys::sync_playback_state(&window);
+        // Floating mini-player mirrors the same state (no-op while hidden).
+        crate::mini_player::sync_mini_player(&window);
 
         let envelope = current_path.as_ref().and_then(|path| {
             let cache = timer_wf_cache.lock().ok()?;
@@ -2087,6 +2299,15 @@ pub(crate) fn wire_playback(
         art_loader,
         waveform_cache,
     );
+    wire_detail_playback(
+        window,
+        app_state,
+        audio,
+        lyric_state,
+        art_loader,
+        waveform_cache,
+    );
+    wire_queue_normalize(window, app_state, art_loader);
     start_playback_timer(
         window,
         app_state,

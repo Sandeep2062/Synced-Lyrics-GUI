@@ -302,6 +302,8 @@ pub(crate) fn apply_settings_to_ui(window: &MainWindow, settings: &AppSettings) 
     window.set_crossfade_label(crossfade_label(CROSSFADE_STEPS[crossfade_index as usize]).into());
     window.set_settings_prefer_word_sync(settings.prefer_word_sync);
     window.set_settings_replay_gain(settings.replay_gain_enabled);
+    window.set_show_translation(settings.show_translation);
+    window.set_settings_translation_lang(settings.translation_lang.clone().into());
     let sleep_index = sleep_timer_index(settings.sleep_timer_mins);
     window.set_sleep_timer_index(sleep_index);
     window.set_sleep_timer_mins(settings.sleep_timer_mins);
@@ -567,6 +569,16 @@ pub(crate) fn wire_settings_and_updates(window: &MainWindow) {
                 prefer_word_sync: w.get_settings_prefer_word_sync(),
                 sleep_timer_mins: w.get_sleep_timer_mins(),
                 replay_gain_enabled: w.get_settings_replay_gain(),
+                show_translation: w.get_show_translation(),
+                translation_lang: {
+                    let lang = w.get_settings_translation_lang().to_string();
+                    let lang = lang.trim().to_string();
+                    if lang.is_empty() {
+                        "es".to_string()
+                    } else {
+                        lang
+                    }
+                },
             };
             let status = match save_settings(&settings) {
                 Ok(()) => "Saved".to_string(),

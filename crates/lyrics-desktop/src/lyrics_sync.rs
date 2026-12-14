@@ -127,15 +127,24 @@ pub(crate) fn setup_lyrics_for_track(
         .ok()
         .filter(|contents| !contents.trim().is_empty())
         .or_else(|| lyrics_core::embedded_lyrics(std::path::Path::new(&track.audio_path)));
+    // Translation sidecar (timed `.trans.lrc` or plain text), aligned onto
+    // the original lines; shown under the active line when enabled.
+    let translation_lines =
+        lyrics_core::load_translation_lines(std::path::Path::new(&track.audio_path));
+    let has_translation = !translation_lines.is_empty();
+
     let has_lyrics = if let Some(contents) = contents_opt {
         let lines = parse_lines(&contents);
         let is_synced = lines.iter().any(|l| l.timestamp_seconds > 0.0);
         if is_synced {
+            let aligned = lyrics_core::align_translations(&lines, &translation_lines);
             let ui_lines: Vec<LyricLine> = lines
                 .iter()
-                .map(|l| LyricLine {
+                .enumerate()
+                .map(|(idx, l)| LyricLine {
                     timestamp: l.timestamp_seconds as f32,
                     text: l.text.clone().into(),
+                    translation: aligned.get(idx).cloned().unwrap_or_default().into(),
                 })
                 .collect();
             window.set_lyrics_lines(ModelRc::new(VecModel::from(ui_lines)));
@@ -170,7 +179,16 @@ pub(crate) fn setup_lyrics_for_track(
             true
         } else if !contents.trim().is_empty() {
             window.set_lyrics_lines(ModelRc::new(VecModel::from(Vec::<LyricLine>::new())));
-            window.set_lyrics_plain_text(contents.into());
+            // Plain lyrics have no per-line UI; append the translation as a
+            // labelled block so it still shows under the originals.
+            let plain_with_translation = if has_translation {
+                let aligned =
+                    lyrics_core::align_translations(&parse_lines(&contents), &translation_lines);
+                format!("{contents}\n\n— Translation —\n{}", aligned.join("\n"))
+            } else {
+                contents.clone()
+            };
+            window.set_lyrics_plain_text(plain_with_translation.into());
             window.set_lyrics_status("plain".into());
             if let Ok(mut ls) = lyric_state.lock() {
                 ls.clear();
@@ -208,6 +226,7 @@ pub(crate) fn setup_lyrics_for_track(
     window.set_active_words_row1(ModelRc::new(VecModel::from(Vec::<LyricWord>::new())));
     window.set_active_words_row2(ModelRc::new(VecModel::from(Vec::<LyricWord>::new())));
     window.set_has_lyrics(has_lyrics);
+    window.set_lyrics_has_translation(has_translation);
 
     if has_lyrics {
         window.set_lyrics_visible(true);
@@ -265,6 +284,7 @@ fn write_offset_to_file(
                 .map(|l| LyricLine {
                     timestamp: l.timestamp_seconds as f32,
                     text: l.text.clone().into(),
+                    translation: "".into(),
                 })
                 .collect();
             window.set_lyrics_lines(ModelRc::new(VecModel::from(ui_lines)));
