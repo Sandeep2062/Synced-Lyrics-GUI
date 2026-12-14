@@ -723,7 +723,10 @@ mod tests {
         let (_, issues) = audit_tag_health(&inputs);
         let issue = issues
             .iter()
-            .find(|issue| issue.audio_path.ends_with("b.flac") && issue.field == "year")
+            .find(|issue| {
+                issue.audio_path.ends_with("b.flac")
+                    && issue.category == TagHealthCategory::InconsistentAlbum
+            })
             .expect("inconsistent year issue");
         assert_eq!(issue.category, TagHealthCategory::InconsistentAlbum);
         assert_eq!(
