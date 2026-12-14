@@ -330,6 +330,7 @@ pub(crate) fn worst_case_tracks(count: usize) -> Vec<TrackData> {
                 loudness_lufs: 0.0,
                 has_loudness: false,
                 play_count: 0,
+                rating: 0,
             }
         })
         .collect()
@@ -2431,6 +2432,7 @@ mod tests {
                     loudness_lufs: 0.0,
                     has_loudness: false,
                     play_count: 0,
+                    rating: 0,
                 },
             )
             .collect()
