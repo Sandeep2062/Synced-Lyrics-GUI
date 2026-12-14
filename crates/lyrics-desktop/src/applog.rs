@@ -3,8 +3,9 @@
 //! The GUI is usually launched from the desktop menu, where stderr goes
 //! nowhere — so `eprintln!` diagnostics (scan failures, playback errors,
 //! watcher problems) vanished. This module appends timestamped lines to
-//! `app.log` in the app data directory, rotated once at startup when it
-//! grows past 10 MB (previous file kept as `app.log.bak`).
+//! `app.log` in the app data directory, capped at 2 MB with mid-session
+//! rotation (previous file kept as `app.log.bak`), so logging can never
+//! grow large enough to matter.
 //!
 //! Level control: `RUST_LOG` env var, understood forms are the simple
 //! level words (`error`/`warn`/`info`/`debug`/`trace`/`off`), optionally
@@ -21,9 +22,15 @@ pub(crate) const WARN: u8 = 2;
 pub(crate) const INFO: u8 = 3;
 pub(crate) const DEBUG: u8 = 4;
 
-const MAX_BYTES: u64 = 10 * 1024 * 1024;
+const MAX_BYTES: u64 = 2 * 1024 * 1024;
 
-static LOG_FILE: OnceLock<Mutex<File>> = OnceLock::new();
+struct LogState {
+    file: Option<File>,
+    bytes: u64,
+    path: std::path::PathBuf,
+}
+
+static LOG_FILE: OnceLock<Mutex<LogState>> = OnceLock::new();
 static MAX_LEVEL: OnceLock<u8> = OnceLock::new();
 
 fn level_name(level: u8) -> &'static str {
@@ -68,15 +75,19 @@ pub(crate) fn init() {
         return;
     }
     let path = dir.join("app.log");
-    if let Ok(meta) = std::fs::metadata(&path) {
-        if meta.len() > MAX_BYTES {
-            let backup = dir.join("app.log.bak");
-            let _ = std::fs::remove_file(&backup);
-            let _ = std::fs::rename(&path, &backup);
-        }
+    let mut bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    if bytes > MAX_BYTES {
+        let backup = dir.join("app.log.bak");
+        let _ = std::fs::remove_file(&backup);
+        let _ = std::fs::rename(&path, &backup);
+        bytes = 0;
     }
     if let Ok(file) = OpenOptions::new().create(true).append(true).open(&path) {
-        let _ = LOG_FILE.set(Mutex::new(file));
+        let _ = LOG_FILE.set(Mutex::new(LogState {
+            file: Some(file),
+            bytes,
+            path,
+        }));
     }
 }
 
@@ -85,7 +96,7 @@ pub(crate) fn write(level: u8, target: &str, message: &str) {
     if max == 0 || level > max {
         return;
     }
-    let Some(file) = LOG_FILE.get() else {
+    let Some(state) = LOG_FILE.get() else {
         return;
     };
     let line = format!(
@@ -95,9 +106,27 @@ pub(crate) fn write(level: u8, target: &str, message: &str) {
         target,
         message
     );
-    if let Ok(mut file) = file.lock() {
-        let _ = file.write_all(line.as_bytes());
-        let _ = file.flush();
+    if let Ok(mut state) = state.lock() {
+        // Rotate mid-session too (closing the handle first so the rename
+        // works on Windows), keeping one previous file. No per-write
+        // flush: `File` writes go straight to the OS.
+        if state.bytes + line.len() as u64 > MAX_BYTES {
+            state.file = None;
+            let backup = state.path.with_extension("log.bak");
+            let _ = std::fs::remove_file(&backup);
+            let _ = std::fs::rename(&state.path, &backup);
+            state.file = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&state.path)
+                .ok();
+            state.bytes = 0;
+        }
+        if let Some(file) = state.file.as_mut() {
+            if file.write_all(line.as_bytes()).is_ok() {
+                state.bytes += line.len() as u64;
+            }
+        }
     }
 }
 

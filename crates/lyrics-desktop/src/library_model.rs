@@ -839,6 +839,44 @@ pub(crate) fn publish_filtered_tracks(window: &MainWindow, state: &AppState, loa
     window.set_tracks_summary(summary_text.into());
 }
 
+/// Refresh individual rows of the window's track model from the cached
+/// `UiLibrary` rows, without replacing the whole model. Used after
+/// selection/favorite flips so clicking a row (or hearting it) does not
+/// reset the scroll position or re-render the entire list.
+pub(crate) fn patch_track_rows_in_place(window: &MainWindow, paths: &[String]) {
+    if paths.is_empty() {
+        return;
+    }
+    let updated: Vec<Option<TrackData>> = paths
+        .iter()
+        .map(|path| {
+            UI_LIBRARY.with(|lib| {
+                let lib = lib.borrow();
+                lib.path_to_index
+                    .get(path)
+                    .and_then(|&idx| lib.tracks.get(idx).cloned())
+            })
+        })
+        .collect();
+    let model = window.get_tracks();
+    let Some(vec_model) = model.as_any().downcast_ref::<VecModel<TrackData>>() else {
+        return;
+    };
+    for (path, row_data) in paths.iter().zip(updated) {
+        let Some(row_data) = row_data else { continue };
+        for idx in 0..vec_model.row_count() {
+            let matches = vec_model
+                .row_data(idx)
+                .map(|row| row.path.as_str() == path.as_str())
+                .unwrap_or(false);
+            if matches {
+                vec_model.set_row_data(idx, row_data);
+                break;
+            }
+        }
+    }
+}
+
 /// Flip one track's favorite state everywhere it is visible: the in-memory
 /// set, the database (on a worker thread), the row model, the player bar's
 /// heart, and — when the Favorites filter is active — the filtered list.
@@ -872,16 +910,23 @@ fn apply_favorite_toggle(
     if window.get_playing_path().as_str() == path {
         window.set_current_is_favorite(favorite);
     }
-    if let Ok(mut guard) = state.lock() {
-        let (sort_mode, sort_ascending) = (guard.sort_mode, guard.sort_ascending);
-        let search_text = window.get_search_text();
-        guard.rebuild_filter(
-            search_text.as_str(),
-            window.get_status_filter(),
-            sort_mode,
-            sort_ascending,
-        );
-        publish_filtered_tracks(window, &guard, art_loader);
+    // Only the Favorites filter (index 5) changes membership when a
+    // favorite flips; every other view just needs the one row refreshed.
+    // A full republish on every heart click reset the scroll position.
+    if window.get_status_filter() == 5 {
+        if let Ok(mut guard) = state.lock() {
+            let (sort_mode, sort_ascending) = (guard.sort_mode, guard.sort_ascending);
+            let search_text = window.get_search_text();
+            guard.rebuild_filter(
+                search_text.as_str(),
+                window.get_status_filter(),
+                sort_mode,
+                sort_ascending,
+            );
+            publish_filtered_tracks(window, &guard, art_loader);
+        }
+    } else {
+        patch_track_rows_in_place(window, &[path.to_string()]);
     }
     favorite
 }

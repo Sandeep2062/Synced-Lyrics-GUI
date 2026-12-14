@@ -124,6 +124,7 @@ impl TestHarness {
             &waveform_cache,
         );
         crate::library_model::wire_search_and_filters(&window, &app_state, &art_loader);
+        crate::library_model::wire_favorites(&window, &app_state, &art_loader);
         crate::lyrics_sync::wire_lyrics_sync(
             &window,
             &app_state,
@@ -273,6 +274,9 @@ fn test_all_headless_features() {
 
     eprintln!("Running test_lyrics_editor_workflow...");
     run_test_lyrics_editor_workflow();
+
+    eprintln!("Running test_favorite_heart_workflow...");
+    run_test_favorite_heart_workflow();
 
     eprintln!("Running test_delete_lyrics...");
     run_test_delete_lyrics();
@@ -1572,6 +1576,104 @@ fn run_test_scoped_batch_from_album_and_artist() {
     );
     assert_eq!(h.window.get_batch_total_count(), 1);
     h.window.invoke_batch_close();
+}
+
+/// The player-bar heart must follow the playing track: favoriting the
+/// playing song lights it (from the row action too), switching to another
+/// song clears it, switching back restores it, and unfavoriting the
+/// playing song clears it again. Regression coverage for the heart staying
+/// lit for every song after one favorite.
+fn run_test_favorite_heart_workflow() {
+    let h = TestHarness::new("favorite-heart");
+    let root = h.temp_dir.join("library");
+    std::fs::create_dir_all(&root).unwrap();
+
+    let mk_track = |file: &str, title: &str| {
+        let audio = root.join(file);
+        write_test_wav(&audio, 8000, 1, 6.0);
+        Track {
+            audio_path: audio.to_str().unwrap().into(),
+            lrc_path: audio.with_extension("lrc").to_str().unwrap().into(),
+            artist: "Heart Artist".into(),
+            title: title.into(),
+            album: "Heart Album".into(),
+            duration_seconds: Some(6.0),
+            status: LyricsStatus::Synced,
+            mtime: None,
+            last_checked: None,
+            suspicious_reason: None,
+            lyrics_offset_ms: 0,
+            audit_approved: false,
+        }
+    };
+    let track_a = mk_track("a.wav", "Heart A");
+    let track_b = mk_track("b.wav", "Heart B");
+    for t in [&track_a, &track_b] {
+        std::fs::write(&t.lrc_path, "[00:01.00]Line one\n[00:03.00]Line two").unwrap();
+    }
+
+    let db = open_database().unwrap();
+    db.add_directory(root.to_str().unwrap()).unwrap();
+    db.upsert_tracks(&[track_a.clone(), track_b.clone()])
+        .unwrap();
+    load_library_into_ui(&h.window, &h.app_state, &h.art_loader);
+
+    let row_of = |path: &str| {
+        (0..h.window.get_tracks().row_count())
+            .find(|&i| {
+                h.window
+                    .get_tracks()
+                    .row_data(i)
+                    .map(|row| row.path.as_str() == path)
+                    .unwrap_or(false)
+            })
+            .expect("track must be listed") as i32
+    };
+    let row_a = row_of(&track_a.audio_path);
+    let row_b = row_of(&track_b.audio_path);
+
+    h.window.invoke_play_track(row_a);
+    assert!(!h.window.get_current_is_favorite(), "A starts unfavorited");
+
+    h.window.invoke_toggle_favorite(row_a);
+    assert!(
+        h.window.get_current_is_favorite(),
+        "favoriting the playing song lights the bottom-bar heart"
+    );
+    assert!(
+        h.window
+            .get_tracks()
+            .row_data(row_a as usize)
+            .map(|row| row.is_favorite)
+            .unwrap_or(false),
+        "the favorited row shows its heart"
+    );
+
+    h.window.invoke_play_track(row_b);
+    assert!(
+        !h.window.get_current_is_favorite(),
+        "the heart must clear when another song plays"
+    );
+    assert!(
+        !h.window
+            .get_tracks()
+            .row_data(row_b as usize)
+            .map(|row| row.is_favorite)
+            .unwrap_or(false),
+        "the other row stays unfavorited"
+    );
+
+    h.window.invoke_play_track(row_a);
+    assert!(
+        h.window.get_current_is_favorite(),
+        "the heart returns when the favorited song plays again"
+    );
+
+    h.window.invoke_toggle_favorite(row_a);
+    assert!(
+        !h.window.get_current_is_favorite(),
+        "unfavoriting the playing song clears the bottom-bar heart"
+    );
 }
 
 /// Drives the Lyrics Editor end to end: both modes, every line action, the mode

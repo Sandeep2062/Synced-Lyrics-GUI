@@ -498,19 +498,26 @@ fn scan_folders(db: &LibraryDb, dirs: &[PathBuf], quiet: bool) -> Result<Vec<Tra
         db.add_directory(&root).map_err(|e| e.to_string())?;
         let result = scan_directory_incremental(&absolute, Some(&existing))
             .map_err(|e| format!("scan of {} failed: {e:?}", dir.display()))?;
-        if !result.changed_tracks.is_empty() {
-            db.upsert_scan(&result.changed_tracks, &result.metadata)
-                .map_err(|e| e.to_string())?;
-        }
+        db.upsert_scan(&result.changed_tracks, &result.metadata)
+            .map_err(|e| e.to_string())?;
+        let present: std::collections::HashSet<String> = result
+            .all_tracks
+            .iter()
+            .map(|t| t.audio_path.clone())
+            .collect();
+        let pruned = db
+            .prune_missing_tracks_under(&absolute, &present)
+            .map_err(|e| e.to_string())?;
         for track in &result.all_tracks {
             existing.insert(track.audio_path.clone(), track.clone());
         }
         if !quiet {
             println!(
-                "scanned {:<40} {} track(s), {} changed",
+                "scanned {:<40} {} track(s), {} changed, {} pruned",
                 dir.display(),
                 result.all_tracks.len(),
-                result.changed_tracks.len()
+                result.changed_tracks.len(),
+                pruned
             );
         }
         scanned.extend(result.all_tracks);
