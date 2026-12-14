@@ -7,6 +7,7 @@ use lyrics_core::{
     LyricsStatus, Track,
 };
 use slint::{ComponentHandle, ModelRc, VecModel};
+use std::cell::Cell;
 use std::fs;
 use std::sync::{Arc, Mutex};
 
@@ -67,6 +68,18 @@ pub(crate) fn update_ui_words(
     window.set_active_words_row2(ModelRc::new(VecModel::from(row2_words)));
 }
 
+thread_local! {
+    /// Last `(line, word)` pair pushed to the word-karaoke rows. The 33 ms
+    /// playback tick used to rebuild both word-row models every tick even
+    /// when the sung word had not changed — that churn made the lyrics bar
+    /// sluggish on word-timed tracks. UI-thread only.
+    static LAST_WORD_SYNC: Cell<(i32, i32)> = const { Cell::new((-1, -1)) };
+}
+
+fn reset_word_sync_cache() {
+    LAST_WORD_SYNC.with(|c| c.set((-1, -1)));
+}
+
 pub(crate) fn sync_lyrics_to_position(window: &MainWindow, lines: &[LrcLine], position: f64) {
     let offset_ms = window.get_lyrics_offset_ms() as i64;
     let effective_position = (position + (offset_ms as f64 / 1000.0)).max(0.0);
@@ -80,7 +93,11 @@ pub(crate) fn sync_lyrics_to_position(window: &MainWindow, lines: &[LrcLine], po
         if let Some(line) = lines.get(active_idx as usize) {
             if !line.words.is_empty() {
                 let cur_word_idx = find_active_word_index(&line.words, effective_position);
-                update_ui_words(window, &line.words, cur_word_idx, effective_position);
+                let key = (active_idx, cur_word_idx);
+                if LAST_WORD_SYNC.with(|c| c.get()) != key {
+                    LAST_WORD_SYNC.with(|c| c.set(key));
+                    update_ui_words(window, &line.words, cur_word_idx, effective_position);
+                }
             } else if window.get_active_has_words() {
                 window.set_active_has_words(false);
             }
@@ -186,6 +203,7 @@ pub(crate) fn setup_lyrics_for_track(
     window.set_lyrics_is_identifying(false);
     window.set_lyrics_offset_ms(track.lyrics_offset_ms as i32);
     window.set_lyrics_offset_save_status("".into());
+    reset_word_sync_cache();
     window.set_active_has_words(false);
     window.set_active_words_row1(ModelRc::new(VecModel::from(Vec::<LyricWord>::new())));
     window.set_active_words_row2(ModelRc::new(VecModel::from(Vec::<LyricWord>::new())));

@@ -12,7 +12,9 @@ use lyrics_core::{
 };
 use rodio::Source;
 use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -391,20 +393,41 @@ pub(crate) fn write_waveform_bars(model: &VecModel<f32>, values: &[f32]) {
     }
 }
 
-/// The bars to draw for `progress` (0..1) through the track.
+/// The bars to draw for `progress` (0..1) through the track. Used by
+/// tests; production goes through `reactive_bars_from_base` with a cached
+/// downsampled base.
+#[allow(dead_code)]
 pub(crate) fn reactive_bars(
     envelope: &[f32],
     progress: f32,
     level: f32,
     playing: bool,
 ) -> Vec<f32> {
-    let mut bars = envelope_bars(envelope, WAVEFORM_BARS);
+    reactive_bars_from_base(
+        &envelope_bars(envelope, WAVEFORM_BARS),
+        progress,
+        level,
+        playing,
+    )
+}
+
+/// Pulses applied to already-downsampled `base` bars. The 33 ms playback
+/// timer computes the base once per envelope and only re-blends the pulse
+/// per tick, instead of re-downsampling 1,500 buckets every frame.
+pub(crate) fn reactive_bars_from_base(
+    base: &[f32],
+    progress: f32,
+    level: f32,
+    playing: bool,
+) -> Vec<f32> {
+    let mut bars = base.to_vec();
     if !playing || level < 0.01 {
         return bars;
     }
+    let count = bars.len().max(1) as f32;
 
     for (index, bar) in bars.iter_mut().enumerate() {
-        let fraction = (index as f32 + 0.5) / WAVEFORM_BARS as f32;
+        let fraction = (index as f32 + 0.5) / count;
         let base = *bar;
 
         let dist = (progress - fraction).abs();
@@ -431,6 +454,34 @@ pub(crate) fn compute_audio_waveform(audio_path: &str) -> Vec<f32> {
     })
 }
 
+/// Generation of the latest cold-start request. A worker whose generation
+/// no longer matches must not touch the engine or the UI (the user skipped).
+static PLAY_GEN: AtomicU64 = AtomicU64::new(0);
+/// A cold start is probing/decoding on a worker thread. The position timer
+/// must not mistake the sink-less gap for a finished track.
+static PLAY_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+thread_local! {
+    /// Consecutive cold-start failures auto-skipped on the UI thread.
+    static SKIP_ATTEMPTS: Cell<u32> = const { Cell::new(0) };
+}
+
+fn audio_file_exists(path: &str) -> bool {
+    std::path::Path::new(path).is_file()
+}
+
+/// A prepared cold-start sink waiting for the UI thread to install it.
+struct ColdStart {
+    sink: rodio::Sink,
+    live_level: audio_source::LiveLevel,
+    duration: Option<f64>,
+}
+
+/// Cold-start results queued by worker threads. The engine itself is not
+/// Send (cpal stream), so workers only handle the cloned output handle
+/// plus file probing; the position timer (UI thread) drains this queue,
+/// drops stale generations, and installs the current one.
+static COLD_RESULTS: Mutex<Vec<(u64, Result<ColdStart, String>)>> = Mutex::new(Vec::new());
+
 // ---------------------------------------------------------------------------
 // Track setup & waveform loading
 // ---------------------------------------------------------------------------
@@ -442,7 +493,7 @@ pub(crate) fn setup_track_for_playback(
     app_state: &Arc<Mutex<AppState>>,
     engine: &Arc<Mutex<RodioAudioEngine>>,
     lyric_state: &Arc<Mutex<Vec<LrcLine>>>,
-    art_loader: &ArtLoader,
+    art_loader: &Arc<ArtLoader>,
     waveform_cache: &WaveformCacheMap,
     auto_play: bool,
 ) {
@@ -541,20 +592,90 @@ pub(crate) fn setup_track_for_playback(
     };
 
     let mut played_ok = false;
-    if let Ok(mut eng) = engine.lock() {
+    // Peek before touching current_path: after adoption the flag means
+    // "the prepared sink is already sounding this exact track".
+    let adopted = {
+        let eng = engine.lock_ignore_poison();
+        eng.just_adopted && eng.current_path.as_deref() == Some(track.audio_path.as_str())
+    };
+    {
+        let mut eng = engine.lock_ignore_poison();
         eng.current_path = Some(track.audio_path.clone());
-        if auto_play {
-            if let Err(e) = eng.play(&track.audio_path) {
-                crate::applog_error!("Audio playback error: {e}");
-            } else {
-                played_ok = true;
-                if let Some(volume) = replaygain_volume {
-                    eng.set_volume(volume);
+    }
+    if auto_play && adopted {
+        // Gapless handoff: `play()` short-circuits instead of restarting
+        // the already-sounding prepared sink.
+        if let Ok(mut eng) = engine.lock() {
+            match eng.play(&track.audio_path) {
+                Ok(()) => {
+                    played_ok = true;
+                    if let Some(volume) = replaygain_volume {
+                        eng.set_volume(volume);
+                    }
+                    window.set_is_playing(true);
+                    window.set_playback_icon("⏸".into());
+                    SKIP_ATTEMPTS.with(|c| c.set(0));
                 }
-                window.set_is_playing(true);
-                window.set_playback_icon("⏸".into());
+                Err(e) => {
+                    crate::applog_error!("Audio playback error: {e}");
+                    window.set_is_playing(false);
+                    window.set_playback_icon("▶".into());
+                }
             }
         }
+    } else if auto_play {
+        // Cold start off the UI thread: probing/decoding the file used to
+        // freeze the window for its duration (the track-change shutter).
+        // The engine/stream is not Send, so the worker only takes the
+        // cloned output handle (obtained here, on the UI thread), probes
+        // the file, and builds a sink; results queue in COLD_RESULTS and
+        // the position timer installs them (generation-checked).
+        let handle_params = {
+            let mut eng = engine.lock_ignore_poison();
+            eng.ensure_handle().ok().map(|h| (h, eng.volume, eng.speed))
+        };
+        match handle_params {
+            Some((handle, volume0, speed0)) => {
+                let gen = PLAY_GEN.fetch_add(1, Ordering::Relaxed) + 1;
+                PLAY_IN_FLIGHT.store(true, Ordering::Relaxed);
+                window.set_is_playing(false);
+                window.set_playback_icon("▶".into());
+                let path_thread = track.audio_path.clone();
+                thread::spawn(move || {
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let source =
+                            audio_source::FileSource::open(std::path::Path::new(&path_thread))?;
+                        let decoded_duration = source.total_duration().map(|d| d.as_secs_f64());
+                        let live = audio_source::LiveLevel::new();
+                        let captured = audio_source::LevelCapture::new(source, live.clone());
+                        let sink = rodio::Sink::try_new(&handle)
+                            .map_err(|e| format!("Sink error: {e}"))?;
+                        sink.set_volume(volume0);
+                        sink.set_speed(speed0);
+                        sink.append(captured);
+                        Ok(ColdStart {
+                            sink,
+                            live_level: live,
+                            duration: RodioAudioEngine::read_duration(&path_thread)
+                                .or(decoded_duration),
+                        })
+                    }))
+                    .unwrap_or_else(|_| Err("audio worker panicked".to_string()));
+                    COLD_RESULTS.lock_ignore_poison().push((gen, result));
+                });
+            }
+            None => {
+                crate::applog_error!("Audio playback error: no output device");
+                window.set_is_playing(false);
+                window.set_playback_icon("▶".into());
+                window.set_lyrics_action_status("Audio output unavailable.".into());
+                window.set_lyrics_action_is_error(true);
+            }
+        }
+    } else {
+        // Loading paused invalidates any cold start still in flight.
+        PLAY_GEN.fetch_add(1, Ordering::Relaxed);
+        PLAY_IN_FLIGHT.store(false, Ordering::Relaxed);
     }
 
     if auto_play && played_ok {
@@ -728,7 +849,7 @@ pub(crate) fn prefetch_next_track(
             .and_then(|&idx| s.all_tracks.get(idx))
             .cloned()
     };
-    if let Some(track) = next_track {
+    if let Some(track) = next_track.filter(|t| audio_file_exists(&t.audio_path)) {
         prefetch_track_waveform(&track, waveform_cache);
     }
 }
@@ -750,15 +871,24 @@ fn take_manual_queue_track(state: &mut AppState) -> Option<Track> {
             .iter()
             .position(|t| same_audio_path(&t.audio_path, &path))
         {
-            match state
-                .filtered_tracks
-                .iter()
-                .position(|&filtered_idx| filtered_idx == idx)
-            {
-                Some(row) => state.current_filtered_row = Some(row),
-                None => state.current_filtered_row = None,
+            if let Some(track) = state.all_tracks.get(idx).cloned() {
+                if !audio_file_exists(&track.audio_path) {
+                    crate::applog_warn!(
+                        "Skipping queued track whose file is missing: {}",
+                        track.audio_path
+                    );
+                    continue;
+                }
+                match state
+                    .filtered_tracks
+                    .iter()
+                    .position(|&filtered_idx| filtered_idx == idx)
+                {
+                    Some(row) => state.current_filtered_row = Some(row),
+                    None => state.current_filtered_row = None,
+                }
+                return Some(track);
             }
-            return state.all_tracks.get(idx).cloned();
         }
     }
     None
@@ -769,7 +899,7 @@ pub(crate) fn play_next_track(
     app_state: &Arc<Mutex<AppState>>,
     engine: &Arc<Mutex<RodioAudioEngine>>,
     lyric_state: &Arc<Mutex<Vec<LrcLine>>>,
-    art_loader: &ArtLoader,
+    art_loader: &Arc<ArtLoader>,
     waveform_cache: &WaveformCacheMap,
     is_auto_advance: bool,
 ) {
@@ -798,7 +928,10 @@ pub(crate) fn play_next_track(
                 s.prepared_next_row = None;
                 None
             };
-            let next_row = prepared_row.or_else(|| {
+            // Skip rows whose audio file vanished from disk (deleted albums
+            // linger as DB rows until the next scan prunes them): landing on
+            // one used to stall playback with a dead sink.
+            let mut candidate = prepared_row.or_else(|| {
                 next_queue_index(
                     s.current_filtered_row,
                     total,
@@ -808,16 +941,37 @@ pub(crate) fn play_next_track(
                     shuffle_seed(),
                 )
             });
-            match next_row {
-                Some(next_row) => {
-                    s.current_filtered_row = Some(next_row);
-                    s.filtered_tracks
-                        .get(next_row)
-                        .and_then(|&idx| s.all_tracks.get(idx))
-                        .cloned()
+            let mut steps = 0usize;
+            let mut found = None;
+            while let Some(row) = candidate {
+                let track = s
+                    .filtered_tracks
+                    .get(row)
+                    .and_then(|&idx| s.all_tracks.get(idx))
+                    .cloned();
+                match track {
+                    Some(t) if audio_file_exists(&t.audio_path) => {
+                        s.current_filtered_row = Some(row);
+                        found = Some(t);
+                        break;
+                    }
+                    _ => {
+                        steps += 1;
+                        if steps > total {
+                            break;
+                        }
+                        candidate = next_queue_index(
+                            Some(row),
+                            total,
+                            repeat_mode,
+                            shuffle_enabled,
+                            is_auto_advance,
+                            shuffle_seed(),
+                        );
+                    }
                 }
-                None => None,
             }
+            found
         }
     };
 
@@ -862,7 +1016,7 @@ pub(crate) fn play_prev_track(
     app_state: &Arc<Mutex<AppState>>,
     engine: &Arc<Mutex<RodioAudioEngine>>,
     lyric_state: &Arc<Mutex<Vec<LrcLine>>>,
-    art_loader: &ArtLoader,
+    art_loader: &Arc<ArtLoader>,
     waveform_cache: &WaveformCacheMap,
 ) {
     let repeat_mode = window.get_repeat_mode();
@@ -873,21 +1027,45 @@ pub(crate) fn play_prev_track(
             Err(_) => return,
         };
         let total = s.filtered_tracks.len();
-        let Some(prev_row) = prev_queue_index(
+        let mut candidate = prev_queue_index(
             s.current_filtered_row,
             total,
             repeat_mode,
             shuffle_enabled,
             false,
             shuffle_seed(),
-        ) else {
-            return;
-        };
-        s.current_filtered_row = Some(prev_row);
-        s.filtered_tracks
-            .get(prev_row)
-            .and_then(|&idx| s.all_tracks.get(idx))
-            .cloned()
+        );
+        let mut steps = 0usize;
+        let mut found = None;
+        while let Some(row) = candidate {
+            let track = s
+                .filtered_tracks
+                .get(row)
+                .and_then(|&idx| s.all_tracks.get(idx))
+                .cloned();
+            match track {
+                Some(t) if audio_file_exists(&t.audio_path) => {
+                    s.current_filtered_row = Some(row);
+                    found = Some(t);
+                    break;
+                }
+                _ => {
+                    steps += 1;
+                    if steps > total {
+                        break;
+                    }
+                    candidate = prev_queue_index(
+                        Some(row),
+                        total,
+                        repeat_mode,
+                        shuffle_enabled,
+                        false,
+                        shuffle_seed(),
+                    );
+                }
+            }
+        }
+        found
     };
 
     if let Some(track) = prev_track_opt {
@@ -912,7 +1090,7 @@ pub(crate) fn play_detail_row(
     state: &Arc<Mutex<AppState>>,
     engine: &Arc<Mutex<RodioAudioEngine>>,
     lyric_state: &Arc<Mutex<Vec<LrcLine>>>,
-    art_loader: &ArtLoader,
+    art_loader: &Arc<ArtLoader>,
     waveform_cache: &WaveformCacheMap,
     row_idx: i32,
     from_artist_view: bool,
@@ -1186,6 +1364,7 @@ pub(crate) fn wire_track_triggers(
             };
             // A plain click is also the multi-selection reset: batch tag
             // editing starts from this track alone until Ctrl/Shift+click.
+            let old_selected = s.selected_paths.clone();
             s.selected_paths = HashSet::from([track.audio_path.clone()]);
             s.selection_anchor_path = Some(track.audio_path.clone());
             drop(s);
@@ -1194,9 +1373,17 @@ pub(crate) fn wire_track_triggers(
                 &track, &w, &state, &engine, &lyrics, &cache, &wf_cache, true,
             );
             prefetch_next_track(&state, &wf_cache);
-            if let Ok(s2) = state.lock() {
-                crate::publish_filtered_tracks(&w, &s2, &cache);
-            }
+            // Refresh only the rows whose selection flag flipped, in place:
+            // republishing the whole model on every click reset the scroll
+            // position and re-rendered thousands of rows (visible shutter).
+            crate::library_model::patch_ui_library_selection(&HashSet::from([track
+                .audio_path
+                .clone()]));
+            let changed: Vec<String> = old_selected
+                .symmetric_difference(&HashSet::from([track.audio_path.clone()]))
+                .cloned()
+                .collect();
+            crate::library_model::patch_track_rows_in_place(&w, &changed);
         });
     }
     {
@@ -1494,6 +1681,12 @@ pub(crate) fn start_playback_timer(
     let timer_window = window.as_weak();
     let mut level = 0.0f32;
     let mut level_path: Option<String> = None;
+    // Downsampled waveform bars, recomputed only when the envelope itself
+    // changes (the tick used to re-downsample 1,500 buckets 30×/second).
+    let mut cached_base_key: usize = 0;
+    let mut cached_base: Vec<f32> = Vec::new();
+    let mut last_bars: Option<Vec<f32>> = None;
+    let default_bars = default_waveform();
 
     let position_timer = Timer::default();
     position_timer.start(TimerMode::Repeated, Duration::from_millis(33), move || {
@@ -1540,6 +1733,75 @@ pub(crate) fn start_playback_timer(
                     &timer_wf_cache,
                     true,
                 );
+            }
+        }
+
+        // Install cold-start results queued by worker threads. Only the
+        // current generation counts; stale sinks are dropped (their audio
+        // was never started, so dropping them is silent).
+        let cold_results: Vec<(u64, Result<ColdStart, String>)> = {
+            let mut queue = COLD_RESULTS.lock_ignore_poison();
+            std::mem::take(&mut *queue)
+        };
+        for (gen, result) in cold_results {
+            if gen != PLAY_GEN.load(Ordering::Relaxed) {
+                continue;
+            }
+            PLAY_IN_FLIGHT.store(false, Ordering::Relaxed);
+            match result {
+                Ok(start) => {
+                    {
+                        let mut eng = timer_audio.lock_ignore_poison();
+                        eng.just_adopted = false;
+                        eng.stop();
+                        eng.live_level = start.live_level;
+                        eng.duration = start.duration;
+                        eng.sink = Some(start.sink);
+                        if let Some(sink) = eng.sink.as_ref() {
+                            sink.play();
+                        }
+                    }
+                    SKIP_ATTEMPTS.with(|c| c.set(0));
+                    window.set_is_playing(true);
+                    window.set_playback_icon("⏸".into());
+                    let played_path = window.get_playing_path().to_string();
+                    if !played_path.is_empty() {
+                        if let Ok(mut state) = timer_app_state.lock() {
+                            note_track_played(&mut state, &played_path);
+                        }
+                        thread::spawn(move || {
+                            if let Ok(db) = open_database() {
+                                let _ = db.record_play(&played_path);
+                            }
+                        });
+                    }
+                }
+                Err(e) => {
+                    crate::applog_error!("Audio playback error: {e}");
+                    window.set_is_playing(false);
+                    window.set_playback_icon("▶".into());
+                    let attempts = SKIP_ATTEMPTS.with(|c| {
+                        let n = c.get() + 1;
+                        c.set(n);
+                        n
+                    });
+                    if attempts <= 25 {
+                        play_next_track(
+                            &window,
+                            &timer_app_state,
+                            &timer_audio,
+                            &timer_lyrics,
+                            &timer_art_loader,
+                            &timer_wf_cache,
+                            true,
+                        );
+                    } else {
+                        window.set_lyrics_action_status(
+                            "Playback failed: file missing or undecodable.".into(),
+                        );
+                        window.set_lyrics_action_is_error(true);
+                    }
+                }
             }
         }
 
@@ -1626,8 +1888,12 @@ pub(crate) fn start_playback_timer(
                         resolved.ok().flatten()
                     };
                     if let Some(path) = prepared_path {
-                        if let Ok(mut eng) = timer_audio.lock() {
-                            eng.prepare_next(&path, fade_secs);
+                        if audio_file_exists(&path) {
+                            if let Ok(mut eng) = timer_audio.lock() {
+                                eng.prepare_next(&path, fade_secs);
+                            }
+                        } else if let Ok(mut s) = timer_app_state.lock() {
+                            s.prepared_next_row = None;
                         }
                     }
                 }
@@ -1670,6 +1936,31 @@ pub(crate) fn start_playback_timer(
         // the media list after the last track is unloaded.
         let Some(position) = position_opt else {
             crate::media_keys::sync_playback_state(&window);
+            // No sink while the player believes a track is playing: the
+            // cold start failed (or the file vanished) and its completion
+            // never advanced. Recover here instead of stalling forever on
+            // the dead track — but never while a cold start is in flight.
+            if !PLAY_IN_FLIGHT.load(Ordering::Relaxed) {
+                let was_playing = timer_app_state
+                    .lock()
+                    .map(|mut s| {
+                        let was = s.was_playing;
+                        s.was_playing = false;
+                        was
+                    })
+                    .unwrap_or(false);
+                if was_playing {
+                    play_next_track(
+                        &window,
+                        &timer_app_state,
+                        &timer_audio,
+                        &timer_lyrics,
+                        &timer_art_loader,
+                        &timer_wf_cache,
+                        true,
+                    );
+                }
+            }
             return;
         };
 
@@ -1703,11 +1994,15 @@ pub(crate) fn start_playback_timer(
             let cache = timer_wf_cache.lock().ok()?;
             cache.get(path).cloned()
         });
-        let default_env = default_waveform();
-        let env_slice = envelope
-            .as_deref()
-            .map(|v| v.as_slice())
-            .unwrap_or(&default_env);
+        let (base_key, env_slice): (usize, &[f32]) = match &envelope {
+            Some(arc) => (Arc::as_ptr(arc) as usize, arc.as_slice()),
+            None => (0, default_bars.as_slice()),
+        };
+        if base_key != cached_base_key {
+            cached_base = envelope_bars(env_slice, WAVEFORM_BARS);
+            cached_base_key = base_key;
+            last_bars = None;
+        }
         if level_path.as_deref() != current_path.as_deref() {
             level_path = current_path.clone();
             level = 0.0;
@@ -1715,7 +2010,13 @@ pub(crate) fn start_playback_timer(
         let target = if playing { raw_live_level } else { 0.0 };
         let rate = if target > level { 0.7 } else { 0.2 };
         level += (target - level) * rate;
-        set_waveform_bars(&window, &reactive_bars(env_slice, progress, level, playing));
+        let bars = reactive_bars_from_base(&cached_base, progress, level, playing);
+        // Paused with the level settled: the bars no longer change, so skip
+        // the model writes instead of churning 144 rows at 30 fps.
+        if playing || level >= 0.01 || last_bars.as_deref() != Some(bars.as_slice()) {
+            set_waveform_bars(&window, &bars);
+            last_bars = Some(bars);
+        }
 
         if let Ok(lines) = timer_lyrics.lock() {
             sync_lyrics_to_position(&window, &lines, position);

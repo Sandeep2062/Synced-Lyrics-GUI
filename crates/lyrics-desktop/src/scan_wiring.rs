@@ -3,6 +3,7 @@ use crate::library_model::{load_library_into_ui, open_database, AppState};
 use crate::MainWindow;
 use lyrics_core::{scan_directory_incremental, MutexExt};
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -31,8 +32,25 @@ pub(crate) fn spawn_startup_scan(
             for dir in &dirs {
                 if let Ok(res) = scan_directory_incremental(dir, Some(&existing_map)) {
                     if !res.changed_tracks.is_empty() {
-                        let _ = db.upsert_scan(&res.changed_tracks, &res.metadata);
                         any_changed = true;
+                    }
+                    // Metadata rows (file size, word-timings) are emitted for
+                    // every scanned track, changed or not — persist them all.
+                    let _ = db.upsert_scan(&res.changed_tracks, &res.metadata);
+                    let present: HashSet<String> = res
+                        .all_tracks
+                        .iter()
+                        .map(|t| t.audio_path.clone())
+                        .collect();
+                    match db.prune_missing_tracks_under(std::path::Path::new(dir), &present) {
+                        Ok(pruned) if pruned > 0 => {
+                            any_changed = true;
+                            crate::applog_info!("Pruned {pruned} missing track(s) under {dir}");
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            crate::applog_warn!("Could not prune missing tracks under {dir}: {e}")
+                        }
                     }
                 }
             }
@@ -104,10 +122,14 @@ pub(crate) fn wire_add_directory(
                 let existing_map = db.get_tracks_map().map_err(|e| e.to_string())?;
                 let res = scan_directory_incremental(&folder, Some(&existing_map))
                     .map_err(|e| format!("{e:?}"))?;
-                if !res.changed_tracks.is_empty() {
-                    db.upsert_scan(&res.changed_tracks, &res.metadata)
-                        .map_err(|e| e.to_string())?;
-                }
+                db.upsert_scan(&res.changed_tracks, &res.metadata)
+                    .map_err(|e| e.to_string())?;
+                let present: HashSet<String> = res
+                    .all_tracks
+                    .iter()
+                    .map(|t| t.audio_path.clone())
+                    .collect();
+                let _ = db.prune_missing_tracks_under(&folder, &present);
                 Ok(res.all_tracks.len())
             })();
             let scan_status = match &result {
@@ -217,8 +239,20 @@ pub(crate) fn wire_refresh(
                     },
                 );
 
-                if !res.changed_tracks.is_empty() {
-                    let _ = db.upsert_scan(&res.changed_tracks, &res.metadata);
+                let _ = db.upsert_scan(&res.changed_tracks, &res.metadata);
+                let present: HashSet<String> = res
+                    .all_tracks
+                    .iter()
+                    .map(|t| t.audio_path.clone())
+                    .collect();
+                for dir in &dirs {
+                    if let Ok(pruned) =
+                        db.prune_missing_tracks_under(std::path::Path::new(dir), &present)
+                    {
+                        if pruned > 0 {
+                            crate::applog_info!("Pruned {pruned} missing track(s) under {dir}");
+                        }
+                    }
                 }
                 Ok(res.all_tracks.len())
             })();
@@ -368,9 +402,13 @@ pub(crate) fn spawn_launch_import(
             let existing_map = db.get_tracks_map().map_err(|e| e.to_string())?;
             for dir in &dirs {
                 if let Ok(result) = scan_directory_incremental(dir, Some(&existing_map)) {
-                    if !result.changed_tracks.is_empty() {
-                        let _ = db.upsert_scan(&result.changed_tracks, &result.metadata);
-                    }
+                    let _ = db.upsert_scan(&result.changed_tracks, &result.metadata);
+                    let present: HashSet<String> = result
+                        .all_tracks
+                        .iter()
+                        .map(|t| t.audio_path.clone())
+                        .collect();
+                    let _ = db.prune_missing_tracks_under(std::path::Path::new(dir), &present);
                 }
             }
             Ok(())

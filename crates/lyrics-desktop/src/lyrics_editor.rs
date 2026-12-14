@@ -179,13 +179,48 @@ fn resume_main(audio: &Arc<Mutex<RodioAudioEngine>>) {
     }
 }
 
+/// Lyrics text the way the player shows it: sidecar `.lrc` (or same-stem
+/// `.txt`) first, embedded tag lyrics when no sidecar file exists. Reading
+/// by bytes + lossy UTF-8 keeps non-UTF-8 sidecars from opening blank.
+/// Returns the text plus the first non-NotFound read error, if any.
+fn resolve_editor_contents(track: &Track) -> (String, Option<String>) {
+    let mut first_error: Option<String> = None;
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if !track.lrc_path.trim().is_empty() {
+        candidates.push(std::path::PathBuf::from(&track.lrc_path));
+    }
+    let audio = std::path::Path::new(&track.audio_path);
+    candidates.push(audio.with_extension("lrc"));
+    candidates.push(audio.with_extension("txt"));
+    for candidate in candidates {
+        match std::fs::read(&candidate) {
+            Ok(bytes) => {
+                let text = String::from_utf8_lossy(&bytes).into_owned();
+                if !text.trim().is_empty() {
+                    return (text, None);
+                }
+            }
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                if first_error.is_none() {
+                    first_error = Some(format!("{}: {e}", candidate.display()));
+                }
+            }
+            Err(_) => {}
+        }
+    }
+    match lyrics_core::embedded_lyrics(audio) {
+        Some(text) if !text.trim().is_empty() => (text, None),
+        _ => (String::new(), first_error),
+    }
+}
+
 pub(crate) fn open_editor_for_track(
     window: &MainWindow,
     track: Track,
     audio: &Arc<Mutex<RodioAudioEngine>>,
     session: &Arc<Mutex<EditorSession>>,
 ) {
-    let raw_lyrics = std::fs::read_to_string(&track.lrc_path).unwrap_or_default();
+    let (raw_lyrics, read_error) = resolve_editor_contents(&track);
     let has_sync = is_synced(&raw_lyrics);
     let parsed_lines = if has_sync {
         parse_lines(&raw_lyrics)
@@ -242,8 +277,19 @@ pub(crate) fn open_editor_for_track(
     window.set_editor_total_duration(duration as f32);
     window.set_editor_is_playing(false);
     window.set_editor_is_dirty(false);
-    window.set_editor_status_message(SharedString::new());
-    window.set_editor_status_is_error(false);
+    if let Some(error) = read_error {
+        window.set_editor_status_is_error(true);
+        window
+            .set_editor_status_message(format!("Could not read the lyrics file ({error}).").into());
+    } else if raw_lyrics.trim().is_empty() {
+        window.set_editor_status_is_error(false);
+        window.set_editor_status_message(
+            "No lyrics found yet — add text and Save to create the .lrc file.".into(),
+        );
+    } else {
+        window.set_editor_status_is_error(false);
+        window.set_editor_status_message(SharedString::new());
+    }
     window.set_editor_active_line_index(-1);
     window.set_editor_open(true);
 }
@@ -821,6 +867,11 @@ pub(crate) fn wire_lyrics_editor(
                 w.set_editor_status_message("No track loaded to save.".into());
                 return;
             };
+            if !std::path::Path::new(&track.audio_path).is_file() {
+                w.set_editor_status_is_error(true);
+                w.set_editor_status_message("Audio file is missing — lyrics not saved.".into());
+                return;
+            }
             // Tracks imported without a sidecar still need somewhere to write.
             let derived_lrc_path = track.lrc_path.trim().is_empty();
             if derived_lrc_path {

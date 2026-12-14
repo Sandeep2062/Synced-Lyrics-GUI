@@ -3,6 +3,7 @@ use crate::library_model::{load_library_into_ui, open_database, AppState};
 use crate::MainWindow;
 use notify::{RecursiveMode, Watcher};
 use slint::ComponentHandle;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
@@ -44,8 +45,16 @@ fn scan_all_directories() -> bool {
     let mut any_changed = false;
     for dir in &dirs {
         if let Ok(result) = lyrics_core::scan_directory_incremental(dir, Some(&existing_map)) {
-            if !result.changed_tracks.is_empty() {
-                let _ = db.upsert_scan(&result.changed_tracks, &result.metadata);
+            let _ = db.upsert_scan(&result.changed_tracks, &result.metadata);
+            let present: HashSet<String> = result
+                .all_tracks
+                .iter()
+                .map(|t| t.audio_path.clone())
+                .collect();
+            let pruned = db
+                .prune_missing_tracks_under(std::path::Path::new(dir), &present)
+                .unwrap_or(0);
+            if !result.changed_tracks.is_empty() || pruned > 0 {
                 any_changed = true;
             }
         }

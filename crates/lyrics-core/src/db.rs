@@ -305,8 +305,41 @@ impl LibraryDb {
                 "DELETE FROM queue_items WHERE audio_path = ?1",
                 params![path],
             );
+            let _ = self
+                .connection
+                .execute("DELETE FROM favorites WHERE audio_path = ?1", params![path]);
         }
         Ok(())
+    }
+
+    /// Delete stored tracks under `root` that a just-completed scan did not
+    /// find (`present` holds every audio path the scan saw). Files deleted
+    /// or moved on disk otherwise linger as ghost rows forever: they show
+    /// in the library, fail to play ("No such file or directory"), and stall
+    /// auto-advance. Only called after a *successful* scan of `root`, so an
+    /// unmounted drive (scan error) never prunes its tracks. Returns how
+    /// many tracks were removed.
+    pub fn prune_missing_tracks_under(
+        &self,
+        root: &Path,
+        present: &std::collections::HashSet<String>,
+    ) -> Result<usize, RepositoryError> {
+        let stored: Vec<String> = {
+            let mut statement = self.connection.prepare("SELECT audio_path FROM tracks")?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            let mut paths = Vec::new();
+            for row in rows {
+                paths.push(row?);
+            }
+            paths
+        };
+        let missing: Vec<String> = stored
+            .into_iter()
+            .filter(|path| Path::new(path).starts_with(root) && !present.contains(path))
+            .collect();
+        let count = missing.len();
+        self.delete_tracks(&missing)?;
+        Ok(count)
     }
 
     pub fn update_last_checked(&self, audio_path: &str) -> Result<(), RepositoryError> {
@@ -1505,6 +1538,53 @@ fn parse_status(status: &str) -> LyricsStatus {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prune_missing_tracks_under_removes_only_vanished_paths() {
+        let database = LibraryDb::open_in_memory().unwrap();
+        let mk = |audio_path: &str| Track {
+            audio_path: audio_path.to_string(),
+            lrc_path: Path::new(audio_path)
+                .with_extension("lrc")
+                .to_string_lossy()
+                .into_owned(),
+            artist: "Artist".to_string(),
+            title: "Song".to_string(),
+            album: "Album".to_string(),
+            duration_seconds: Some(180.0),
+            status: LyricsStatus::Synced,
+            mtime: None,
+            last_checked: None,
+            suspicious_reason: None,
+            lyrics_offset_ms: 0,
+            audit_approved: false,
+        };
+        database
+            .upsert_tracks(&[mk("/music/A.mp3"), mk("/music/B.mp3"), mk("/other/C.mp3")])
+            .unwrap();
+        database.set_favorite("/music/B.mp3", true).unwrap();
+
+        let present: std::collections::HashSet<String> =
+            ["/music/A.mp3".to_string()].into_iter().collect();
+        let pruned = database
+            .prune_missing_tracks_under(Path::new("/music"), &present)
+            .unwrap();
+
+        assert_eq!(pruned, 1);
+        assert!(database.track("/music/A.mp3").unwrap().is_some());
+        assert!(database.track("/music/B.mp3").unwrap().is_none());
+        assert!(
+            database.track("/other/C.mp3").unwrap().is_some(),
+            "tracks under other roots are untouched"
+        );
+        assert!(
+            !database
+                .favorite_paths()
+                .unwrap()
+                .contains(&"/music/B.mp3".to_string()),
+            "favorites of pruned tracks are removed too"
+        );
+    }
 
     #[test]
     fn persists_directories_and_track_status() {
