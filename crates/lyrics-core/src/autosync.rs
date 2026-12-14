@@ -13,16 +13,9 @@
 use crate::lrc::{parse_lines, LrcLine, LrcMetadata};
 
 /// Plain lyric lines from raw text: timestamp/metadata tags stripped,
-/// blank lines dropped. Synced input also works (its words are kept).
+/// blank lines dropped. Synced input also works: every line contributes
+/// its text (timed or not), with enhanced `<mm:ss.xx>` word tags removed.
 pub fn plain_lines_from_text(text: &str) -> Vec<String> {
-    let synced = parse_lines(text);
-    if !synced.is_empty() {
-        return synced
-            .into_iter()
-            .map(|line| line.text)
-            .filter(|line| !line.trim().is_empty())
-            .collect();
-    }
     text.lines()
         .map(|raw| {
             let mut line = raw.trim();
@@ -33,7 +26,24 @@ pub fn plain_lines_from_text(text: &str) -> Vec<String> {
                     None => break,
                 }
             }
-            line.trim().to_string()
+            // Strip enhanced-LRC word timestamps <mm:ss.xx> anywhere.
+            let mut cleaned = String::with_capacity(line.len());
+            let mut rest = line;
+            while let Some(open) = rest.find('<') {
+                cleaned.push_str(&rest[..open]);
+                let after = &rest[open + 1..];
+                match after.find('>') {
+                    Some(close) if crate::lrc::parse_timestamps(&format!("[{}]", &after[..close])).len() == 1 => {
+                        rest = &after[close + 1..];
+                    }
+                    _ => {
+                        cleaned.push('<');
+                        rest = after;
+                    }
+                }
+            }
+            cleaned.push_str(rest);
+            cleaned.trim().to_string()
         })
         .filter(|line| !line.is_empty())
         .collect()
@@ -60,27 +70,34 @@ pub fn align_plain_lines(plain: &[String], reference: &[LrcLine]) -> Vec<(usize,
     let mut matches: Vec<(usize, usize, f64)> = Vec::new();
     let mut cursor = 0usize;
     for (plain_index, line) in plain.iter().enumerate() {
-        let mut best: Option<(usize, f64)> = None;
         let window_end = (cursor + 16).min(reference.len());
-        for (ref_index, reference_line) in
-            reference.iter().enumerate().take(window_end).skip(cursor)
-        {
-            let score = line_similarity(line, &reference_line.text);
-            if best
-                .map(|(_, best_score)| score > best_score)
-                .unwrap_or(true)
-            {
-                best = Some((ref_index, score));
+        let window = reference.iter().enumerate().take(window_end).skip(cursor);
+        // Exact (normalized) matches win outright — short lines that
+        // merely rhyme ("second line" / "third line") must not steal a
+        // later line's timestamp on fuzzy score alone.
+        let exact = window.clone().find(|(_, reference_line)| {
+            let a = crate::download::normalize_lyric_line(line);
+            let b = crate::download::normalize_lyric_line(&reference_line.text);
+            !a.is_empty() && a == b
+        });
+        let chosen = if let Some((ref_index, _)) = exact {
+            Some((ref_index, 1.0))
+        } else {
+            let mut best: Option<(usize, f64)> = None;
+            for (ref_index, reference_line) in window {
+                let score = line_similarity(line, &reference_line.text);
+                if best
+                    .map(|(_, best_score)| score > best_score)
+                    .unwrap_or(true)
+                {
+                    best = Some((ref_index, score));
+                }
             }
-            if score >= 0.999 {
-                break;
-            }
-        }
-        if let Some((ref_index, score)) = best {
-            if score >= 0.80 {
-                matches.push((plain_index, ref_index, score));
-                cursor = ref_index + 1;
-            }
+            best.filter(|(_, score)| *score >= 0.90)
+        };
+        if let Some((ref_index, score)) = chosen {
+            matches.push((plain_index, ref_index, score));
+            cursor = ref_index + 1;
         }
     }
     matches
