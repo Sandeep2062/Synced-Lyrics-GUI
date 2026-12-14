@@ -14,7 +14,7 @@ import { HealthPreviewDialog, PreviewDiffItem } from "health_preview_dialog.slin
 import { ManageDirectoriesDialog } from "manage_directories.slint";
 import { LyricsProviderChooser, ProviderCandidate, ProviderSearchState } from "lyrics_provider_chooser.slint";
 import { LyricsEditor, EditorSyncedLine, EditorPlainLine } from "lyrics_editor.slint";
-import { TagEditor } from "tag_editor.slint";
+import { BatchTrackRow, TagEditor } from "tag_editor.slint";
 import { CoverManagerDialog, CoverManagerRow } from "cover_manager.slint";
 import { ActionListDialog, ActionListRow } from "action_list_dialog.slint";
 import { OrganizeDialog } from "organize_dialog.slint";
@@ -976,10 +976,12 @@ export component MainWindow inherits Window {
     in-out property <string> tag-editor-cover-info: "";
     in-out property <bool> tag-editor-is-dirty: false;
     in-out property <bool> tag-editor-batch-mode: false;
-    in-out property <[string]> tag-editor-batch-track-names: [];
+    in-out property <[BatchTrackRow]> tag-editor-batch-track-names: [];
     in-out property <bool> tag-editor-in-batch-context: false;
     in-out property <int> tag-editor-batch-index: 0;
     in-out property <int> tag-editor-batch-total: 0;
+    in-out property <string> tag-editor-batch-filter: "";
+    in-out property <bool> tag-editor-batch-picker-open: false;
     in-out property <string> tag-editor-rename-template: "{artist} - {title}";
     in-out property <string> tag-editor-status-message: "";
     in-out property <bool> tag-editor-status-is-error: false;
@@ -1009,6 +1011,7 @@ export component MainWindow inherits Window {
     callback tag-editor-batch-prev();
     callback tag-editor-batch-next();
     callback tag-editor-batch-back();
+    callback tag-editor-batch-filter-changed(string);
 
     // Cover manager (candidate picker launched from the tag editor).
     in-out property <bool> cover-manager-open: false;
@@ -1969,6 +1972,8 @@ export component MainWindow inherits Window {
         in-batch-context: root.tag-editor-in-batch-context;
         batch-index: root.tag-editor-batch-index;
         batch-total: root.tag-editor-batch-total;
+        batch-filter <=> root.tag-editor-batch-filter;
+        batch-picker-open <=> root.tag-editor-batch-picker-open;
         rename-template <=> root.tag-editor-rename-template;
         status-message: root.tag-editor-status-message;
         status-is-error: root.tag-editor-status-is-error;
@@ -1996,6 +2001,7 @@ export component MainWindow inherits Window {
         batch-prev => { root.tag-editor-batch-prev(); }
         batch-next => { root.tag-editor-batch-next(); }
         batch-back => { root.tag-editor-batch-back(); }
+        batch-filter-changed(q) => { root.tag-editor-batch-filter-changed(q); }
     }
 
     if root.cover-manager-open: CoverManagerDialog {

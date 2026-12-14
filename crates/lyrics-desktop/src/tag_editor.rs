@@ -49,6 +49,8 @@ pub(crate) struct TagEditorSession {
     pub(crate) batch_context: Vec<Track>,
     /// Index of the currently open song inside `batch_context`.
     pub(crate) batch_index: usize,
+    /// Songs the picker shows as saved (saved during this walk).
+    pub(crate) batch_saved: HashSet<String>,
     pub(crate) cover_action: CoverAction,
     /// Field names the user edited (batch mode: only these are applied).
     pub(crate) edited_fields: HashSet<String>,
@@ -415,7 +417,8 @@ pub(crate) fn open_tag_editor_for_track(
         s.cover_action = CoverAction::Keep;
         s.edited_fields.clear();
         // A fresh single-track open leaves any previous album walk
-        // behind; open_batch_track_at re-installs it right after.
+        // behind; open_batch_track_at re-installs it right after, and
+        // the walk's saved-marks carry over with it.
         s.batch_context.clear();
         s.batch_index = 0;
     }
@@ -423,9 +426,10 @@ pub(crate) fn open_tag_editor_for_track(
     window.set_tag_editor_batch_mode(false);
     window.set_tag_editor_in_batch_context(false);
     window.set_tag_editor_batch_track_names(slint::ModelRc::new(slint::VecModel::from(Vec::<
-        slint::SharedString,
-    >::new(
-    ))));
+        crate::BatchTrackRow,
+    >::new())));
+    window.set_tag_editor_batch_filter("".into());
+    window.set_tag_editor_batch_picker_open(false);
     window.set_tag_editor_rename_template("{artist} - {title}".into());
     window.set_tag_editor_title(tags.title.trim().into());
     window.set_tag_editor_artist(tags.artist.trim().into());
@@ -517,32 +521,15 @@ pub(crate) fn open_tag_editor_batch(
         s.edited_fields.clear();
         s.batch_context = tracks.clone();
         s.batch_index = 0;
+        s.batch_saved.clear();
     }
 
     window.set_tag_editor_batch_mode(true);
     window.set_tag_editor_in_batch_context(false);
     window.set_tag_editor_batch_index(0);
     window.set_tag_editor_batch_total(tracks.len() as i32);
-    // Show exactly which songs this batch save will touch.
-    let names: Vec<slint::SharedString> = tracks
-        .iter()
-        .map(|t| {
-            let title = if t.title.trim().is_empty() {
-                std::path::Path::new(&t.audio_path)
-                    .file_stem()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default()
-            } else {
-                t.title.clone()
-            };
-            if t.artist.trim().is_empty() {
-                title.into()
-            } else {
-                format!("{title} — {}", t.artist).into()
-            }
-        })
-        .collect();
-    window.set_tag_editor_batch_track_names(slint::ModelRc::new(slint::VecModel::from(names)));
+    window.set_tag_editor_batch_filter("".into());
+    refresh_batch_rows(window, session, "");
     window.set_tag_editor_title(common(&|t| t.title.trim().to_string()).into());
     window.set_tag_editor_artist(common(&|t| t.artist.trim().to_string()).into());
     window.set_tag_editor_album(common(&|t| t.album.trim().to_string()).into());
@@ -710,6 +697,9 @@ fn save_single(
         s.targets = vec![updated.clone()];
         s.cover_action = CoverAction::Keep;
         s.edited_fields.clear();
+        if !s.batch_context.is_empty() {
+            s.batch_saved.insert(updated.audio_path.clone());
+        }
     }
     if cover_action != &CoverAction::Keep {
         invalidate_track_cover(&updated.audio_path);
@@ -744,6 +734,8 @@ fn save_single(
         );
     }
     w.set_tag_editor_is_dirty(false);
+    let filter = w.get_tag_editor_batch_filter().to_string();
+    refresh_batch_rows(w, session, &filter);
     set_status(w, "Saved successfully! ✓", false);
 }
 
@@ -811,7 +803,11 @@ fn save_batch(
             if failures.is_empty() {
                 s.edited_fields.clear();
             }
+            for track in &updated_tracks {
+                s.batch_saved.insert(track.audio_path.clone());
+            }
         }
+        refresh_batch_rows(w, session, &w.get_tag_editor_batch_filter().to_string());
         if *cover_action != CoverAction::Keep {
             for track in &updated_tracks {
                 invalidate_track_cover(&track.audio_path);
@@ -1191,6 +1187,64 @@ fn spawn_replaygain_preview(
     });
 }
 
+/// Display label for one picker row: title (file stem when untitled),
+/// plus artist when the track has one.
+fn batch_track_label(track: &Track) -> String {
+    let title = if track.title.trim().is_empty() {
+        std::path::Path::new(&track.audio_path)
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    } else {
+        track.title.clone()
+    };
+    if track.artist.trim().is_empty() {
+        title
+    } else {
+        format!("{title} — {}", track.artist)
+    }
+}
+
+/// Rebuild the picker rows from the session's saved-set, current index
+/// (single-song walk), dirty flag, and the typed filter. Rows keep their
+/// original album index so clicking one — even filtered — opens the right
+/// song. Called on opens, every filter keystroke, saves, and navigation.
+fn refresh_batch_rows(window: &MainWindow, session: &Arc<Mutex<TagEditorSession>>, filter: &str) {
+    let query = filter.trim().to_lowercase();
+    let rows: Vec<crate::BatchTrackRow> = match session.lock() {
+        Ok(s) => {
+            let context: &[Track] = if !s.batch_context.is_empty() {
+                &s.batch_context
+            } else {
+                &s.targets
+            };
+            let dirty = window.get_tag_editor_is_dirty();
+            // Current/unsaved markers only mean something while walking
+            // a single song; in batch mode the whole list shares one
+            // patch, so only the saved marks carry over after a save.
+            let walking = !s.batch && !s.batch_context.is_empty();
+            context
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| {
+                    query.is_empty()
+                        || t.title.to_lowercase().contains(&query)
+                        || t.artist.to_lowercase().contains(&query)
+                })
+                .map(|(index, track)| crate::BatchTrackRow {
+                    index: index as i32,
+                    label: batch_track_label(track).into(),
+                    current: walking && index == s.batch_index,
+                    dirty: walking && dirty && index == s.batch_index,
+                    saved: s.batch_saved.contains(&track.audio_path),
+                })
+                .collect()
+        }
+        Err(_) => Vec::new(),
+    };
+    window.set_tag_editor_batch_track_names(slint::ModelRc::new(slint::VecModel::from(rows)));
+}
+
 /// Open one song of an album/batch list in the single-track editor and
 /// install the list as the Prev/Next navigation context.
 fn open_batch_track_at(
@@ -1202,6 +1256,7 @@ fn open_batch_track_at(
     session: &Arc<Mutex<TagEditorSession>>,
 ) {
     let total = context.len() as i32;
+    let filter = window.get_tag_editor_batch_filter().to_string();
     open_tag_editor_for_track(window, track, art_loader, session);
     if let Ok(mut s) = session.lock() {
         s.batch_context = context;
@@ -1210,6 +1265,11 @@ fn open_batch_track_at(
     window.set_tag_editor_in_batch_context(true);
     window.set_tag_editor_batch_index(idx as i32);
     window.set_tag_editor_batch_total(total);
+    window.set_tag_editor_batch_picker_open(false);
+    // The single-track open above reset the filter property to ""; the
+    // walk's typed filter must survive the round-trip to the picker.
+    window.set_tag_editor_batch_filter(filter.clone().into());
+    refresh_batch_rows(window, session, &filter);
 }
 
 /// Prev/Next inside an album opened from the batch list. Refuses while
@@ -2289,6 +2349,18 @@ pub(crate) fn wire_tag_editor(
                 .unwrap_or_default();
             if !context.is_empty() {
                 open_tag_editor_batch(&w, context, &loader, &session);
+            }
+        });
+    }
+    {
+        // Picker filter (both the batch list and the in-context picker):
+        // rows are re-filtered on every keystroke by title/artist; the
+        // index field keeps full-album positions for clicks.
+        let weak = window.as_weak();
+        let session = Arc::clone(&session);
+        window.on_tag_editor_batch_filter_changed(move |query| {
+            if let Some(w) = weak.upgrade() {
+                refresh_batch_rows(&w, &session, &query.to_string());
             }
         });
     }

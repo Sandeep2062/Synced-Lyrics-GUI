@@ -2,6 +2,18 @@ import { Theme } from "theme.slint";
 import { ScrollView } from "std-widgets.slint";
 import { IconButton, TextField, ToggleSwitch } from "components.slint";
 
+// One row of the album/batch song picker. `index` is the track's position
+// in the full album (not its position in a filtered list), so clicking a
+// filtered row still opens the right song. Inline states come from Rust
+// (current/dirty/saved) so the picker can show progress at a glance.
+export struct BatchTrackRow {
+    index: int,
+    label: string,
+    current: bool,
+    dirty: bool,
+    saved: bool,
+}
+
 // Mp3tag-style tag editor for a single audio file. The field set mirrors
 // Mp3tag's left panel (Title … Compilation + cover). Clearing a field
 // clears that tag on save — there is no hidden "keep" state, because this
@@ -42,12 +54,17 @@ export component TagEditor inherits Rectangle {
     in-out property <bool> batch-mode: false;
     // Songs being edited together (batch/album/artist mode), shown so the
     // user can see exactly which tracks the save will touch.
-    in-out property <[string]> batch-track-names: [];
+    in-out property <[BatchTrackRow]> batch-track-names: [];
+    // Filter typed in either song list. Rust repopulates the filtered
+    // rows (keeping original indices) and owns the filtering state.
+    in-out property <string> batch-filter: "";
     // Single-song editing reached from the batch list: walk the album with
     // Prev/Next instead of closing and reopening the editor per song.
     in-out property <bool> in-batch-context: false;
     in-out property <int> batch-index: 0;
     in-out property <int> batch-total: 0;
+    // In-context song picker is open (sliding list under the walk bar).
+    in-out property <bool> batch-picker-open: false;
     in-out property <string> rename-template: "{artist} - {title}";
     in-out property <string> status-message: "";
     in-out property <bool> status-is-error: false;
@@ -76,6 +93,9 @@ export component TagEditor inherits Rectangle {
     callback batch-prev();
     callback batch-next();
     callback batch-back();
+    // Either picker's filter changed: Rust re-filters the name model by
+    // title/artist (empty query restores the full list).
+    callback batch-filter-changed(string);
     // Rust records which fields the user touched: in batch mode only those
     // change on save (blank-but-edited clears, untouched keeps).
     callback field-edited(string);
@@ -146,20 +166,26 @@ export component TagEditor inherits Rectangle {
 
             // Batch mode: the song list being edited (album/artist pages
             // open this editor for many files at once).
-            if root.batch-mode && root.batch-track-names.length > 0: VerticalLayout {
+            if root.batch-mode && root.batch-total > 0: VerticalLayout {
                 spacing: 6px;
                 Text {
-                    text: root.batch-track-names.length + " tracks will be edited together — click a song to edit only that song (Prev/Next walks the album):";
+                    text: root.batch-total + " tracks will be edited together — click a song to edit only that song (Prev/Next walks the album):";
                     color: Theme.text-muted;
                     font-size: 11px;
                     font-weight: 600;
+                }
+                TextField {
+                    height: 30px;
+                    placeholder: "Filter songs…";
+                    text <=> root.batch-filter;
+                    edited => { root.batch-filter-changed(root.batch-filter); }
                 }
                 ScrollView {
                     height: 168px;
                     width: 100%;
                     VerticalLayout {
                         spacing: 2px;
-                        for name[idx] in root.batch-track-names: Rectangle {
+                        for row in root.batch-track-names: Rectangle {
                             height: 28px;
                             border-radius: 6px;
                             background: song_ta.has-hover ? Theme.bg-hover : transparent;
@@ -167,7 +193,7 @@ export component TagEditor inherits Rectangle {
 
                             song_ta := TouchArea {
                                 mouse-cursor: pointer;
-                                clicked => { root.edit-batch-track(idx); }
+                                clicked => { root.edit-batch-track(row.index); }
                             }
 
                             HorizontalLayout {
@@ -176,7 +202,7 @@ export component TagEditor inherits Rectangle {
                                 spacing: 8px;
                                 Text {
                                     width: 30px;
-                                    text: idx + 1;
+                                    text: row.index + 1;
                                     color: Theme.text-dim;
                                     font-size: 11px;
                                     font-weight: 600;
@@ -186,12 +212,19 @@ export component TagEditor inherits Rectangle {
                                 Text {
                                     horizontal-stretch: 1;
                                     min-width: 0px;
-                                    text: name;
+                                    text: row.label;
                                     color: song_ta.has-hover ? Theme.text-primary : Theme.text-muted;
                                     font-size: 12px;
                                     overflow: elide;
                                     vertical-alignment: center;
                                     animate color { duration: Theme.motion-fast; easing: ease-out; }
+                                }
+                                Text {
+                                    text: row.dirty ? "● unsaved" : (row.saved ? "✓ saved" : "");
+                                    color: row.dirty ? Theme.accent-amber : Theme.toggle-on;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
                                 }
                                 IconButton {
                                     icon: @image-url("../assets/tag.svg");
@@ -200,7 +233,7 @@ export component TagEditor inherits Rectangle {
                                     icon-size: 11px;
                                     icon-color: Theme.text-muted;
                                     hover-border: Theme.stroke-strong;
-                                    clicked => { root.edit-batch-track(idx); }
+                                    clicked => { root.edit-batch-track(row.index); }
                                 }
                             }
                         }
@@ -212,12 +245,15 @@ export component TagEditor inherits Rectangle {
             // Single song opened from the album list: walk the album here
             // instead of closing/reopening per song. Save (below) writes
             // the current song; Prev/Next refuse while edits are unsaved.
-            if root.in-batch-context: Rectangle {
-                height: 38px;
-                border-radius: Theme.radius-md;
-                background: Theme.bg-card;
-                border-width: 1px;
-                border-color: Theme.accent-violet;
+            if root.in-batch-context: VerticalLayout {
+                spacing: 4px;
+
+                Rectangle {
+                    height: 38px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.bg-card;
+                    border-width: 1px;
+                    border-color: Theme.accent-violet;
 
                 HorizontalLayout {
                     padding-left: 12px;
@@ -232,6 +268,28 @@ export component TagEditor inherits Rectangle {
                         font-weight: 700;
                         vertical-alignment: center;
                     }
+
+                    Rectangle {
+                        width: 84px;
+                        height: 28px;
+                        border-radius: 14px;
+                        background: songs_ta.has-hover ? Theme.bg-hover : Theme.bg-surface;
+                        border-width: 1px;
+                        border-color: Theme.stroke-strong;
+                        Text {
+                            text: root.batch-picker-open ? "Songs ▴" : "Songs ▾";
+                            color: Theme.text-primary;
+                            font-size: 11px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        songs_ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.batch-picker-open = !root.batch-picker-open; }
+                        }
+                    }
+
                     Rectangle { horizontal-stretch: 1; }
 
                     Rectangle {
@@ -298,6 +356,92 @@ export component TagEditor inherits Rectangle {
                         back_ta := TouchArea {
                             mouse-cursor: pointer;
                             clicked => { root.batch-back(); }
+                        }
+                    }
+                }
+                }
+
+                // Album song picker: jump straight to any song without
+                // going back to the batch list. Rows show edit state —
+                // violet/current, amber ● unsaved, green ✓ saved.
+                if root.batch-picker-open: Rectangle {
+                    height: 218px;
+                    border-radius: Theme.radius-md;
+                    background: Theme.bg-card;
+                    border-width: 1px;
+                    border-color: Theme.stroke-strong;
+
+                    VerticalLayout {
+                        padding: 6px;
+                        spacing: 6px;
+
+                        TextField {
+                            height: 30px;
+                            placeholder: "Filter songs…";
+                            text <=> root.batch-filter;
+                            edited => { root.batch-filter-changed(root.batch-filter); }
+                        }
+
+                        if root.batch-track-names.length == 0: Text {
+                            text: "No songs match the filter.";
+                            color: Theme.text-dim;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+
+                        ScrollView {
+                            height: 176px;
+                            width: 100%;
+                            VerticalLayout {
+                                spacing: 2px;
+                                for row in root.batch-track-names: Rectangle {
+                                    height: 28px;
+                                    border-radius: 6px;
+                                    background: row.current ? Theme.row-editing-tint : (pick_ta.has-hover ? Theme.bg-hover : transparent);
+                                    border-width: row.current ? 1px : 0px;
+                                    border-color: Theme.row-editing-border;
+                                    animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                                    pick_ta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.edit-batch-track(row.index); }
+                                    }
+
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 4px;
+                                        spacing: 8px;
+                                        Text {
+                                            width: 30px;
+                                            text: row.index + 1;
+                                            color: row.current ? Theme.accent-violet-bright : Theme.text-dim;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                            horizontal-alignment: right;
+                                        }
+                                        Text {
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            text: row.label;
+                                            color: row.current ? Theme.text-emphasis : (pick_ta.has-hover ? Theme.text-primary : Theme.text-muted);
+                                            font-size: 12px;
+                                            font-weight: row.current ? 700 : 400;
+                                            overflow: elide;
+                                            vertical-alignment: center;
+                                            animate color { duration: Theme.motion-fast; easing: ease-out; }
+                                        }
+                                        Text {
+                                            text: row.dirty ? "● unsaved" : (row.saved ? "✓ saved" : "");
+                                            color: row.dirty ? Theme.accent-amber : Theme.toggle-on;
+                                            font-size: 10px;
+                                            font-weight: 700;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
