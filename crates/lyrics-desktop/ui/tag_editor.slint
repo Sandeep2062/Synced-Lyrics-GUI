@@ -57,6 +57,8 @@ export component TagEditor inherits Rectangle {
     callback identify-acoustid();
     callback batch-filename-to-tags();
     callback batch-rename-preview();
+    // Batch mode only: open one listed song in the full per-track editor.
+    callback edit-batch-track(int);
     // Rust records which fields the user touched: in batch mode only those
     // change on save (blank-but-edited clears, untouched keeps).
     callback field-edited(string);
@@ -130,21 +132,36 @@ export component TagEditor inherits Rectangle {
             if root.batch-mode && root.batch-track-names.length > 0: VerticalLayout {
                 spacing: 6px;
                 Text {
-                    text: root.batch-track-names.length + " tracks will be edited together:";
+                    text: root.batch-track-names.length + " tracks will be edited together — use the tag button on a song to edit only that song's metadata:";
                     color: Theme.text-muted;
                     font-size: 11px;
                     font-weight: 600;
                 }
                 ScrollView {
-                    height: 92px;
+                    height: 110px;
                     width: 100%;
                     VerticalLayout {
                         spacing: 2px;
-                        for name in root.batch-track-names: Text {
-                            text: "•  " + name;
-                            color: Theme.text-muted;
-                            font-size: 11px;
-                            overflow: elide;
+                        for name[idx] in root.batch-track-names: HorizontalLayout {
+                            height: 24px;
+                            spacing: 8px;
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "•  " + name;
+                                color: Theme.text-muted;
+                                font-size: 11px;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                            IconButton {
+                                icon: @image-url("../assets/tag.svg");
+                                tooltip: "Edit this song's tags only";
+                                button-size: 24px;
+                                icon-size: 11px;
+                                icon-color: Theme.text-muted;
+                                hover-border: Theme.stroke-strong;
+                                clicked => { root.edit-batch-track(idx); }
+                            }
                         }
                     }
                 }

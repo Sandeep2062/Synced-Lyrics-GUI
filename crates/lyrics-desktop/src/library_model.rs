@@ -1194,12 +1194,15 @@ fn apply_favorite_toggle(
         }
     };
 
-    let db_path = path.to_string();
-    std::thread::spawn(move || {
-        if let Ok(db) = open_database() {
-            let _ = db.set_favorite(&db_path, favorite);
+    // Persist synchronously: a per-click thread raced a rapid
+    // heart→unheart pair (the two writes could land out of order, so the
+    // favorite resurrected on the next library load). One row update on
+    // the UI thread is cheaper than the confusion.
+    if let Ok(db) = open_database() {
+        if let Err(error) = db.set_favorite(path, favorite) {
+            crate::applog_warn!("Could not persist favorite for {path}: {error}");
         }
-    });
+    }
 
     UI_LIBRARY.with(|lib| lib.borrow_mut().patch_favorite(path, favorite));
     if window.get_playing_path().as_str() == path {

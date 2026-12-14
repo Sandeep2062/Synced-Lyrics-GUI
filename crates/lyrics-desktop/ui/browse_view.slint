@@ -294,12 +294,12 @@ export component BrowseView inherits Rectangle {
                             }
 
                             IconButton {
-                                icon: @image-url("../assets/heart.svg");
+                                icon: track.is-favorite ? @image-url("../assets/heart.svg") : @image-url("../assets/heart_outline.svg");
                                 tooltip: track.is-favorite ? "Remove from Favorites" : "Add to Favorites";
                                 button-size: 30px;
                                 icon-size: 13px;
                                 icon-color: track.is-favorite ? Theme.accent-red-bright : Theme.text-muted;
-                                icon-hover-color: Theme.accent-red-bright;
+                                icon-hover-color: track.is-favorite ? Theme.accent-red-bright : Theme.text-primary;
                                 hover-border: Theme.accent-red-strong;
                                 idle-tint: track.is-favorite ? Theme.tint-red : transparent;
                                 clicked => { root.toggle-track-favorite(idx); }
