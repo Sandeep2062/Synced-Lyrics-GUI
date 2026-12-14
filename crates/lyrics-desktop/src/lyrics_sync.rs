@@ -374,9 +374,7 @@ fn persist_offset_for_displayed(
         .lock()
         .ok()
         .and_then(|audio| audio.current_path.clone());
-    let target = if !displayed.is_empty()
-        && engine_path.as_deref() != Some(displayed.as_str())
-    {
+    let target = if !displayed.is_empty() && engine_path.as_deref() != Some(displayed.as_str()) {
         // Lyrics on screen belong to another track than the one playing:
         // persist against the displayed song (its offset is what's being
         // adjusted) only when that song is in the library.

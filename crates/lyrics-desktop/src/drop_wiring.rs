@@ -27,8 +27,8 @@ const COALESCE: Duration = Duration::from_millis(120);
 /// Audio extensions the drop filter accepts before scanning (mirrors the
 /// scanner's list). Non-audio drops are reported, not silently swallowed.
 const AUDIO_EXTENSIONS: &[&str] = &[
-    "flac", "mp3", "m4a", "mp4", "m4b", "opus", "ogg", "oga", "wav", "wave", "wma", "aac",
-    "aiff", "aif", "ape", "wv", "alac", "webm",
+    "flac", "mp3", "m4a", "mp4", "m4b", "opus", "ogg", "oga", "wav", "wave", "wma", "aac", "aiff",
+    "aif", "ape", "wv", "alac", "webm",
 ];
 
 fn is_audio(path: &Path) -> bool {
@@ -107,9 +107,7 @@ fn handle_drop(
 
     let total = folders.len() + files.len();
     window.set_directories_scanning(true);
-    window.set_directories_scan_status(
-        format!("Importing {total} dropped item(s)…").into(),
-    );
+    window.set_directories_scan_status(format!("Importing {total} dropped item(s)…").into());
 
     let weak = window.as_weak();
     let state = Arc::clone(state);
@@ -178,24 +176,26 @@ pub(crate) fn wire_file_drop(
     let state = Arc::clone(state);
     let art_loader = Arc::clone(art_loader);
 
-    window.window().on_winit_window_event(move |_window, event| {
-        if let WindowEvent::DroppedFile(path) = event {
-            pending.borrow_mut().push(path.clone());
-            let pending = Rc::clone(&pending);
-            let state = Arc::clone(&state);
-            let art_loader = Arc::clone(&art_loader);
-            let weak = weak.clone();
-            // Restarting postpones handling until the burst settles.
-            timer.start(TimerMode::SingleShot, COALESCE, move || {
-                let Some(w) = weak.upgrade() else { return };
-                let batch = std::mem::take(&mut *pending.borrow_mut());
-                if !batch.is_empty() {
-                    handle_drop(&w, &state, &art_loader, batch);
-                }
-            });
-        }
-        EventResult::Propagate
-    });
+    window
+        .window()
+        .on_winit_window_event(move |_window, event| {
+            if let WindowEvent::DroppedFile(path) = event {
+                pending.borrow_mut().push(path.clone());
+                let pending = Rc::clone(&pending);
+                let state = Arc::clone(&state);
+                let art_loader = Arc::clone(&art_loader);
+                let weak = weak.clone();
+                // Restarting postpones handling until the burst settles.
+                timer.start(TimerMode::SingleShot, COALESCE, move || {
+                    let Some(w) = weak.upgrade() else { return };
+                    let batch = std::mem::take(&mut *pending.borrow_mut());
+                    if !batch.is_empty() {
+                        handle_drop(&w, &state, &art_loader, batch);
+                    }
+                });
+            }
+            EventResult::Propagate
+        });
 }
 
 #[cfg(test)]

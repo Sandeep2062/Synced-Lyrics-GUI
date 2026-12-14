@@ -399,9 +399,10 @@ mod tests {
             track("/m/c.mp3", "C", "", LyricsStatus::Synced),
         ];
         // a: 5★, b: 2★, c: unrated.
-        let ratings: HashMap<String, i32> = [("/m/a.mp3".to_string(), 5), ("/m/b.mp3".to_string(), 2)]
-            .into_iter()
-            .collect();
+        let ratings: HashMap<String, i32> =
+            [("/m/a.mp3".to_string(), 5), ("/m/b.mp3".to_string(), 2)]
+                .into_iter()
+                .collect();
         let rules = SmartRules {
             min_rating: 4,
             ..Default::default()

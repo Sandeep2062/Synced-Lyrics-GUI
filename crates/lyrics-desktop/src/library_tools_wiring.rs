@@ -132,7 +132,11 @@ fn export_selected_playlist(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
         }
     };
     if paths.is_empty() {
-        set_action_status(window, "Nothing to export — the selection is empty.".into(), false);
+        set_action_status(
+            window,
+            "Nothing to export — the selection is empty.".into(),
+            false,
+        );
         return;
     }
     let file_name = suggested_name.replace(['/', '\\'], "-");
@@ -173,7 +177,11 @@ fn export_selected_playlist(window: &MainWindow, state: &Arc<Mutex<AppState>>) {
     match std::fs::write(&destination, text) {
         Ok(()) => set_action_status(
             window,
-            format!("Exported {} track(s) to {}", rows.len(), destination.display()),
+            format!(
+                "Exported {} track(s) to {}",
+                rows.len(),
+                destination.display()
+            ),
             false,
         ),
         Err(error) => set_action_status(
