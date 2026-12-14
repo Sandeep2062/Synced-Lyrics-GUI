@@ -85,6 +85,30 @@ pub struct AppSettings {
     /// Target language code for lyric auto-translation ("es", "de", ...).
     #[serde(default = "default_translation_lang")]
     pub translation_lang: String,
+    /// Also write measured ReplayGain values into the audio tags (track +
+    /// album gain/peak, relative to −14 LUFS) when scanning loudness or
+    /// choosing "Write ReplayGain tags", instead of keeping them only in
+    /// the library database. Default off.
+    #[serde(default)]
+    pub write_replaygain_tags: bool,
+    /// Watched-folder automation: download missing lyrics for newly
+    /// scanned files. Default off.
+    #[serde(default)]
+    pub watch_auto_lyrics: bool,
+    /// Watched-folder automation: fetch a MusicBrainz cover for newly
+    /// scanned files that have none. Default off.
+    #[serde(default)]
+    pub watch_auto_covers: bool,
+    /// Watched-folder automation: measure loudness for newly scanned
+    /// files (and write ReplayGain tags when that setting is on).
+    /// Default off.
+    #[serde(default)]
+    pub watch_auto_loudness: bool,
+    /// Optional extra folder treated as an inbox: watched and scanned
+    /// like a library folder so its files can be processed automatically
+    /// and then organized with the tag editor's organizer. Empty = off.
+    #[serde(default)]
+    pub inbox_dir: String,
 }
 
 fn default_translation_lang() -> String {
@@ -132,6 +156,11 @@ impl Default for AppSettings {
             replay_gain_enabled: false,
             show_translation: false,
             translation_lang: "es".to_string(),
+            write_replaygain_tags: false,
+            watch_auto_lyrics: false,
+            watch_auto_covers: false,
+            watch_auto_loudness: false,
+            inbox_dir: String::new(),
         }
     }
 }

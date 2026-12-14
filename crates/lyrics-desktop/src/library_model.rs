@@ -162,6 +162,9 @@ pub(crate) struct AppState {
     /// Queue loudness normalization: apply stored per-track loudness gain
     /// to −14 LUFS for queued playback (mirrors the queue drawer toggle).
     pub(crate) queue_normalize: bool,
+    /// Tag & Audio Health issues waiting for safe-fix preview confirmation
+    /// (the generic preview dialog's "tag-health" kind consumes this).
+    pub(crate) pending_tag_health: Vec<lyrics_core::TagHealthIssue>,
 }
 
 /// One Genre/Year/Decade browse group: display name, counts, and the
@@ -205,6 +208,7 @@ impl AppState {
             browse_groups: Vec::new(),
             last_pruned_count: 0,
             queue_normalize: false,
+            pending_tag_health: Vec::new(),
         }
     }
 

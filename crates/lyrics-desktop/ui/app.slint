@@ -15,6 +15,9 @@ import { ManageDirectoriesDialog } from "manage_directories.slint";
 import { LyricsProviderChooser, ProviderCandidate, ProviderSearchState } from "lyrics_provider_chooser.slint";
 import { LyricsEditor, EditorSyncedLine, EditorPlainLine } from "lyrics_editor.slint";
 import { TagEditor } from "tag_editor.slint";
+import { CoverManagerDialog, CoverManagerRow } from "cover_manager.slint";
+import { ActionListDialog, ActionListRow } from "action_list_dialog.slint";
+import { OrganizeDialog } from "organize_dialog.slint";
 import { PreviewDialog } from "preview_dialog.slint";
 import { BatchDownloadDialog, BatchLogEntry, BatchStats } from "batch_download_dialog.slint";
 import { BatchDownloadPill } from "batch_download_pill.slint";
@@ -24,7 +27,7 @@ import { BrowseView, BrowseGroupData } from "browse_view.slint";
 import { SmartPlaylistDialog, SmartPlaylistRow } from "smart_playlist_dialog.slint";
 import { MiniPlayerWindow } from "mini_player.slint";
 
-export { TrackData, PlaylistData, AlbumData, ArtistData, LyricLine, LyricWord, BatchLogEntry, BatchStats, HealthTrackRow, HealthResultLog, PreviewDiffItem, LogEntry, ProviderCandidate, ProviderSearchState, EditorSyncedLine, EditorPlainLine, BrowseGroupData, SmartPlaylistRow, MiniPlayerWindow }
+export { TrackData, PlaylistData, AlbumData, ArtistData, LyricLine, LyricWord, BatchLogEntry, BatchStats, HealthTrackRow, HealthResultLog, PreviewDiffItem, LogEntry, ProviderCandidate, ProviderSearchState, EditorSyncedLine, EditorPlainLine, BrowseGroupData, SmartPlaylistRow, MiniPlayerWindow, CoverManagerRow, ActionListRow }
 
 export component MainWindow inherits Window {
     title: "Synced Lyrics";
@@ -65,7 +68,7 @@ export component MainWindow inherits Window {
     private property <bool> tracks-focus-pending: false;
     in-out property <bool> shortcuts-help-open: false;
 
-    private property <bool> batch-pill-visible: (root.batch-is-running || (root.batch-is-finished && root.batch-download-stage == 1 && !root.batch-pill-dismissed)) && !root.batch-download-open && !root.chooser-open && !root.editor-open && !root.tag-editor-open && !root.directories-open && !root.health-preview-modal-open && !root.preview-open;
+    private property <bool> batch-pill-visible: (root.batch-is-running || (root.batch-is-finished && root.batch-download-stage == 1 && !root.batch-pill-dismissed)) && !root.batch-download-open && !root.chooser-open && !root.editor-open && !root.tag-editor-open && !root.cover-manager-open && !root.restore-center-open && !root.insights-open && !root.playlist-import-open && !root.organize-open && !root.directories-open && !root.health-preview-modal-open && !root.preview-open;
 
     private property <bool> tab-content-ready: true;
     changed active-tab => {
@@ -200,6 +203,48 @@ export component MainWindow inherits Window {
             if root.preview-open {
                 if event.text == Key.Escape {
                     root.preview-cancel();
+                    return EventResult.accept;
+                }
+                return EventResult.reject;
+            }
+
+            // The cover manager sits above the tag editor: Escape closes
+            // only the manager.
+            if root.cover-manager-open {
+                if event.text == Key.Escape {
+                    root.cover-manager-close();
+                    return EventResult.accept;
+                }
+                return EventResult.reject;
+            }
+
+            if root.restore-center-open {
+                if event.text == Key.Escape {
+                    root.restore-center-close();
+                    return EventResult.accept;
+                }
+                return EventResult.reject;
+            }
+
+            if root.insights-open {
+                if event.text == Key.Escape {
+                    root.insights-close();
+                    return EventResult.accept;
+                }
+                return EventResult.reject;
+            }
+
+            if root.playlist-import-open {
+                if event.text == Key.Escape {
+                    root.playlist-import-close();
+                    return EventResult.accept;
+                }
+                return EventResult.reject;
+            }
+
+            if root.organize-open {
+                if event.text == Key.Escape {
+                    root.organize-close();
                     return EventResult.accept;
                 }
                 return EventResult.reject;
@@ -565,6 +610,11 @@ export component MainWindow inherits Window {
     callback undo-rename();
     callback fingerprint-track(int);
     callback autotag-track(int);
+    callback write-replaygain-track(int);
+    callback open-restore-center();
+    callback open-insights();
+    callback open-organize();
+    callback import-playlist-file();
     in-out property <[PlaylistData]> playlists: [];
     in-out property <int> selected-playlist: -1;
     
@@ -679,6 +729,11 @@ export component MainWindow inherits Window {
     in-out property <bool> settings-embed-lyrics-in-tags: false;
     in-out property <bool> settings-prefer-word-sync: true;
     in-out property <bool> settings-replay-gain: false;
+    in-out property <bool> settings-write-replaygain-tags: false;
+    in-out property <bool> settings-watch-auto-lyrics: false;
+    in-out property <bool> settings-watch-auto-covers: false;
+    in-out property <bool> settings-watch-auto-loudness: false;
+    in-out property <string> settings-inbox-dir: "";
     in-out property <string> settings-translation-lang: "es";
     in-out property <string> settings-data-status: "";
     // Live per-provider quota text, refreshed from the core rate limiters.
@@ -784,6 +839,7 @@ export component MainWindow inherits Window {
 
     callback health-play-issue(int);
     callback health-re-audit();
+    callback health-tag-audit();
     callback health-fix-all-safe();
     callback health-preview-single-issue(int);
     callback health-apply-fixes();
@@ -875,6 +931,7 @@ export component MainWindow inherits Window {
     callback editor-shift-all(float);
     callback editor-plain-text-changed(string);
     callback editor-convert-mode(int);
+    callback editor-auto-sync();
     callback editor-edit-plain-line(int, string);
     callback editor-add-plain-line();
     callback editor-delete-plain-line(int);
@@ -899,6 +956,11 @@ export component MainWindow inherits Window {
     in-out property <string> tag-editor-disc: "";
     in-out property <string> tag-editor-comment: "";
     in-out property <bool> tag-editor-compilation: false;
+    in-out property <string> tag-editor-bpm: "";
+    in-out property <string> tag-editor-musical-key: "";
+    in-out property <string> tag-editor-isrc: "";
+    in-out property <string> tag-editor-label: "";
+    in-out property <string> tag-editor-replaygain-info: "";
     in-out property <string> tag-editor-musicbrainz-track-id: "";
     in-out property <string> tag-editor-musicbrainz-release-id: "";
     in-out property <string> tag-editor-musicbrainz-artist-id: "";
@@ -924,6 +986,9 @@ export component MainWindow inherits Window {
     callback tag-editor-remove-cover();
     callback tag-editor-fetch-cover();
     callback tag-editor-fetch-discogs-cover();
+    callback tag-editor-compare-covers();
+    callback tag-editor-write-replaygain();
+    callback tag-editor-match-release();
     callback tag-editor-from-filename();
     callback tag-editor-rename-file();
     callback tag-editor-field-edited(string);
@@ -935,6 +1000,39 @@ export component MainWindow inherits Window {
     callback tag-editor-batch-filename-to-tags();
     callback tag-editor-batch-rename-preview();
     callback tag-editor-edit-batch-track(int);
+
+    // Cover manager (candidate picker launched from the tag editor).
+    in-out property <bool> cover-manager-open: false;
+    in-out property <string> cover-manager-title: "";
+    in-out property <string> cover-manager-subtitle: "";
+    in-out property <string> cover-manager-embedded-info: "";
+    in-out property <[CoverManagerRow]> cover-manager-rows: [];
+    callback cover-manager-apply(int);
+    callback cover-manager-optimize();
+    callback cover-manager-close();
+
+    // Restore Center, listening insights, playlist-import review, and
+    // the library organizer (all share the action-list dialog shell).
+    in-out property <bool> restore-center-open: false;
+    in-out property <[ActionListRow]> restore-center-rows: [];
+    callback restore-center-restore(int);
+    callback restore-center-close();
+
+    in-out property <bool> insights-open: false;
+    in-out property <[ActionListRow]> insights-rows: [];
+    callback insights-close();
+
+    in-out property <bool> playlist-import-open: false;
+    in-out property <[ActionListRow]> playlist-import-rows: [];
+    in-out property <string> playlist-import-title: "";
+    callback playlist-import-confirm();
+    callback playlist-import-close();
+
+    in-out property <bool> organize-open: false;
+    in-out property <string> organize-template: "{album-artist}/{album}/{track} - {title}";
+    in-out property <string> organize-root-label: "";
+    callback organize-preview();
+    callback organize-close();
 
     // Generic review-before-write preview (batch rename, duplicates cleanup).
     in-out property <bool> preview-open: false;
@@ -1099,6 +1197,11 @@ export component MainWindow inherits Window {
                     undo-rename => { root.undo-rename(); }
                     fingerprint-track(idx) => { root.fingerprint-track(idx); }
                     autotag-track(idx) => { root.autotag-track(idx); }
+                    write-replaygain-track(idx) => { root.write-replaygain-track(idx); }
+                    open-restore-center => { root.open-restore-center(); }
+                    open-insights => { root.open-insights(); }
+                    open-organize => { root.open-organize(); }
+                    import-playlist-file => { root.import-playlist-file(); }
                 }
                 if root.active-tab == 1: AlbumsView {
                     albums: root.albums;
@@ -1167,6 +1270,7 @@ export component MainWindow inherits Window {
                     result-logs: root.health-result-logs;
                     play-issue(idx) => { root.health-play-issue(idx); }
                     re-audit => { root.health-re-audit(); }
+                    tag-health-audit => { root.health-tag-audit(); }
                     fix-all-safe => { root.health-fix-all-safe(); }
                     preview-single-issue(idx) => { root.health-preview-single-issue(idx); }
                     resume-batch => { root.health-resume-batch(); }
@@ -1208,6 +1312,11 @@ export component MainWindow inherits Window {
                     embed-lyrics-in-tags <=> root.settings-embed-lyrics-in-tags;
                     prefer-word-sync <=> root.settings-prefer-word-sync;
                     replay-gain <=> root.settings-replay-gain;
+                    write-replaygain-tags <=> root.settings-write-replaygain-tags;
+                    watch-auto-lyrics <=> root.settings-watch-auto-lyrics;
+                    watch-auto-covers <=> root.settings-watch-auto-covers;
+                    watch-auto-loudness <=> root.settings-watch-auto-loudness;
+                    inbox-dir <=> root.settings-inbox-dir;
                     show-translation <=> root.show-translation;
                     translation-lang <=> root.settings-translation-lang;
                     data-status: root.settings-data-status;
@@ -1797,6 +1906,7 @@ export component MainWindow inherits Window {
         shift-all(delta) => { root.editor-shift-all(delta); }
         plain-text-changed(text) => { root.editor-plain-text-changed(text); }
         convert-mode(mode) => { root.editor-convert-mode(mode); }
+        auto-sync => { root.editor-auto-sync(); }
         edit-plain-line(idx, text) => { root.editor-edit-plain-line(idx, text); }
         add-plain-line => { root.editor-add-plain-line(); }
         delete-plain-line(idx) => { root.editor-delete-plain-line(idx); }
@@ -1826,6 +1936,11 @@ export component MainWindow inherits Window {
         disc <=> root.tag-editor-disc;
         comment <=> root.tag-editor-comment;
         compilation <=> root.tag-editor-compilation;
+        bpm <=> root.tag-editor-bpm;
+        musical-key <=> root.tag-editor-musical-key;
+        isrc <=> root.tag-editor-isrc;
+        label <=> root.tag-editor-label;
+        replaygain-info: root.tag-editor-replaygain-info;
         musicbrainz-track-id <=> root.tag-editor-musicbrainz-track-id;
         musicbrainz-release-id <=> root.tag-editor-musicbrainz-release-id;
         musicbrainz-artist-id <=> root.tag-editor-musicbrainz-artist-id;
@@ -1849,6 +1964,9 @@ export component MainWindow inherits Window {
         remove-cover => { root.tag-editor-remove-cover(); }
         fetch-cover => { root.tag-editor-fetch-cover(); }
         fetch-discogs-cover => { root.tag-editor-fetch-discogs-cover(); }
+        compare-covers => { root.tag-editor-compare-covers(); }
+        write-replaygain => { root.tag-editor-write-replaygain(); }
+        match-release => { root.tag-editor-match-release(); }
         from-filename => { root.tag-editor-from-filename(); }
         rename-file => { root.tag-editor-rename-file(); }
         field-edited(name) => { root.tag-editor-field-edited(name); }
@@ -1860,6 +1978,81 @@ export component MainWindow inherits Window {
         batch-filename-to-tags => { root.tag-editor-batch-filename-to-tags(); }
         batch-rename-preview => { root.tag-editor-batch-rename-preview(); }
         edit-batch-track(idx) => { root.tag-editor-edit-batch-track(idx); }
+    }
+
+    if root.cover-manager-open: CoverManagerDialog {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        title: root.cover-manager-title;
+        subtitle: root.cover-manager-subtitle;
+        embedded-info: root.cover-manager-embedded-info;
+        rows: root.cover-manager-rows;
+
+        apply-candidate(idx) => { root.cover-manager-apply(idx); }
+        optimize-embedded => { root.cover-manager-optimize(); }
+        close-manager => { root.cover-manager-close(); }
+    }
+
+    if root.restore-center-open: ActionListDialog {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        title: "Restore Center";
+        subtitle: "Undo tag snapshots, file renames, and lyrics versions. Restoring a lyrics version keeps the current file as a new version.";
+        rows: root.restore-center-rows;
+        row-button-label: "Restore";
+        footer-label: "";
+
+        row-activated(idx) => { root.restore-center-restore(idx); }
+        confirm-action => { }
+        close-action => { root.restore-center-close(); }
+    }
+
+    if root.insights-open: ActionListDialog {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        title: "Listening insights";
+        subtitle: "Play counts and recency from your play history (plays are recorded when a track starts).";
+        rows: root.insights-rows;
+        row-button-label: "";
+        footer-label: "";
+
+        row-activated(idx) => { }
+        confirm-action => { }
+        close-action => { root.insights-close(); }
+    }
+
+    if root.playlist-import-open: ActionListDialog {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        title: root.playlist-import-title != "" ? root.playlist-import-title : "Import playlist";
+        subtitle: "Matched entries are added; unmatched and ambiguous entries are listed for review.";
+        rows: root.playlist-import-rows;
+        row-button-label: "";
+        footer-label: "Create playlist";
+
+        row-activated(idx) => { }
+        confirm-action => { root.playlist-import-confirm(); }
+        close-action => { root.playlist-import-close(); }
+    }
+
+    if root.organize-open: OrganizeDialog {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        template <=> root.organize-template;
+        root-label: root.organize-root-label;
+
+        preview-organize => { root.organize-preview(); }
+        close-organize => { root.organize-close(); }
     }
 
     if root.smart-dialog-open: SmartPlaylistDialog {

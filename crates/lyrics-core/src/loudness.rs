@@ -9,6 +9,7 @@
 //! block accounting).
 
 use std::fs::File;
+use std::path::PathBuf;
 use std::path::Path;
 
 use symphonia::core::audio::{AudioBufferRef, SampleBuffer};
@@ -101,8 +102,85 @@ fn loudness_from_mean_square(mean_square_sum: f64) -> f64 {
     }
 }
 
+/// Integrated loudness plus the highest decoded sample peak for one file
+/// (or one album's worth of files). The peak is the sample peak of the
+/// decoded signal, not an oversampled true peak.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LoudnessMeasurement {
+    pub integrated_lufs: f64,
+    pub peak_linear: f64,
+}
+
+impl LoudnessMeasurement {
+    pub fn peak_dbfs(&self) -> f64 {
+        if self.peak_linear > 0.0 {
+            20.0 * self.peak_linear.log10()
+        } else {
+            f64::NEG_INFINITY
+        }
+    }
+}
+
 /// Measure integrated loudness in LUFS for one audio file.
 pub fn measure_loudness(path: &Path) -> Result<f64, String> {
+    measure_loudness_detailed(path).map(|measurement| measurement.integrated_lufs)
+}
+
+/// Measure loudness and sample peak for one audio file.
+pub fn measure_loudness_detailed(path: &Path) -> Result<LoudnessMeasurement, String> {
+    measure_album_loudness(&[path.to_path_buf()])
+}
+
+/// Measure one album: BS.1770 gating runs over the combined 400 ms blocks
+/// of every file (the ReplayGain album-gain definition), and the peak is
+/// the highest sample peak across the album.
+pub fn measure_album_loudness(paths: &[PathBuf]) -> Result<LoudnessMeasurement, String> {
+    if paths.is_empty() {
+        return Err("no audio files to measure".to_string());
+    }
+    let mut blocks: Vec<f64> = Vec::new();
+    let mut peak = 0.0f64;
+    for path in paths {
+        let (mut file_blocks, file_peak) = measure_blocks(path)?;
+        blocks.append(&mut file_blocks);
+        peak = peak.max(file_peak);
+    }
+    Ok(LoudnessMeasurement {
+        integrated_lufs: integrated_from_blocks(&blocks)?,
+        peak_linear: peak,
+    })
+}
+
+fn integrated_from_blocks(block_mean_squares: &[f64]) -> Result<f64, String> {
+    if block_mean_squares.is_empty() {
+        return Err("audio too short or silent to measure".to_string());
+    }
+    let absolute: Vec<f64> = block_mean_squares
+        .iter()
+        .copied()
+        .filter(|z| loudness_from_mean_square(*z) > -70.0)
+        .collect();
+    if absolute.is_empty() {
+        return Err("audio is silent".to_string());
+    }
+    let ungated_mean = absolute.iter().sum::<f64>() / absolute.len() as f64;
+    let ungated = loudness_from_mean_square(ungated_mean);
+    let relative_threshold = ungated - 10.0;
+    let gated: Vec<f64> = absolute
+        .iter()
+        .copied()
+        .filter(|z| loudness_from_mean_square(*z) > relative_threshold)
+        .collect();
+    if gated.is_empty() {
+        return Err("audio is silent".to_string());
+    }
+    let mean = gated.iter().sum::<f64>() / gated.len() as f64;
+    Ok(loudness_from_mean_square(mean))
+}
+
+/// Decode one file into gated block mean-squares plus its sample peak —
+/// the shared core of the single-file and album measurements above.
+fn measure_blocks(path: &Path) -> Result<(Vec<f64>, f64), String> {
     let file = File::open(path).map_err(|e| format!("could not open {}: {e}", path.display()))?;
     let mss = symphonia::core::io::MediaSourceStream::new(Box::new(file), Default::default());
     let mut probe_result = symphonia::default::get_probe().format(
@@ -133,6 +211,7 @@ pub fn measure_loudness(path: &Path) -> Result<f64, String> {
     let mut hop_len: usize = 0;
     let mut since_hop: usize = 0;
     let mut block_mean_squares: Vec<f64> = Vec::new();
+    let mut peak_linear = 0.0f64;
 
     loop {
         let packet = match format.next_packet() {
@@ -172,6 +251,7 @@ pub fn measure_loudness(path: &Path) -> Result<f64, String> {
         let samples = sample_buf.samples();
         for frame in samples.chunks_exact(channels) {
             for (channel, sample) in frame.iter().enumerate() {
+                peak_linear = peak_linear.max((*sample as f64).abs());
                 let (shelf, highpass) = &mut filters[channel];
                 let filtered = highpass.process(shelf.process(*sample as f64));
                 windows[channel].push(filtered as f32);
@@ -197,30 +277,7 @@ pub fn measure_loudness(path: &Path) -> Result<f64, String> {
         let _: AudioBufferRef = decoded;
     }
 
-    if block_mean_squares.is_empty() {
-        return Err("audio too short or silent to measure".to_string());
-    }
-    let absolute: Vec<f64> = block_mean_squares
-        .iter()
-        .copied()
-        .filter(|z| loudness_from_mean_square(*z) > -70.0)
-        .collect();
-    if absolute.is_empty() {
-        return Err("audio is silent".to_string());
-    }
-    let ungated_mean = absolute.iter().sum::<f64>() / absolute.len() as f64;
-    let ungated = loudness_from_mean_square(ungated_mean);
-    let relative_threshold = ungated - 10.0;
-    let gated: Vec<f64> = absolute
-        .iter()
-        .copied()
-        .filter(|z| loudness_from_mean_square(*z) > relative_threshold)
-        .collect();
-    if gated.is_empty() {
-        return Err("audio is silent".to_string());
-    }
-    let mean = gated.iter().sum::<f64>() / gated.len() as f64;
-    Ok(loudness_from_mean_square(mean))
+    Ok((block_mean_squares, peak_linear))
 }
 
 #[cfg(test)]

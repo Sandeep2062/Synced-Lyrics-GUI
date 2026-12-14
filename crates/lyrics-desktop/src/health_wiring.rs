@@ -1824,6 +1824,96 @@ pub(crate) fn wire_health_audit(
         lyric_state,
         waveform_cache,
     );
+
+    // Tag & Audio Health: audit tags/audio facts in the background and
+    // preview the safe local fixes in the generic preview dialog
+    // (kind "tag-health"; the confirm handler lives in tag_editor.rs
+    // and reads the issues stashed in AppState).
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        window.on_health_tag_audit(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let (tracks, metadata) = match state.lock() {
+                Ok(guard) => (guard.all_tracks.clone(), guard.metadata.clone()),
+                Err(_) => return,
+            };
+            if tracks.is_empty() {
+                return;
+            }
+            w.set_lyrics_action_is_busy(true);
+            w.set_lyrics_action_is_error(false);
+            w.set_lyrics_action_sticky(true);
+            w.set_lyrics_action_status("Auditing tags and audio…".into());
+            let event_loop = weak.clone();
+            let state = Arc::clone(&state);
+            std::thread::spawn(move || {
+                let inputs = lyrics_core::load_tag_health_inputs(&tracks, &metadata);
+                let (stats, issues) = lyrics_core::audit_tag_health(&inputs);
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(w) = event_loop.upgrade() else { return };
+                    w.set_lyrics_action_is_busy(false);
+                    w.set_lyrics_action_sticky(false);
+                    let safe_issues: Vec<_> =
+                        issues.iter().filter(|issue| issue.is_safe).cloned().collect();
+                    let unsafe_count = issues.len() - safe_issues.len();
+                    if let Ok(mut guard) = state.lock() {
+                        guard.pending_tag_health = issues.clone();
+                    }
+                    if safe_issues.is_empty() {
+                        w.set_lyrics_action_is_error(unsafe_count > 0);
+                        w.set_lyrics_action_status(
+                            format!(
+                                "Tag & Audio Health: {} issue(s) on {} track(s), no safe local fixes ({} need manual review).",
+                                issues.len(),
+                                stats.tracks_with_issues,
+                                unsafe_count
+                            )
+                            .into(),
+                        );
+                        return;
+                    }
+                    let mut lines: Vec<String> = vec![format!(
+                        "{} track(s) audited · {} with issues · {} safe fix(es) · {} manual-review issue(s)",
+                        stats.total_tracks,
+                        stats.tracks_with_issues,
+                        safe_issues.len(),
+                        unsafe_count
+                    )];
+                    for issue in safe_issues.iter().take(30) {
+                        lines.push(format!(
+                            "{} — {} [{} · {}] {}",
+                            issue.artist,
+                            issue.title,
+                            issue.category.display_label(),
+                            issue.field,
+                            issue.reason
+                        ));
+                    }
+                    if safe_issues.len() > 30 {
+                        lines.push(format!(
+                            "…and {} more safe fix(es)",
+                            safe_issues.len() - 30
+                        ));
+                    }
+                    w.set_preview_title("Tag & Audio Health".into());
+                    w.set_preview_subtitle(
+                        "Safe local fixes only (tag patches, cover shrink, loudness measurement). A tag snapshot is taken first."
+                            .into(),
+                    );
+                    w.set_preview_lines(slint::ModelRc::new(slint::VecModel::from(
+                        lines
+                            .into_iter()
+                            .map(slint::SharedString::from)
+                            .collect::<Vec<_>>(),
+                    )));
+                    w.set_preview_confirm_label("Apply safe fixes".into());
+                    w.set_preview_kind("tag-health".into());
+                    w.set_preview_open(true);
+                });
+            });
+        });
+    }
 }
 
 /// Resolve a library track from an audio path, tolerating the case and path

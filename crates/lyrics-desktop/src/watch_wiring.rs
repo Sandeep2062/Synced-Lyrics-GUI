@@ -19,7 +19,7 @@ const QUIET_PERIOD: Duration = Duration::from_millis(1500);
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
 
 fn configured_directories() -> Vec<PathBuf> {
-    match open_database() {
+    let mut dirs: Vec<PathBuf> = match open_database() {
         Ok(db) => db
             .directories()
             .unwrap_or_default()
@@ -27,6 +27,160 @@ fn configured_directories() -> Vec<PathBuf> {
             .map(PathBuf::from)
             .collect(),
         Err(_) => Vec::new(),
+    };
+    if let Ok(settings) = lyrics_core::load_settings() {
+        let inbox = settings.inbox_dir.trim();
+        if !inbox.is_empty() {
+            let inbox_path = PathBuf::from(inbox);
+            if !dirs.contains(&inbox_path) {
+                dirs.push(inbox_path);
+            }
+        }
+    }
+    dirs
+}
+
+/// Watched-folder automation for newly scanned tracks: optionally fetch
+/// missing lyrics, embed a MusicBrainz cover when none exists, and
+/// measure loudness (writing ReplayGain tags when that setting is on).
+/// Runs on the watcher thread after the debounced scan, so a burst of
+/// copied files is processed once, sequentially.
+fn process_new_tracks(
+    db: &lyrics_core::LibraryDb,
+    new_tracks: &[lyrics_core::Track],
+    settings: &lyrics_core::AppSettings,
+) {
+    let anything = settings.watch_auto_lyrics
+        || settings.watch_auto_covers
+        || settings.watch_auto_loudness;
+    if !anything || new_tracks.is_empty() {
+        return;
+    }
+    let mut rescan_paths: Vec<String> = Vec::new();
+    for track in new_tracks {
+        if !std::path::Path::new(&track.audio_path).is_file() {
+            continue;
+        }
+        if settings.watch_auto_lyrics
+            && track.status == lyrics_core::LyricsStatus::Missing
+        {
+            match crate::downloads::providers_for_settings(db, track, settings) {
+                Ok(providers) if !providers.is_empty() => {
+                    let (cache_ttl, negative_ttl) = settings.cache_ttls();
+                    let options = lyrics_core::DownloadOptions {
+                        match_threshold: lyrics_core::download::DEFAULT_MATCH_THRESHOLD,
+                        dry_run: false,
+                        max_threads: 4,
+                        backup_before_overwrite: settings.backup_lyrics_before_overwrite,
+                        fast_synced_short_circuit: true,
+                        embed_lyrics_in_tags: settings.embed_lyrics_in_tags,
+                        prefer_word_sync: settings.prefer_word_sync,
+                        cache_ttl_secs: cache_ttl,
+                        negative_cache_ttl_secs: negative_ttl,
+                    };
+                    match lyrics_core::download_track_with_options(
+                        track,
+                        lyrics_core::DownloadMode::MissingOnly,
+                        &providers,
+                        &std::sync::atomic::AtomicBool::new(false),
+                        options,
+                        |_| {},
+                    ) {
+                        Ok(outcome) => {
+                            if !matches!(outcome, lyrics_core::DownloadOutcome::NotFound) {
+                                rescan_paths.push(track.audio_path.clone());
+                                let _ = db.add_history(
+                                    &track.audio_path,
+                                    "watch-auto-lyrics",
+                                    None,
+                                    "Fetched lyrics for a newly scanned file",
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            crate::applog_error!(
+                                "Watch automation lyrics failed for {}: {error}",
+                                track.audio_path
+                            );
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    crate::applog_error!(
+                        "Watch automation providers failed for {}: {error}",
+                        track.audio_path
+                    );
+                }
+            }
+        }
+        if settings.watch_auto_covers {
+            let tags = lyrics_core::read_tags(&track.audio_path).unwrap_or_default();
+            if tags.cover.is_none() {
+                let artist = if tags.album_artist.trim().is_empty() {
+                    if tags.artist.trim().is_empty() {
+                        track.artist.as_str()
+                    } else {
+                        tags.artist.as_str()
+                    }
+                } else {
+                    tags.album_artist.as_str()
+                };
+                let album = if tags.album.trim().is_empty() {
+                    track.album.as_str()
+                } else {
+                    tags.album.as_str()
+                };
+                if let Ok(Some(bytes)) = lyrics_core::fetch_cover_art(artist, album) {
+                    if lyrics_core::replace_embedded_cover(&track.audio_path, &bytes).is_ok() {
+                        rescan_paths.push(track.audio_path.clone());
+                        let _ = db.add_history(
+                            &track.audio_path,
+                            "watch-auto-cover",
+                            None,
+                            "Fetched MusicBrainz cover for a newly scanned file",
+                        );
+                    }
+                }
+            }
+        }
+        if settings.watch_auto_loudness {
+            match lyrics_core::measure_loudness_detailed(std::path::Path::new(
+                &track.audio_path,
+            )) {
+                Ok(measurement) => {
+                    let _ = db.set_track_loudness(
+                        &track.audio_path,
+                        measurement.integrated_lufs,
+                    );
+                    if settings.write_replaygain_tags {
+                        let _ = lyrics_core::write_replay_gain(
+                            &track.audio_path,
+                            &lyrics_core::ReplayGainValues {
+                                track_gain_db: Some(-14.0 - measurement.integrated_lufs),
+                                track_peak: Some(measurement.peak_linear),
+                                album_gain_db: None,
+                                album_peak: None,
+                            },
+                        );
+                    }
+                }
+                Err(error) => {
+                    crate::applog_error!(
+                        "Watch automation loudness failed for {}: {error}",
+                        track.audio_path
+                    );
+                }
+            }
+        }
+    }
+    if !rescan_paths.is_empty() {
+        if let Ok(existing) = db.get_tracks_map() {
+            let path_bufs: Vec<PathBuf> = rescan_paths.iter().map(PathBuf::from).collect();
+            let result =
+                lyrics_core::scan_audio_paths_incremental(path_bufs, Some(&existing), |_, _| {});
+            let _ = db.upsert_scan(&result.changed_tracks, &result.metadata);
+        }
     }
 }
 
@@ -36,14 +190,16 @@ fn scan_all_directories(app_state: &Arc<Mutex<AppState>>) -> bool {
     let Ok(db) = open_database() else {
         return false;
     };
-    let Ok(dirs) = db.directories() else {
-        return false;
-    };
+    // Library folders plus the optional inbox folder (watched and
+    // scanned like a library folder so its files can be auto-processed
+    // and then organized).
+    let dirs = configured_directories();
     let Ok(existing_map) = db.get_tracks_map() else {
         return false;
     };
     let backfill = db.paths_missing_tag_metadata().unwrap_or_default();
     let mut any_changed = false;
+    let mut new_tracks: Vec<lyrics_core::Track> = Vec::new();
     for dir in &dirs {
         if let Ok(result) = lyrics_core::scan_directory_incremental_with_backfill(
             dir,
@@ -51,6 +207,11 @@ fn scan_all_directories(app_state: &Arc<Mutex<AppState>>) -> bool {
             &backfill,
             |_, _| {},
         ) {
+            for track in &result.changed_tracks {
+                if !existing_map.contains_key(&track.audio_path) {
+                    new_tracks.push(track.clone());
+                }
+            }
             let _ = db.upsert_scan(&result.changed_tracks, &result.metadata);
             let present: HashSet<String> = result
                 .all_tracks
@@ -68,6 +229,11 @@ fn scan_all_directories(app_state: &Arc<Mutex<AppState>>) -> bool {
             if !result.changed_tracks.is_empty() || pruned > 0 {
                 any_changed = true;
             }
+        }
+    }
+    if !new_tracks.is_empty() {
+        if let Ok(settings) = lyrics_core::load_settings() {
+            process_new_tracks(&db, &new_tracks, &settings);
         }
     }
     any_changed

@@ -998,6 +998,146 @@ pub(crate) fn wire_lyrics_editor(
         });
     }
 
+    // Guided auto-sync: fetch the best timed provider candidate and
+    // transfer its timings onto the current plain lines (monotonic
+    // alignment + interpolation), landing in Synced mode for review.
+    {
+        let weak = window.as_weak();
+        let session = Arc::clone(&session);
+        window.on_editor_auto_sync(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let (target, plain_source) = match session.lock() {
+                Ok(s) => {
+                    let source = if s.plain_edited || s.lines.is_empty() {
+                        if s.plain_text.trim().is_empty() {
+                            s.plain_lines
+                                .iter()
+                                .filter(|line| !line.trim().is_empty())
+                                .cloned()
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        } else {
+                            s.plain_text.clone()
+                        }
+                    } else {
+                        s.plain_lines
+                            .iter()
+                            .filter(|line| !line.trim().is_empty())
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join("\n")
+                    };
+                    (s.target.clone(), source)
+                }
+                Err(_) => return,
+            };
+            let Some(track) = target else {
+                w.set_editor_status_is_error(true);
+                w.set_editor_status_message("No track loaded.".into());
+                return;
+            };
+            let plain = lyrics_core::plain_lines_from_text(&plain_source);
+            if plain.is_empty() {
+                w.set_editor_status_is_error(true);
+                w.set_editor_status_message(
+                    "Add some plain lyric lines first, then auto-sync.".into(),
+                );
+                return;
+            }
+            w.set_editor_status_is_error(false);
+            w.set_editor_status_message("Finding a timed reference to transfer timings from…".into());
+            let event_loop = weak.clone();
+            let session = Arc::clone(&session);
+            std::thread::spawn(move || {
+                let result = (|| -> Result<lyrics_core::AutoSyncResult, String> {
+                    let settings = load_settings().map_err(|e| e.to_string())?;
+                    let db = open_database()?;
+                    let providers =
+                        crate::downloads::providers_for_settings(&db, &track, &settings)?;
+                    if providers.is_empty() {
+                        return Err("No lyrics providers are enabled in Settings.".to_string());
+                    }
+                    let cancelled = std::sync::atomic::AtomicBool::new(false);
+                    let scored = lyrics_core::collect_all_candidates_with_preference(
+                        &track,
+                        &providers,
+                        &cancelled,
+                        settings.prefer_word_sync,
+                        |_| {},
+                    );
+                    let reference_text = scored
+                        .iter()
+                        .find_map(|c| c.candidate.synced.clone())
+                        .ok_or_else(|| {
+                            "No timed (synced) candidate found to transfer timings from."
+                                .to_string()
+                        })?;
+                    let reference = parse_lines(&reference_text);
+                    if reference.len() < 3 {
+                        return Err(
+                            "The timed reference has too few timestamps to transfer.".to_string()
+                        );
+                    }
+                    let mut metadata = lyrics_core::parse_metadata(&plain_source);
+                    if metadata.title.is_none() {
+                        metadata.title = Some(track.title.clone());
+                    }
+                    if metadata.artist.is_none() {
+                        metadata.artist = Some(track.artist.clone());
+                    }
+                    if metadata.album.is_none() && !track.album.trim().is_empty() {
+                        metadata.album = Some(track.album.clone());
+                    }
+                    Ok(lyrics_core::auto_sync_lines(
+                        &plain,
+                        &reference,
+                        &metadata,
+                        track.duration_seconds,
+                        0.0,
+                    ))
+                })();
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(w) = event_loop.upgrade() else { return };
+                    match result {
+                        Ok(result) => {
+                            if let Ok(mut s) = session.lock() {
+                                s.lines = result.lines.clone();
+                                s.synced_edited = true;
+                                s.plain_edited = false;
+                                let (text, plain_lines) = plain_from_lines(&s.lines);
+                                s.plain_text = text;
+                                s.plain_lines = plain_lines;
+                                w.set_editor_plain_text(s.plain_text.clone().into());
+                                w.set_editor_plain_lines(ModelRc::new(VecModel::from(
+                                    text_to_plain_lines(&s.plain_text),
+                                )));
+                                w.set_editor_synced_lines(ModelRc::new(VecModel::from(
+                                    lines_to_ui(&s.lines),
+                                )));
+                            }
+                            w.set_editor_mode(1);
+                            w.set_editor_is_dirty(true);
+                            w.set_editor_status_is_error(false);
+                            w.set_editor_status_message(
+                                format!(
+                                    "Auto-sync matched {}/{} lines (confidence {:.0}%) — review, nudge, then Save.",
+                                    result.matched,
+                                    result.total,
+                                    result.confidence * 100.0
+                                )
+                                .into(),
+                            );
+                        }
+                        Err(error) => {
+                            w.set_editor_status_is_error(true);
+                            w.set_editor_status_message(error.into());
+                        }
+                    }
+                });
+            });
+        });
+    }
+
     // Save
     {
         let weak = window.as_weak();

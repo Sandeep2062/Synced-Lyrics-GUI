@@ -1,5 +1,6 @@
 pub mod art;
 pub mod audio;
+pub mod autosync;
 pub mod bundle;
 pub mod config;
 pub mod db;
@@ -8,17 +9,22 @@ pub mod download;
 pub mod fs;
 pub mod golden;
 pub mod health;
+pub mod history_center;
 pub mod identify;
+pub mod insights;
 pub mod loudness;
 pub mod lrc;
 pub mod matching;
 pub mod model;
+pub mod online_playlist;
+pub mod organizer;
 pub mod panic_hook;
 pub mod playlist;
 pub mod providers;
 pub mod rate_limiter;
 pub mod scanner;
 pub mod smart;
+pub mod tag_health;
 pub mod tags;
 pub mod translation;
 
@@ -46,7 +52,16 @@ pub use download::{
     DownloadError, DownloadEvent, DownloadOptions, DownloadOutcome, ProviderQuotaSnapshot,
     ScoredCandidate,
 };
-pub use fs::{backup_lyrics_file, write_atomic, write_atomic_with_backup, FileStoreError};
+pub use autosync::{
+    align_plain_lines, auto_sync_lines, auto_sync_plain_lyrics, fit_affine_transfer,
+    plain_lines_from_text, render_synced_lrc, AutoSyncResult,
+};
+pub use fs::{
+    archive_lyrics_version, backup_lyrics_file, list_lyrics_versions, lyrics_version_dir,
+    restore_lyrics_version, write_atomic, write_atomic_with_backup, write_atomic_with_version,
+    FileStoreError, LyricsVersion,
+};
+pub use history_center::{list_operations, restore_operation, OperationKind, OperationRecord};
 pub use golden::{
     build_golden_set, evaluate_golden_set, format_evaluation_report, GoldenCategory,
     GoldenEvaluationReport, GoldenThresholds, GoldenTrack, MetricScore,
@@ -61,7 +76,22 @@ pub use identify::{
     rank_lrclib_candidates, track_needs_identification, FilenamePattern, IdentificationSuggestion,
     ParsedFilename, TagWriteError,
 };
-pub use loudness::measure_loudness;
+pub use insights::{compute_insights, InsightRank, ListeningInsights};
+pub use loudness::{
+    measure_album_loudness, measure_loudness, measure_loudness_detailed, LoudnessMeasurement,
+};
+pub use online_playlist::{
+    match_online_playlist, parse_online_playlist, OnlinePlaylistEntry, OnlinePlaylistMatch,
+};
+pub use organizer::{
+    apply_organize_plan, load_media_server_inputs, media_server_report, plan_organize,
+    render_path_template, MediaServerInput, MediaServerIssue, MediaServerReport, OrganizeItem,
+    OrganizePlanItem,
+};
+pub use tag_health::{
+    apply_tag_health_patch, audit_tag_health, load_tag_health_inputs, TagHealthCategory,
+    TagHealthInput, TagHealthIssue, TagHealthStats,
+};
 pub use lrc::{
     apply_offset_tag, audit_lrc, find_active_line_index, find_active_word_index, has_word_timings,
     is_synced, parse_lines, parse_metadata, parse_timestamps, qrc_to_enhanced_lrc,
@@ -100,15 +130,20 @@ pub use tags::{
     apply_tag_patch, content_duplicate_groups, cover_info_for_bytes, create_tag_snapshot,
     delete_rename_undo, delete_tag_snapshot, embed_sidecar_lyrics, embedded_lyrics_info,
     embedded_lyrics_preview, extract_embedded_lyrics_to_sidecar, fetch_cover_art,
-    fetch_discogs_cover_art, filename_tag_patch, fingerprint_similarity, fingerprint_with_fpcalc,
-    format_number_pair, format_size, latest_rename_undo, latest_tag_snapshot, load_rename_undo,
-    load_tag_snapshot, lookup_acoustid, lookup_musicbrainz_match, parse_number_pair, parse_year,
-    plan_batch_rename, prune_tag_snapshots, read_cover_bytes, read_cover_image, read_tags,
-    rename_audio_file, render_filename_template, restore_tag_snapshot, save_rename_undo,
-    tag_export_rows, tags_to_csv, tags_to_json, write_tags, write_tags_patch, AcoustIdMatch,
-    AudioTags, BatchRenameItem, ContentDuplicateGroup, CoverAction, CoverInfo, DiscogsMatch,
-    EmbeddedLyricsInfo, MusicBrainzMatch, RenameUndoEntry, TagExportRow, TagPatch, TagSnapshot,
-    TagSnapshotEntry,
+    fetch_cover_candidates, fetch_discogs_cover_art, fetch_musicbrainz_release,
+    filename_tag_patch, fingerprint_similarity, fingerprint_with_fpcalc, folder_cover_candidate,
+    format_bpm, format_number_pair, format_size, latest_rename_undo, latest_tag_snapshot,
+    load_rename_undo, load_tag_snapshot, lookup_acoustid, lookup_musicbrainz_match,
+    musicbrainz_release_tag_patch, optimize_cover_bytes, optimize_embedded_cover,
+    parse_number_pair, parse_year, plan_batch_rename, plan_musicbrainz_release,
+    prune_tag_snapshots, read_cover_bytes, read_cover_image, read_replay_gain, read_tags,
+    rename_audio_file, render_filename_template, replace_embedded_cover, restore_tag_snapshot,
+    save_rename_undo, search_musicbrainz_releases, snapshot_dirs, tag_export_rows, tags_to_csv,
+    tags_to_json, write_replay_gain, write_tags, write_tags_patch, AcoustIdMatch, AudioTags,
+    BatchRenameItem, ContentDuplicateGroup, CoverAction, CoverCandidate, CoverInfo, DiscogsMatch,
+    EmbeddedLyricsInfo, MusicBrainzMatch, MusicBrainzRelease, MusicBrainzReleaseLocalTrack,
+    MusicBrainzReleaseMatch, MusicBrainzReleaseSummary, MusicBrainzReleaseTrack, RenameUndoEntry,
+    ReplayGainValues, TagExportRow, TagPatch, TagSnapshot, TagSnapshotEntry,
 };
 pub use translation::{
     align_translations, aligned_plain_text, load_translation_lines, translate_lines,

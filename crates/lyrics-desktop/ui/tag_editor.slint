@@ -23,6 +23,11 @@ export component TagEditor inherits Rectangle {
     in-out property <string> disc: "";
     in-out property <string> comment: "";
     in-out property <bool> compilation: false;
+    in-out property <string> bpm: "";
+    in-out property <string> musical-key: "";
+    in-out property <string> isrc: "";
+    in-out property <string> label: "";
+    in-out property <string> replaygain-info: "";
     in-out property <string> musicbrainz-track-id: "";
     in-out property <string> musicbrainz-release-id: "";
     in-out property <string> musicbrainz-artist-id: "";
@@ -48,6 +53,9 @@ export component TagEditor inherits Rectangle {
     callback remove-cover();
     callback fetch-cover();
     callback fetch-discogs-cover();
+    callback compare-covers();
+    callback write-replaygain();
+    callback match-release();
     callback from-filename();
     callback rename-file();
     callback extract-lyrics();
@@ -396,6 +404,65 @@ export component TagEditor inherits Rectangle {
                             }
                         }
 
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 3px;
+                                Text { text: "BPM"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
+                                TextField {
+                                    placeholder: root.batch-mode ? "(keep)" : "128";
+                                    text <=> root.bpm;
+                                    edited => { root.is-dirty = true; root.field-edited("bpm"); }
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 3px;
+                                Text { text: "Musical Key"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
+                                TextField {
+                                    placeholder: root.batch-mode ? "(keep)" : "8A";
+                                    text <=> root.musical-key;
+                                    edited => { root.is-dirty = true; root.field-edited("musical-key"); }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 3px;
+                                Text { text: "ISRC"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
+                                TextField {
+                                    placeholder: root.batch-mode ? "(keep)" : "";
+                                    text <=> root.isrc;
+                                    edited => { root.is-dirty = true; root.field-edited("isrc"); }
+                                }
+                            }
+
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 3px;
+                                Text { text: "Label"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
+                                TextField {
+                                    placeholder: root.batch-mode ? "(keep)" : "";
+                                    text <=> root.label;
+                                    edited => { root.is-dirty = true; root.field-edited("label"); }
+                                }
+                            }
+                        }
+
+                        if root.replaygain-info != "": Text {
+                            text: root.replaygain-info;
+                            color: Theme.text-dim;
+                            font-size: 11px;
+                            wrap: word-wrap;
+                        }
+
                         VerticalLayout {
                             spacing: 3px;
                             Text { text: "MusicBrainz Track ID"; color: Theme.text-muted; font-size: 11px; font-weight: 600; }
@@ -641,6 +708,31 @@ export component TagEditor inherits Rectangle {
                     Rectangle {
                         height: 30px;
                         border-radius: 15px;
+                        background: compare_covers_ta.has-hover ? Theme.accent-violet-soft : Theme.bg-card;
+                        border-width: 1px;
+                        border-color: compare_covers_ta.has-hover ? Theme.accent-violet : Theme.stroke-soft;
+                        animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                        HorizontalLayout {
+                            alignment: center;
+                            Text {
+                                text: "Compare cover candidates…";
+                                color: Theme.accent-violet;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        compare_covers_ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.compare-covers(); }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 30px;
+                        border-radius: 15px;
                         background: mb_lookup_ta.has-hover ? Theme.accent-violet-soft : Theme.bg-card;
                         border-width: 1px;
                         border-color: mb_lookup_ta.has-hover ? Theme.accent-violet : Theme.stroke-soft;
@@ -685,6 +777,56 @@ export component TagEditor inherits Rectangle {
                         acoustid_ta := TouchArea {
                             mouse-cursor: pointer;
                             clicked => { root.identify-acoustid(); }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 30px;
+                        border-radius: 15px;
+                        background: match_release_ta.has-hover ? Theme.accent-violet-soft : Theme.bg-card;
+                        border-width: 1px;
+                        border-color: match_release_ta.has-hover ? Theme.accent-violet : Theme.stroke-soft;
+                        animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                        HorizontalLayout {
+                            alignment: center;
+                            Text {
+                                text: root.batch-mode ? "Match whole album to a MusicBrainz release…" : "Match album to a MusicBrainz release…";
+                                color: Theme.accent-violet;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        match_release_ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.match-release(); }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 30px;
+                        border-radius: 15px;
+                        background: write_rg_ta.has-hover ? Theme.accent-violet-soft : Theme.bg-card;
+                        border-width: 1px;
+                        border-color: write_rg_ta.has-hover ? Theme.accent-violet : Theme.stroke-soft;
+                        animate background { duration: Theme.motion-fast; easing: ease-out; }
+
+                        HorizontalLayout {
+                            alignment: center;
+                            Text {
+                                text: "Write ReplayGain tags…";
+                                color: Theme.accent-violet;
+                                font-size: 11px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
+
+                        write_rg_ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.write-replaygain(); }
                         }
                     }
 

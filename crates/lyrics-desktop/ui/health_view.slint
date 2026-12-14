@@ -72,6 +72,7 @@ export component HealthView inherits Rectangle {
     callback delete-lyrics-by-path(string);
     callback mark-track-good(string);
     callback re-audit();
+    callback tag-health-audit();
     callback fix-all-safe();
     callback preview-single-issue(int);
     callback resume-batch();
@@ -121,6 +122,30 @@ export component HealthView inherits Rectangle {
             }
             HorizontalLayout {
                 alignment: end;
+                spacing: 10px;
+                Rectangle {
+                    height: 34px;
+                    background: taghealth_header.has-hover ? Theme.accent-violet-soft : Theme.bg-surface;
+                    border-radius: Theme.radius-sm;
+                    border-width: 1px;
+                    border-color: taghealth_header.has-hover ? Theme.accent-violet : Theme.stroke-soft;
+                    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        spacing: 7px;
+                        alignment: center;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: "Tag & Audio Health…";
+                            color: Theme.accent-violet;
+                            font-size: 12px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                    taghealth_header := TouchArea { mouse-cursor: pointer; clicked => { root.tag-health-audit(); } }
+                }
                 Rectangle {
                     height: 34px;
                     background: audit_header.has-hover ? Theme.bg-hover : Theme.bg-surface;

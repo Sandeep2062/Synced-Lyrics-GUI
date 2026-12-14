@@ -66,6 +66,10 @@ pub struct HistoryEntry {
     pub provider: Option<String>,
     pub details: String,
     pub created_at: f64,
+    #[serde(default)]
+    pub job_id: Option<i64>,
+    #[serde(default)]
+    pub undo_ref: Option<String>,
 }
 
 /// Richer per-track metadata captured at scan time (tags the core `Track`
@@ -418,9 +422,24 @@ impl LibraryDb {
         provider: Option<&str>,
         details: &str,
     ) -> Result<(), RepositoryError> {
+        self.add_history_detailed(audio_path, action, provider, details, None, None)
+    }
+
+    /// Like [`Self::add_history`], with the batch job and undo manifest a
+    /// Restore-Center-capable action should point back at.
+    pub fn add_history_detailed(
+        &self,
+        audio_path: &str,
+        action: &str,
+        provider: Option<&str>,
+        details: &str,
+        job_id: Option<i64>,
+        undo_ref: Option<&str>,
+    ) -> Result<(), RepositoryError> {
         self.connection.execute(
-            "INSERT INTO history (audio_path, action, provider, details) VALUES (?1, ?2, ?3, ?4)",
-            params![audio_path, action, provider, details],
+            "INSERT INTO history (audio_path, action, provider, details, job_id, undo_ref)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![audio_path, action, provider, details, job_id, undo_ref],
         )?;
         Ok(())
     }
@@ -467,8 +486,9 @@ impl LibraryDb {
 
     /// Point every row that references a track at its new audio path (the
     /// tag editor's rename-from-tags): the track row and lyrics path, its
-    /// metadata, favorites, playlist membership and queue entries follow
-    /// the file. History rows stay as the historical record.
+    /// metadata, favorites, playlist membership, queue entries,
+    /// fingerprints, lyrics cache, and history follow the file, so play
+    /// counts and insights survive renames and library organization.
     pub fn rename_track_path(
         &self,
         old_audio_path: &str,
@@ -486,6 +506,9 @@ impl LibraryDb {
             "favorites",
             "playlist_tracks",
             "queue_items",
+            "fingerprints",
+            "lyrics_cache",
+            "history",
         ] {
             transaction.execute(
                 &format!("UPDATE {table} SET audio_path = ?1 WHERE audio_path = ?2"),
@@ -551,7 +574,7 @@ impl LibraryDb {
     pub fn history_entries(&self, limit: usize) -> Result<Vec<HistoryEntry>, RepositoryError> {
         let mut statement = self.connection.prepare(
             "SELECT h.audio_path, COALESCE(t.artist, ''), COALESCE(t.title, ''),
-                    h.action, h.provider, h.details, h.created_at
+                    h.action, h.provider, h.details, h.created_at, h.job_id, h.undo_ref
              FROM history h LEFT JOIN tracks t ON t.audio_path = h.audio_path
              ORDER BY h.created_at DESC, h.id DESC LIMIT ?1",
         )?;
@@ -565,10 +588,58 @@ impl LibraryDb {
                     provider: row.get(4)?,
                     details: row.get(5)?,
                     created_at: row.get(6)?,
+                    job_id: row.get(7)?,
+                    undo_ref: row.get(8)?,
                 })
             })?
             .collect::<Result<Vec<HistoryEntry>, _>>()?;
         Ok(entries)
+    }
+
+    /// Newest-first history for one track (Restore Center per-file view).
+    pub fn history_for_path(
+        &self,
+        audio_path: &str,
+        limit: usize,
+    ) -> Result<Vec<HistoryEntry>, RepositoryError> {
+        let mut statement = self.connection.prepare(
+            "SELECT h.audio_path, COALESCE(t.artist, ''), COALESCE(t.title, ''),
+                    h.action, h.provider, h.details, h.created_at, h.job_id, h.undo_ref
+             FROM history h LEFT JOIN tracks t ON t.audio_path = h.audio_path
+             WHERE h.audio_path = ?1
+             ORDER BY h.created_at DESC, h.id DESC LIMIT ?2",
+        )?;
+        let entries = statement
+            .query_map(params![audio_path, limit as i64], |row| {
+                Ok(HistoryEntry {
+                    audio_path: row.get(0)?,
+                    artist: row.get(1)?,
+                    title: row.get(2)?,
+                    action: row.get(3)?,
+                    provider: row.get(4)?,
+                    details: row.get(5)?,
+                    created_at: row.get(6)?,
+                    job_id: row.get(7)?,
+                    undo_ref: row.get(8)?,
+                })
+            })?
+            .collect::<Result<Vec<HistoryEntry>, _>>()?;
+        Ok(entries)
+    }
+
+    /// Every play event as `(audio_path, played_at_unix)` — the raw rows
+    /// behind play counts, recency, and listening insights.
+    pub fn play_events(&self) -> Result<Vec<(String, i64)>, RepositoryError> {
+        let mut statement = self.connection.prepare(
+            "SELECT audio_path, created_at FROM history WHERE action = 'play'
+             ORDER BY created_at, id",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
     }
 
     /// `PRAGMA integrity_check` result ("ok" for a healthy database).
@@ -1695,6 +1766,12 @@ impl LibraryDb {
             "ALTER TABLE tracks ADD COLUMN audit_approved INTEGER NOT NULL DEFAULT 0",
             [],
         );
+        let _ = self
+            .connection
+            .execute("ALTER TABLE history ADD COLUMN job_id INTEGER", []);
+        let _ = self
+            .connection
+            .execute("ALTER TABLE history ADD COLUMN undo_ref TEXT", []);
 
         // Create indexes for migrated columns after ensuring columns exist
         let _ = self.connection.execute(

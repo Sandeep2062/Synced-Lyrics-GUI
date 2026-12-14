@@ -335,6 +335,94 @@ back, refusing collisions.
 cover art (and parsed artist/album/year) from Discogs — add a free token
 in Settings first. Headless: `synced-lyrics-cli tags <file>
 --fetch-discogs-cover`.
+
+**BPM, key, ISRC, label:** the editor also carries BPM, Musical Key,
+ISRC, and Label fields (ID3 `TBPM`/`TKEY`/`TSRC`/`TPUB`, Vorbis
+`BPM`/`INITIALKEY`/`ISRC`/`LABEL`, MP4 equivalents). They work in batch
+patches, `--set bpm=128 --set musical-key=8A --set isrc=.. --set
+label=..`, rename templates (`{bpm}`, `{musical-key}`, `{isrc}`,
+`{label}`), and tag exports.
+
+**Compare cover candidates…** opens the cover manager: folder artwork
+plus MusicBrainz and Discogs front covers side by side (source, size,
+dimensions). *Use cover* stages the pick into the editor — Save embeds
+it. *Shrink oversized cover* downscales an embedded image larger than
+1000px in place (snapshot first). Headless:
+`synced-lyrics-cli covers <file>` lists candidates, `covers apply <file>
+<n>` embeds one, `covers optimize <files…>` shrinks oversized covers.
+
+**Match album to a MusicBrainz release…** (tag editor, album batch
+mode) searches releases for the album, takes the best release, and
+matches every local track to its tracklist by disc/track number, title,
+artist, and duration. The preview shows each pairing; applying writes
+album/artist fields, MBIDs, label, and track/disc numbers everywhere
+(snapshot first, Undo Tags reverses). Headless:
+`synced-lyrics-cli release-tag <files…> [--release-id <id> | --artist ..
+--album ..] [--apply] [--fetch-cover]`.
+
+**Write ReplayGain tags…** measures the selection (album-grouped) and,
+after preview, embeds track+album gain/peak into the tags relative to
+−14 LUFS — so other players normalize too, not just this app. A tag
+snapshot is taken first. Requirements: none beyond decode time. The
+same write is available from the track context menu, and Settings →
+*Write ReplayGain tags* makes `replaygain scan` embed what it measures.
+Headless: `synced-lyrics-cli replaygain write <files…|folder>`.
+
+**Tag & Audio Health** (Health tab → *Tag & Audio Health…*, or
+`synced-lyrics-cli tag-health [dirs…] [--apply]`) audits tags and audio
+facts library-wide: missing title/artist/album/album-artist/year/
+genre/track fields, implausible years/BPMs and track>total values,
+album-inconsistent album-artist/year/genre, duplicate track numbers,
+missing or mixed-album or oversized (>1000px / >1.5MB) covers, low
+lossy bitrates, missing loudness, and unreadable files. Safe local
+fixes (majority/filename tag fills, cover shrink, loudness measure —
+plus ReplayGain tag writing when enabled) are previewed and applied
+with a snapshot; network fixes stay manual.
+
+**Restore Center** (*Restore…* on the Tracks toolbar, or
+`synced-lyrics-cli history [list|restore <n>]`) lists every undoable
+operation newest-first: tag snapshots, rename/organize manifests, and
+timestamped lyrics versions (each overwrite now archives a labelled
+version next to the `.lrc`, keeping the newest 20 per file). Restoring
+a tag snapshot or rename first snapshots/saves a way back; restoring a
+lyrics version archives the current file first.
+
+**Organize…** (Tracks toolbar) plans moving the whole library under a
+folder template (`{album-artist}/{album}/{track} - {title}`) with
+collision/LRC checks per file, previews every move, then moves audio +
+`.lrc` together and records a rename-undo manifest (Undo Rename /
+Restore Center reverses). Headless:
+`synced-lyrics-cli organize <root> --template '…' [--apply]`.
+
+**Watched-folder automation:** Settings → *Performance & Scanning* can
+auto-download missing lyrics, fetch MusicBrainz covers, and measure
+loudness (optionally writing ReplayGain tags) for newly scanned files,
+and an optional *Inbox folder* is watched/scanned like a library folder
+so dropped songs get processed automatically, then organized with the
+tools above.
+
+**Guided auto-sync:** in the lyrics editor (Synced toolbar →
+*Auto-sync*), plain lines are timed by aligning them monotonically to
+the best timed provider candidate and interpolating unmatched lines.
+Headless: `synced-lyrics-cli autosync <file> [--reference <timed.lrc>]
+[--anchors 0:12.0,40:150.0] [--dry-run]` — anchors fit tempo scale +
+offset for a different-length reference performance.
+
+**Import Playlist…** (Tracks toolbar) accepts Spotify/YouTube Music
+CSV/JSON exports and text/M3U files: entries are fuzzy-matched against
+the library (artist/title/duration, version-aware), matched and
+unmatched/ambiguous entries are listed for review, and *Create
+playlist* adds only confident matches. Headless:
+`synced-lyrics-cli playlist import <file>` does the same, with fuzzy
+fallback for unresolved `.m3u` entries too.
+
+**Insights & media-server report:** *Insights* (Tracks toolbar)
+summarizes play history — totals, streaks, top tracks/artists/albums/
+genres/decades, forgotten favorites, unplayed albums
+(`synced-lyrics-cli insights [--json]`). `synced-lyrics-cli
+media-report [dirs…] [--json] [--export report.json]` judges every
+track for Plex/Jellyfin/Navidrome: complete tags, embedded cover,
+synced lyrics, and ReplayGain/loudness coverage.
 - From your file manager you can also reach the editor directly:
   Windows Explorer → *Edit Tags with Synced Lyrics* (installer-registered;
   on Windows 11 it may sit under **Show more options…**), Linux → the
@@ -505,6 +593,41 @@ synced-lyrics-cli find --status word-synced --min-bitrate 1000
 # Measure loudness for ReplayGain playback (stores LUFS in the library DB)
 synced-lyrics-cli replaygain scan ~/Music
 synced-lyrics-cli replaygain show "~/Music/Artist/Album/01. Song.flac"
+# ...or embed ReplayGain gain/peak into the tags themselves (snapshot first)
+synced-lyrics-cli replaygain write ~/Music/Artist/Album/*.flac --dry-run
+synced-lyrics-cli replaygain write ~/Music/Artist/Album/*.flac
+
+# Tag & audio audit (missing/invalid tags, covers, bitrates, loudness)
+synced-lyrics-cli tag-health ~/Music
+synced-lyrics-cli tag-health ~/Music --apply          # safe local fixes only
+
+# Restore Center: tag snapshots, renames, lyrics versions
+synced-lyrics-cli history
+synced-lyrics-cli history restore 1
+
+# Cover candidates / shrink oversized embedded covers
+synced-lyrics-cli covers "~/Music/Artist/Album/01. Song.flac"
+synced-lyrics-cli covers apply "~/Music/Artist/Album/01. Song.flac" 1
+synced-lyrics-cli covers optimize "~/Music/Artist/Album/01. Song.flac"
+
+# Whole-album MusicBrainz release tagging (picker when ambiguous)
+synced-lyrics-cli release-tag ~/Music/Artist/Album/*.flac --dry-run
+synced-lyrics-cli release-tag ~/Music/Artist/Album/*.flac --apply
+
+# Organize the library into folders by template (preview, then --apply)
+synced-lyrics-cli organize ~/Music --template '{album-artist}/{album}/{track} - {title}'
+synced-lyrics-cli organize ~/Music --template '{album-artist}/{album}/{track} - {title}' --apply
+
+# Guided plain-lyrics auto-sync (timed reference or best provider candidate)
+synced-lyrics-cli autosync "~/Music/Artist/Album/01. Song.flac" --dry-run
+synced-lyrics-cli autosync "~/Music/Artist/Album/01. Song.flac" --reference ~/ref.lrc
+
+# Online playlist exports (Spotify/YouTube CSV/JSON) fuzzy-matched to the library
+synced-lyrics-cli playlist import ~/Downloads/Playlist1.csv
+
+# Listening insights + media-server readiness report
+synced-lyrics-cli insights
+synced-lyrics-cli media-report --json ~/Music
 
 # Library database backup / restore
 synced-lyrics-cli backup ~/backups/
