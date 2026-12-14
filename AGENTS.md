@@ -18,6 +18,17 @@ canonical Linux gate:
 
 If a host is offline, move to the next one. Do not fall back to this PC.
 
+**Linode busy? Overflow, don't stack.** Check `linode-builder ps` first; if
+the box is building, don't start a second cargo run on it — use an idle
+alternative that can build the target: `ssh anuj` / `ssh old-pc` for Windows
+check/clippy/fmt (cargo test/build on anuj currently fails at link — MSVC
+linker missing), or the GitHub Actions runner via
+`.github/workflows/rust.yml` and its existing triggers (tag push = release
+build, pull request). That workflow has no `workflow_dispatch` by design —
+never push a tag merely to borrow a runner. This repo has no Azure DevOps
+pipeline. Linux release binaries come only from Linode or GitHub's Linux
+runners, never from anuj.
+
 ## Linode builder (Linux)
 
 Run from this repo's directory on this PC (the helper rsyncs the source;
