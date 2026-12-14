@@ -515,6 +515,9 @@ fn open_database() -> Result<LibraryDb, String> {
 /// like adding them in the GUI.
 fn scan_folders(db: &LibraryDb, dirs: &[PathBuf], quiet: bool) -> Result<Vec<Track>, String> {
     let mut existing: HashMap<String, Track> = db.get_tracks_map().map_err(|e| e.to_string())?;
+    // Tracks whose tag metadata was never captured (pre-metadata scans)
+    // get probed on this pass so Genre/Year browse + smart playlists fill in.
+    let backfill = db.paths_missing_tag_metadata().unwrap_or_default();
     let mut scanned: Vec<Track> = Vec::new();
 
     for dir in dirs {
@@ -523,8 +526,13 @@ fn scan_folders(db: &LibraryDb, dirs: &[PathBuf], quiet: bool) -> Result<Vec<Tra
         let absolute = dir.canonicalize().unwrap_or_else(|_| dir.clone());
         let root = absolute.to_string_lossy().to_string();
         db.add_directory(&root).map_err(|e| e.to_string())?;
-        let result = scan_directory_incremental(&absolute, Some(&existing))
-            .map_err(|e| format!("scan of {} failed: {e:?}", dir.display()))?;
+        let result = lyrics_core::scan_directory_incremental_with_backfill(
+            &absolute,
+            Some(&existing),
+            &backfill,
+            |_, _| {},
+        )
+        .map_err(|e| format!("scan of {} failed: {e:?}", dir.display()))?;
         db.upsert_scan(&result.changed_tracks, &result.metadata)
             .map_err(|e| e.to_string())?;
         let present: std::collections::HashSet<String> = result
