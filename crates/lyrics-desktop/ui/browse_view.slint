@@ -28,6 +28,7 @@ export component BrowseView inherits Rectangle {
     callback select-group(int);
     callback play-track(int);
     callback play-all();
+    callback create-smart-from-group();
     callback edit-track-tags(int);
     callback edit-track-lyrics(int);
     callback toggle-track-favorite(int);
@@ -182,6 +183,29 @@ export component BrowseView inherits Rectangle {
                             font-size: 13px;
                             overflow: elide;
                             min-width: 0px;
+                        }
+                    }
+
+                    Rectangle {
+                        y: (parent.height - self.height) / 2;
+                        height: 36px;
+                        width: 176px;
+                        border-radius: 18px;
+                        background: smart_ta.has-hover ? Theme.accent-violet-soft : Theme.bg-card;
+                        border-width: 1px;
+                        border-color: Theme.accent-violet;
+                        animate background { duration: Theme.motion-fast; easing: ease-out; }
+                        Text {
+                            text: "⚡ Smart playlist";
+                            color: Theme.accent-violet;
+                            font-size: 12px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        smart_ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.create-smart-from-group(); }
                         }
                     }
 

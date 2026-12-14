@@ -206,6 +206,7 @@ export component AlbumsView inherits Rectangle {
     callback open-album(int);
     callback back-to-grid();
     callback download-album(int);
+    callback translate-album(int);
     callback play-track(int);
     callback play-all-album();
     callback edit-album-tags(int);
@@ -454,6 +455,31 @@ export component AlbumsView inherits Rectangle {
                     playall_ta := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { root.play-all-album(); }
+                    }
+                }
+
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    height: 34px;
+                    width: 150px;
+                    border-radius: 17px;
+                    background: tr_ta.has-hover ? Theme.accent-violet-soft : Theme.bg-card;
+                    border-width: 1px;
+                    border-color: Theme.accent-violet;
+                    animate background { duration: Theme.motion-fast; easing: ease-out; }
+                    HorizontalLayout {
+                        alignment: center;
+                        Text {
+                            text: "Translate album";
+                            color: Theme.accent-violet;
+                            font-size: 12px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                    tr_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.translate-album(root.selected-album-index); }
                     }
                 }
 
