@@ -808,7 +808,7 @@ fn save_batch(
                 s.batch_saved.insert(track.audio_path.clone());
             }
         }
-        refresh_batch_rows(w, session, &w.get_tag_editor_batch_filter().to_string());
+        refresh_batch_rows(w, session, w.get_tag_editor_batch_filter().as_ref());
         if *cover_action != CoverAction::Keep {
             for track in &updated_tracks {
                 invalidate_track_cover(&track.audio_path);
@@ -2361,7 +2361,7 @@ pub(crate) fn wire_tag_editor(
         let session = Arc::clone(&session);
         window.on_tag_editor_batch_filter_changed(move |query| {
             if let Some(w) = weak.upgrade() {
-                refresh_batch_rows(&w, &session, &query.to_string());
+                refresh_batch_rows(&w, &session, query.as_ref());
             }
         });
     }
