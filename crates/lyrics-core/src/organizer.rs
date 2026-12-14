@@ -66,11 +66,7 @@ fn same_existing_file(a: &Path, b: &Path) -> bool {
 /// template whose last segment is the file stem). Collisions with
 /// existing files, with each other, and with `.lrc` companions are
 /// reported per item before anything moves.
-pub fn plan_organize(
-    items: &[OrganizeItem],
-    root: &Path,
-    template: &str,
-) -> Vec<OrganizePlanItem> {
+pub fn plan_organize(items: &[OrganizeItem], root: &Path, template: &str) -> Vec<OrganizePlanItem> {
     let mut planned: Vec<OrganizePlanItem> = Vec::with_capacity(items.len());
     let mut claimed: HashMap<String, usize> = HashMap::new();
     for item in items {
@@ -91,7 +87,10 @@ pub fn plan_organize(
             .map(|ext| ext.to_string_lossy().into_owned())
             .unwrap_or_default();
         let relative = PathBuf::from(&rendered);
-        let file_name = match relative.file_name().map(|name| name.to_string_lossy().into_owned()) {
+        let file_name = match relative
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+        {
             Some(stem) if !stem.is_empty() => {
                 if extension.is_empty() {
                     stem
@@ -108,10 +107,7 @@ pub fn plan_organize(
                 continue;
             }
         };
-        let parent = relative
-            .parent()
-            .map(Path::to_path_buf)
-            .unwrap_or_default();
+        let parent = relative.parent().map(Path::to_path_buf).unwrap_or_default();
         let new_path = root.join(parent).join(file_name);
         let mut plan = OrganizePlanItem {
             old_path: item.old_path.clone(),
@@ -257,8 +253,14 @@ pub fn load_media_server_inputs(
                     .as_deref()
                     .map(crate::lrc::is_synced)
                     .unwrap_or(false);
-            let any = sidecar_text.as_deref().map(|t| !t.trim().is_empty()).unwrap_or(false)
-                || embedded_text.as_deref().map(|t| !t.trim().is_empty()).unwrap_or(false);
+            let any = sidecar_text
+                .as_deref()
+                .map(|t| !t.trim().is_empty())
+                .unwrap_or(false)
+                || embedded_text
+                    .as_deref()
+                    .map(|t| !t.trim().is_empty())
+                    .unwrap_or(false);
             MediaServerInput {
                 track: track.clone(),
                 tags: crate::tags::read_tags(&track.audio_path).unwrap_or_default(),
@@ -342,8 +344,9 @@ mod tests {
 
     #[test]
     fn renders_folder_templates() {
-        let rendered = render_path_template("{album-artist}/{album}/{track} - {title}", &tags("Song"))
-            .expect("render");
+        let rendered =
+            render_path_template("{album-artist}/{album}/{track} - {title}", &tags("Song"))
+                .expect("render");
         assert_eq!(rendered, "The Artist/The Album/01 - Song");
     }
 
@@ -362,13 +365,25 @@ mod tests {
         std::fs::write(&a, b"a").unwrap();
         std::fs::write(&b, b"b").unwrap();
         let items = vec![
-            OrganizeItem { old_path: a.clone(), tags: tags("Same") },
-            OrganizeItem { old_path: b.clone(), tags: tags("Same") },
+            OrganizeItem {
+                old_path: a.clone(),
+                tags: tags("Same"),
+            },
+            OrganizeItem {
+                old_path: b.clone(),
+                tags: tags("Same"),
+            },
         ];
-        let plan = plan_organize(&items, &dir.join("lib"), "{artist}/{album}/{track} - {title}");
+        let plan = plan_organize(
+            &items,
+            &dir.join("lib"),
+            "{artist}/{album}/{track} - {title}",
+        );
         assert!(plan[0].error.is_none(), "{plan:?}");
         assert!(plan[1].error.is_some());
-        assert!(plan[0].new_path.ends_with("The Artist/The Album/01 - Same.flac"));
+        assert!(plan[0]
+            .new_path
+            .ends_with("The Artist/The Album/01 - Same.flac"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

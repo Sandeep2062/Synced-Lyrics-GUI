@@ -599,9 +599,9 @@ pub fn apply_tag_patch(tags: &mut AudioTags, assignment: &str) -> Result<(), Str
             tags.bpm = if value.is_empty() {
                 None
             } else {
-                let bpm: f64 = value
-                    .parse()
-                    .map_err(|_| format!("BPM must be a number like 128 or 128.5, got '{value}'"))?;
+                let bpm: f64 = value.parse().map_err(|_| {
+                    format!("BPM must be a number like 128 or 128.5, got '{value}'")
+                })?;
                 if !bpm.is_finite() || bpm <= 0.0 {
                     return Err(format!("BPM must be positive, got '{value}'"));
                 }
@@ -804,7 +804,11 @@ fn parse_gain_db(text: Option<&str>) -> Option<f64> {
 }
 
 fn parse_peak(text: Option<&str>) -> Option<f64> {
-    text?.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0)
+    text?
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v >= 0.0)
 }
 
 fn format_gain_db(value: f64) -> String {
@@ -822,7 +826,10 @@ pub fn read_replay_gain(path: impl AsRef<Path>) -> Result<ReplayGainValues, TagW
         .map_err(|error| TagWriteError::Probe(error.to_string()))?
         .read()
         .map_err(|error| TagWriteError::Read(error.to_string()))?;
-    let Some(tag) = tagged_file.primary_tag().or_else(|| tagged_file.first_tag()) else {
+    let Some(tag) = tagged_file
+        .primary_tag()
+        .or_else(|| tagged_file.first_tag())
+    else {
         return Ok(ReplayGainValues::default());
     };
     Ok(ReplayGainValues {
@@ -840,21 +847,21 @@ pub fn write_replay_gain(
     values: &ReplayGainValues,
 ) -> Result<(), TagWriteError> {
     edit_primary_tag(path.as_ref(), |tag| {
-        let apply_gain = |tag: &mut Tag, key: ItemKey, value: Option<f64>| {
-            match value.filter(|v| v.is_finite()) {
-                Some(value) => {
-                    let _ = tag.insert_text(key, format_gain_db(value));
-                }
-                None => tag.remove_key(&key),
+        let apply_gain = |tag: &mut Tag, key: ItemKey, value: Option<f64>| match value
+            .filter(|v| v.is_finite())
+        {
+            Some(value) => {
+                let _ = tag.insert_text(key, format_gain_db(value));
             }
+            None => tag.remove_key(&key),
         };
-        let apply_peak = |tag: &mut Tag, key: ItemKey, value: Option<f64>| {
-            match value.filter(|v| v.is_finite() && *v >= 0.0) {
-                Some(value) => {
-                    let _ = tag.insert_text(key, format_peak(value));
-                }
-                None => tag.remove_key(&key),
+        let apply_peak = |tag: &mut Tag, key: ItemKey, value: Option<f64>| match value
+            .filter(|v| v.is_finite() && *v >= 0.0)
+        {
+            Some(value) => {
+                let _ = tag.insert_text(key, format_peak(value));
             }
+            None => tag.remove_key(&key),
         };
         apply_gain(tag, ItemKey::ReplayGainTrackGain, values.track_gain_db);
         apply_peak(tag, ItemKey::ReplayGainTrackPeak, values.track_peak);
@@ -1403,16 +1410,24 @@ pub fn fetch_cover_candidates(
                         .and_then(|r| r.as_array())
                         .cloned()
                         .unwrap_or_default();
-                    for result in results.iter().filter(|r| !json_text(r, "cover_image").is_empty()).take(3) {
+                    for result in results
+                        .iter()
+                        .filter(|r| !json_text(r, "cover_image").is_empty())
+                        .take(3)
+                    {
                         let url = json_text(result, "cover_image");
                         let Ok(Some(bytes)) = download_cover_bytes(&client, &url) else {
                             continue;
                         };
                         let raw_title = json_text(result, "title");
                         let (parsed_artist, parsed_album) = match raw_title.split_once('–') {
-                            Some((left, right)) => (left.trim().to_string(), right.trim().to_string()),
+                            Some((left, right)) => {
+                                (left.trim().to_string(), right.trim().to_string())
+                            }
                             None => match raw_title.split_once(" - ") {
-                                Some((left, right)) => (left.trim().to_string(), right.trim().to_string()),
+                                Some((left, right)) => {
+                                    (left.trim().to_string(), right.trim().to_string())
+                                }
                                 None => (artist.to_string(), album.to_string()),
                             },
                         };
@@ -1570,9 +1585,10 @@ pub fn search_musicbrainz_releases(
                     .get("media")
                     .and_then(|m| m.as_array())
                     .and_then(|media| {
-                        media.iter().next().and_then(|first| {
-                            first.get("track-count").and_then(|c| c.as_u64())
-                        })
+                        media
+                            .iter()
+                            .next()
+                            .and_then(|first| first.get("track-count").and_then(|c| c.as_u64()))
                     })
                     .map(|c| c as u32)
             });
@@ -1624,10 +1640,7 @@ pub fn fetch_musicbrainz_release(release_id: &str) -> Result<MusicBrainzRelease,
     let client = musicbrainz_client()?;
     let response = client
         .get(format!("https://musicbrainz.org/ws/2/release/{release_id}"))
-        .query(&[
-            ("inc", "recordings+artists+labels"),
-            ("fmt", "json"),
-        ])
+        .query(&[("inc", "recordings+artists+labels"), ("fmt", "json")])
         .send()
         .map_err(|error| format!("MusicBrainz release fetch failed: {error}"))?;
     if !response.status().is_success() {
@@ -1815,9 +1828,7 @@ pub fn plan_musicbrainz_release(
             } else {
                 score += 0.05;
             }
-            if let (Some(local_disc), Some(local_track)) =
-                (local.disc_number, local.track_number)
-            {
+            if let (Some(local_disc), Some(local_track)) = (local.disc_number, local.track_number) {
                 if local_disc == track.disc_number && local_track == track.position {
                     score += 0.40;
                 } else if local_track == track.position {
@@ -1829,8 +1840,7 @@ pub fn plan_musicbrainz_release(
                     Some(duration),
                     Some(length_ms as f64 / 1000.0),
                 )
-                .0
-                    * 0.10;
+                .0 * 0.10;
             } else {
                 score += 0.05;
             }
@@ -1843,7 +1853,10 @@ pub fn plan_musicbrainz_release(
     let mut chosen: std::collections::HashMap<usize, (usize, f64)> =
         std::collections::HashMap::new();
     for (score, local_index, track_index) in scored {
-        if score < 0.45 || claimed_locals.contains(&local_index) || claimed_tracks.contains(&track_index) {
+        if score < 0.45
+            || claimed_locals.contains(&local_index)
+            || claimed_tracks.contains(&track_index)
+        {
             continue;
         }
         claimed_locals.insert(local_index);

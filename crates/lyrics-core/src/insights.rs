@@ -37,7 +37,11 @@ pub struct ListeningInsights {
     pub unplayed_albums: Vec<String>,
 }
 
-fn top_ranked(counts: &HashMap<String, i64>, detail_of: &dyn Fn(&str) -> String, limit: usize) -> Vec<InsightRank> {
+fn top_ranked(
+    counts: &HashMap<String, i64>,
+    detail_of: &dyn Fn(&str) -> String,
+    limit: usize,
+) -> Vec<InsightRank> {
     let mut rows: Vec<InsightRank> = counts
         .iter()
         .map(|(label, plays)| InsightRank {

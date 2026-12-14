@@ -20,17 +20,17 @@ use lyrics_core::{
     apply_organize_plan, content_duplicate_groups, create_tag_snapshot, delete_rename_undo,
     delete_tag_snapshot, embed_sidecar_lyrics, embedded_lyrics_info, embedded_lyrics_preview,
     extract_embedded_lyrics_to_sidecar, fetch_cover_art, fetch_cover_candidates,
-    fetch_discogs_cover_art, fetch_musicbrainz_release, filename_tag_patch, fingerprint_with_fpcalc,
-    folder_cover_candidate, format_bpm, format_number_pair, format_size, latest_rename_undo,
-    latest_tag_snapshot, load_rename_undo, load_tag_snapshot, lookup_acoustid,
-    lookup_musicbrainz_match, measure_album_loudness, measure_loudness_detailed, optimize_embedded_cover,
-    parse_filename, parse_number_pair, parse_year, plan_batch_rename, plan_musicbrainz_release,
-    plan_organize, prune_tag_snapshots, read_cover_image, read_replay_gain, read_tags,
-    rename_audio_file, render_filename_template, restore_tag_snapshot,
-    save_rename_undo, search_musicbrainz_releases, write_replay_gain, write_tags,
-    write_tags_patch, AcoustIdMatch, AudioTags, BatchRenameItem, CoverAction, CoverCandidate,
-    FingerprintRecord, LyricsStatus, MusicBrainzMatch, MusicBrainzReleaseLocalTrack,
-    OrganizeItem, OrganizePlanItem, ReplayGainValues, TagPatch, Track, TrackMetadata,
+    fetch_discogs_cover_art, fetch_musicbrainz_release, filename_tag_patch,
+    fingerprint_with_fpcalc, folder_cover_candidate, format_bpm, format_number_pair, format_size,
+    latest_rename_undo, latest_tag_snapshot, load_rename_undo, load_tag_snapshot, lookup_acoustid,
+    lookup_musicbrainz_match, measure_album_loudness, measure_loudness_detailed,
+    optimize_embedded_cover, parse_filename, parse_number_pair, parse_year, plan_batch_rename,
+    plan_musicbrainz_release, plan_organize, prune_tag_snapshots, read_cover_image,
+    read_replay_gain, read_tags, rename_audio_file, render_filename_template, restore_tag_snapshot,
+    save_rename_undo, search_musicbrainz_releases, write_replay_gain, write_tags, write_tags_patch,
+    AcoustIdMatch, AudioTags, BatchRenameItem, CoverAction, CoverCandidate, FingerprintRecord,
+    LyricsStatus, MusicBrainzMatch, MusicBrainzReleaseLocalTrack, OrganizeItem, OrganizePlanItem,
+    ReplayGainValues, TagPatch, Track, TrackMetadata,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::collections::HashSet;
@@ -438,12 +438,7 @@ pub(crate) fn open_tag_editor_for_track(
     window.set_tag_editor_disc(format_number_pair(tags.disc_number, tags.disc_total).into());
     window.set_tag_editor_comment(tags.comment.trim().into());
     window.set_tag_editor_compilation(tags.compilation);
-    window.set_tag_editor_bpm(
-        tags.bpm
-            .map(format_bpm)
-            .unwrap_or_default()
-            .into(),
-    );
+    window.set_tag_editor_bpm(tags.bpm.map(format_bpm).unwrap_or_default().into());
     window.set_tag_editor_musical_key(tags.musical_key.trim().into());
     window.set_tag_editor_isrc(tags.isrc.trim().into());
     window.set_tag_editor_label(tags.label.trim().into());
@@ -562,9 +557,7 @@ pub(crate) fn open_tag_editor_batch(
     );
     window.set_tag_editor_disc(common(&|t| format_number_pair(t.disc_number, t.disc_total)).into());
     window.set_tag_editor_compilation(all_tags.iter().all(|t| t.compilation));
-    window.set_tag_editor_bpm(
-        common(&|t| t.bpm.map(format_bpm).unwrap_or_default()).into(),
-    );
+    window.set_tag_editor_bpm(common(&|t| t.bpm.map(format_bpm).unwrap_or_default()).into());
     window.set_tag_editor_musical_key(common(&|t| t.musical_key.trim().to_string()).into());
     window.set_tag_editor_isrc(common(&|t| t.isrc.trim().to_string()).into());
     window.set_tag_editor_label(common(&|t| t.label.trim().to_string()).into());
@@ -572,15 +565,16 @@ pub(crate) fn open_tag_editor_batch(
         .iter()
         .filter(|t| {
             read_replay_gain(&t.audio_path)
-                .map(|values| {
-                    values.track_gain_db.is_some() || values.album_gain_db.is_some()
-                })
+                .map(|values| values.track_gain_db.is_some() || values.album_gain_db.is_some())
                 .unwrap_or(false)
         })
         .count();
     window.set_tag_editor_replaygain_info(
         if with_replaygain > 0 {
-            format!("ReplayGain tags on {with_replaygain} of {} files", tracks.len())
+            format!(
+                "ReplayGain tags on {with_replaygain} of {} files",
+                tracks.len()
+            )
         } else {
             String::new()
         }
@@ -1018,7 +1012,10 @@ fn show_generic_preview(
     w.set_preview_title(title.into());
     w.set_preview_subtitle(subtitle.into());
     w.set_preview_lines(slint::ModelRc::new(slint::VecModel::from(
-        lines.into_iter().map(slint::SharedString::from).collect::<Vec<_>>(),
+        lines
+            .into_iter()
+            .map(slint::SharedString::from)
+            .collect::<Vec<_>>(),
     )));
     w.set_preview_confirm_label(confirm_label.into());
     w.set_preview_kind(kind.into());
@@ -1076,10 +1073,10 @@ fn measure_replaygain_values(
         let Some(measurement) = measurements.get(path.as_str()) else {
             continue;
         };
-        let (album_gain, album_peak) = album_values.get(path.as_str()).copied().unwrap_or((
-            -14.0 - measurement.integrated_lufs,
-            measurement.peak_linear,
-        ));
+        let (album_gain, album_peak) = album_values
+            .get(path.as_str())
+            .copied()
+            .unwrap_or((-14.0 - measurement.integrated_lufs, measurement.peak_linear));
         rows.push((
             path.clone(),
             measurement.integrated_lufs,
@@ -2238,9 +2235,7 @@ pub(crate) fn wire_tag_editor(
                 } else {
                     s.targets.clone()
                 };
-                context
-                    .get(idx)
-                    .map(|track| (track.clone(), context, idx))
+                context.get(idx).map(|track| (track.clone(), context, idx))
             });
             match picked {
                 Some((track, context, idx)) => {
@@ -2972,7 +2967,11 @@ pub(crate) fn wire_tag_editor(
             let token = lyrics_core::load_settings()
                 .map(|settings| settings.discogs_token)
                 .unwrap_or_default();
-            set_status(&w, "Comparing cover candidates (folder, MusicBrainz, Discogs)…", false);
+            set_status(
+                &w,
+                "Comparing cover candidates (folder, MusicBrainz, Discogs)…",
+                false,
+            );
             let event_loop = weak.clone();
             let session = Arc::clone(&session);
             let path = target.audio_path.clone();
@@ -2990,7 +2989,9 @@ pub(crate) fn wire_tag_editor(
                     .map(|cover| cover.display_text())
                     .unwrap_or_else(|| "none".to_string());
                 let _ = slint::invoke_from_event_loop(move || {
-                    let Some(w) = event_loop.upgrade() else { return };
+                    let Some(w) = event_loop.upgrade() else {
+                        return;
+                    };
                     if let Ok(mut guard) = session.lock() {
                         guard.pending_covers = candidates.clone();
                     }
@@ -3010,11 +3011,13 @@ pub(crate) fn wire_tag_editor(
                         row_models,
                     )));
                     w.set_cover_manager_title("Cover manager".into());
-                    w.set_cover_manager_subtitle(format!(
-                        "{} — pick a candidate to stage it, then Save the tag editor",
-                        file_name_of(&path)
-                    )
-                    .into());
+                    w.set_cover_manager_subtitle(
+                        format!(
+                            "{} — pick a candidate to stage it, then Save the tag editor",
+                            file_name_of(&path)
+                        )
+                        .into(),
+                    );
                     w.set_cover_manager_embedded_info(embedded.into());
                     w.set_cover_manager_open(true);
                     set_status(&w, SharedString::new(), false);
@@ -3056,7 +3059,10 @@ pub(crate) fn wire_tag_editor(
             w.set_cover_manager_open(false);
             set_status(
                 &w,
-                format!("[{}] {} staged — Save the tag editor to embed it.", candidate.source, candidate.label),
+                format!(
+                    "[{}] {} staged — Save the tag editor to embed it.",
+                    candidate.source, candidate.label
+                ),
                 false,
             );
         });
@@ -3078,7 +3084,9 @@ pub(crate) fn wire_tag_editor(
             std::thread::spawn(move || {
                 let result = optimize_embedded_cover(&path, 1000, 85);
                 let _ = slint::invoke_from_event_loop(move || {
-                    let Some(w) = event_loop.upgrade() else { return };
+                    let Some(w) = event_loop.upgrade() else {
+                        return;
+                    };
                     match result {
                         Ok(Some(saved)) => {
                             lyrics_core::clear_folder_art_cache();
@@ -3230,13 +3238,7 @@ pub(crate) fn wire_tag_editor(
             let paths: Vec<String> = session
                 .lock()
                 .ok()
-                .map(|guard| {
-                    guard
-                        .targets
-                        .iter()
-                        .map(|t| t.audio_path.clone())
-                        .collect()
-                })
+                .map(|guard| guard.targets.iter().map(|t| t.audio_path.clone()).collect())
                 .unwrap_or_default();
             spawn_replaygain_preview(&w, &session, paths);
         });

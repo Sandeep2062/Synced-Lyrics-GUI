@@ -140,23 +140,22 @@ pub(crate) fn wire_library_tools(
             let mut affected: Vec<String> = Vec::new();
             match record.kind {
                 lyrics_core::OperationKind::TagSnapshot => {
-                    if let Ok(snapshot) =
-                        lyrics_core::load_tag_snapshot(Path::new(&record.token))
-                    {
+                    if let Ok(snapshot) = lyrics_core::load_tag_snapshot(Path::new(&record.token)) {
                         affected = snapshot
                             .entries
                             .iter()
                             .map(|entry| entry.audio_path.clone())
                             .collect();
-                        let _ =
-                            lyrics_core::create_tag_snapshot(&tag_root, "before-restore", &affected);
+                        let _ = lyrics_core::create_tag_snapshot(
+                            &tag_root,
+                            "before-restore",
+                            &affected,
+                        );
                         lyrics_core::prune_tag_snapshots(&tag_root, 10);
                     }
                 }
                 lyrics_core::OperationKind::RenameUndo => {
-                    if let Ok(entries) =
-                        lyrics_core::load_rename_undo(Path::new(&record.token))
-                    {
+                    if let Ok(entries) = lyrics_core::load_rename_undo(Path::new(&record.token)) {
                         affected = entries.iter().map(|entry| entry.old_path.clone()).collect();
                         let pairs: Vec<(String, String)> = entries
                             .iter()
@@ -168,10 +167,8 @@ pub(crate) fn wire_library_tools(
                 lyrics_core::OperationKind::LyricsVersion => {
                     let lrc_path = record.token.splitn(2, '\n').nth(1).unwrap_or_default();
                     if let Ok(guard) = state.lock() {
-                        if let Some(track) = guard
-                            .all_tracks
-                            .iter()
-                            .find(|t| t.lrc_path == lrc_path)
+                        if let Some(track) =
+                            guard.all_tracks.iter().find(|t| t.lrc_path == lrc_path)
                         {
                             affected.push(track.audio_path.clone());
                         }
@@ -314,8 +311,9 @@ pub(crate) fn wire_library_tools(
                 .extension()
                 .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
                 .unwrap_or_default();
-            let is_m3u =
-                text.trim_start().starts_with("#EXTM3U") || extension == "m3u" || extension == "m3u8";
+            let is_m3u = text.trim_start().starts_with("#EXTM3U")
+                || extension == "m3u"
+                || extension == "m3u8";
             let tracks = state
                 .lock()
                 .ok()
@@ -331,9 +329,7 @@ pub(crate) fn wire_library_tools(
                 let mut unresolved: Vec<lyrics_core::OnlinePlaylistEntry> = Vec::new();
                 for candidate in &candidates {
                     let candidate_text = candidate.to_string_lossy().into_owned();
-                    if let Some(track) =
-                        tracks.iter().find(|t| t.audio_path == candidate_text)
-                    {
+                    if let Some(track) = tracks.iter().find(|t| t.audio_path == candidate_text) {
                         rows.push(lyrics_core::OnlinePlaylistMatch {
                             entry: lyrics_core::OnlinePlaylistEntry {
                                 title: track.title.clone(),
@@ -349,9 +345,7 @@ pub(crate) fn wire_library_tools(
                             runner_up_score: 0.0,
                             ambiguous: false,
                         });
-                    } else if let Some(parsed) =
-                        lyrics_core::parse_filename(&candidate_text)
-                    {
+                    } else if let Some(parsed) = lyrics_core::parse_filename(&candidate_text) {
                         unresolved.push(lyrics_core::OnlinePlaylistEntry {
                             title: parsed.title,
                             artist: parsed.artist.unwrap_or_default(),
@@ -404,10 +398,9 @@ pub(crate) fn wire_library_tools(
                             "Ambiguous — several library tracks score ~{:.0}%",
                             m.score * 100.0
                         ),
-                        None => format!(
-                            "No confident library match (best {:.0}%)",
-                            m.score * 100.0
-                        ),
+                        None => {
+                            format!("No confident library match (best {:.0}%)", m.score * 100.0)
+                        }
                     };
                     crate::ActionListRow {
                         title: title.into(),
@@ -440,10 +433,7 @@ pub(crate) fn wire_library_tools(
         let store = Arc::clone(&playlist_store);
         window.on_playlist_import_confirm(move || {
             let Some(w) = weak.upgrade() else { return };
-            let (name, matches) = store
-                .lock()
-                .map(|guard| guard.clone())
-                .unwrap_or_default();
+            let (name, matches) = store.lock().map(|guard| guard.clone()).unwrap_or_default();
             let playlist_name = if name.trim().is_empty() {
                 "Imported playlist".to_string()
             } else {
@@ -478,11 +468,9 @@ pub(crate) fn wire_library_tools(
                         false,
                     );
                 }
-                Err(error) => set_action_status(
-                    &w,
-                    format!("Could not create playlist: {error}"),
-                    true,
-                ),
+                Err(error) => {
+                    set_action_status(&w, format!("Could not create playlist: {error}"), true)
+                }
             }
         });
     }
@@ -499,7 +487,11 @@ pub(crate) fn wire_library_tools(
                 .map(|guard| guard.all_tracks.clone())
                 .unwrap_or_default();
             if tracks.is_empty() {
-                set_action_status(&w, "The library is empty — nothing to organize.".into(), true);
+                set_action_status(
+                    &w,
+                    "The library is empty — nothing to organize.".into(),
+                    true,
+                );
                 return;
             }
             let root = crate::tag_editor::organize_root_for(&tracks);

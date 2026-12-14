@@ -50,9 +50,8 @@ fn process_new_tracks(
     new_tracks: &[lyrics_core::Track],
     settings: &lyrics_core::AppSettings,
 ) {
-    let anything = settings.watch_auto_lyrics
-        || settings.watch_auto_covers
-        || settings.watch_auto_loudness;
+    let anything =
+        settings.watch_auto_lyrics || settings.watch_auto_covers || settings.watch_auto_loudness;
     if !anything || new_tracks.is_empty() {
         return;
     }
@@ -61,9 +60,7 @@ fn process_new_tracks(
         if !std::path::Path::new(&track.audio_path).is_file() {
             continue;
         }
-        if settings.watch_auto_lyrics
-            && track.status == lyrics_core::LyricsStatus::Missing
-        {
+        if settings.watch_auto_lyrics && track.status == lyrics_core::LyricsStatus::Missing {
             match crate::downloads::providers_for_settings(db, track, settings) {
                 Ok(providers) if !providers.is_empty() => {
                     let (cache_ttl, negative_ttl) = settings.cache_ttls();
@@ -145,14 +142,9 @@ fn process_new_tracks(
             }
         }
         if settings.watch_auto_loudness {
-            match lyrics_core::measure_loudness_detailed(std::path::Path::new(
-                &track.audio_path,
-            )) {
+            match lyrics_core::measure_loudness_detailed(std::path::Path::new(&track.audio_path)) {
                 Ok(measurement) => {
-                    let _ = db.set_track_loudness(
-                        &track.audio_path,
-                        measurement.integrated_lufs,
-                    );
+                    let _ = db.set_track_loudness(&track.audio_path, measurement.integrated_lufs);
                     if settings.write_replaygain_tags {
                         let _ = lyrics_core::write_replay_gain(
                             &track.audio_path,

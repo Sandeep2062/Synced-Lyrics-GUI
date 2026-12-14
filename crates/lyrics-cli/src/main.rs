@@ -20,29 +20,30 @@
 use lyrics_core::{
     align_plain_lines, app_data_dir, app_log_path, apply_offset_tag, apply_offset_to_lrc,
     apply_tag_health_patch, apply_tag_patch, apply_tag_suggestion, audit_tag_health,
-    auto_sync_lines, clear_embedded_lyrics,
-    collect_all_candidates_with_preference, compute_health_summary, compute_insights,
-    content_duplicate_groups, create_tag_snapshot, delete_tag_snapshot, download_track_dry_run,
-    download_track_with_options, embed_lyrics_in_audio_tags, embed_sidecar_lyrics, embedded_lyrics,
+    auto_sync_lines, clear_embedded_lyrics, collect_all_candidates_with_preference,
+    compute_health_summary, compute_insights, content_duplicate_groups, create_tag_snapshot,
+    delete_tag_snapshot, download_track_dry_run, download_track_with_options,
+    embed_lyrics_in_audio_tags, embed_sidecar_lyrics, embedded_lyrics,
     extract_embedded_lyrics_to_sidecar, fetch_cover_art, fetch_cover_candidates,
-    fetch_discogs_cover_art, fetch_musicbrainz_release, fingerprint_with_fpcalc, fit_affine_transfer,
-    format_number_pair, identify_track, latest_tag_snapshot, library_db_path, list_operations,
-    load_media_server_inputs, load_settings, load_tag_health_inputs, load_tag_snapshot,
-    lookup_acoustid, lookup_musicbrainz_match, match_online_playlist, measure_album_loudness,
-    measure_loudness, measure_loudness_detailed, media_server_report, optimize_embedded_cover,
-    panic_log_path, parse_m3u, parse_online_playlist, plan_musicbrainz_release, plan_organize,
-    plain_lines_from_text, provider_quota_snapshots, read_cover_image, read_tags, read_tar,
-    rename_audio_file, render_filename_template, replace_embedded_cover, restore_operation,
-    restore_tag_snapshot, safe_arcname, save_rename_undo, save_settings,
-    scan_audio_paths_incremental, scan_directory_incremental, search_musicbrainz_releases,
-    tag_export_rows, tags_to_csv, tags_to_json, write_atomic_with_backup, write_atomic_with_version,
-    write_m3u, write_replay_gain, write_tags, write_tags_patch, write_tar, AmllProvider,
-    AppSettings, AudioTags, BetterLyricsProvider, CoverAction, DownloadEvent, DownloadMode,
-    DownloadOptions, DownloadOutcome, FingerprintRecord, GeniusProvider, HealthCategory,
-    LibraryDb, LoudnessMeasurement, LrclibProvider, LrcmuxProvider, LyricsProvider, LyricsStatus,
-    MegalobizProvider, MusicBrainzReleaseLocalTrack, MusixmatchProvider, NeteaseProvider,
-    OnlinePlaylistEntry, OrganizeItem, ProviderLyrics, ProviderName, QqMusicProvider,
-    ReplayGainValues, ScoredCandidate, TagHealthCategory, Track, TrackMetadata, UnisonProvider,
+    fetch_discogs_cover_art, fetch_musicbrainz_release, fingerprint_with_fpcalc,
+    fit_affine_transfer, format_number_pair, identify_track, latest_tag_snapshot, library_db_path,
+    list_operations, load_media_server_inputs, load_settings, load_tag_health_inputs,
+    load_tag_snapshot, lookup_acoustid, lookup_musicbrainz_match, match_online_playlist,
+    measure_album_loudness, measure_loudness, measure_loudness_detailed, media_server_report,
+    optimize_embedded_cover, panic_log_path, parse_m3u, parse_online_playlist,
+    plain_lines_from_text, plan_musicbrainz_release, plan_organize, provider_quota_snapshots,
+    read_cover_image, read_tags, read_tar, rename_audio_file, render_filename_template,
+    replace_embedded_cover, restore_operation, restore_tag_snapshot, safe_arcname,
+    save_rename_undo, save_settings, scan_audio_paths_incremental, scan_directory_incremental,
+    search_musicbrainz_releases, tag_export_rows, tags_to_csv, tags_to_json,
+    write_atomic_with_backup, write_atomic_with_version, write_m3u, write_replay_gain, write_tags,
+    write_tags_patch, write_tar, AmllProvider, AppSettings, AudioTags, BetterLyricsProvider,
+    CoverAction, DownloadEvent, DownloadMode, DownloadOptions, DownloadOutcome, FingerprintRecord,
+    GeniusProvider, HealthCategory, LibraryDb, LoudnessMeasurement, LrclibProvider, LrcmuxProvider,
+    LyricsProvider, LyricsStatus, MegalobizProvider, MusicBrainzReleaseLocalTrack,
+    MusixmatchProvider, NeteaseProvider, OnlinePlaylistEntry, OrganizeItem, ProviderLyrics,
+    ProviderName, QqMusicProvider, ReplayGainValues, ScoredCandidate, TagHealthCategory, Track,
+    TrackMetadata, UnisonProvider,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -3663,8 +3664,7 @@ fn run_playlist(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
             let (mut imported, mut fuzzy_matched) = (0usize, 0usize);
             let candidates = parse_m3u(&text, &base);
             let extinf = m3u_extinf_entries(&text);
-            let mut unresolved: Vec<(PathBuf, Option<OnlinePlaylistEntry>)> =
-                Vec::new();
+            let mut unresolved: Vec<(PathBuf, Option<OnlinePlaylistEntry>)> = Vec::new();
             for (index, candidate) in candidates.iter().enumerate() {
                 match resolve_track(db, &candidate.to_string_lossy()) {
                     Ok(track) => {
@@ -3674,14 +3674,15 @@ fn run_playlist(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
                     }
                     Err(_) => {
                         let entry = extinf.get(index).cloned().flatten().or_else(|| {
-                            lyrics_core::parse_filename(&candidate.to_string_lossy())
-                                .map(|parsed| OnlinePlaylistEntry {
+                            lyrics_core::parse_filename(&candidate.to_string_lossy()).map(
+                                |parsed| OnlinePlaylistEntry {
                                     title: parsed.title,
                                     artist: parsed.artist.unwrap_or_default(),
                                     album: parsed.album.unwrap_or_default(),
                                     duration_secs: None,
                                     raw: candidate.to_string_lossy().into_owned(),
-                                })
+                                },
+                            )
                         });
                         unresolved.push((candidate.clone(), entry));
                     }
@@ -4340,23 +4341,57 @@ fn snapshot_ref(dir: &Option<PathBuf>) -> Option<String> {
 
 fn patch_changed_fields(patch: &lyrics_core::TagPatch) -> Vec<&'static str> {
     let mut fields: Vec<&'static str> = Vec::new();
-    if patch.title.is_some() { fields.push("title"); }
-    if patch.artist.is_some() { fields.push("artist"); }
-    if patch.album.is_some() { fields.push("album"); }
-    if patch.album_artist.is_some() { fields.push("album_artist"); }
-    if patch.composer.is_some() { fields.push("composer"); }
-    if patch.genre.is_some() { fields.push("genre"); }
-    if patch.year.is_some() { fields.push("year"); }
-    if patch.track_number.is_some() { fields.push("track_number"); }
-    if patch.track_total.is_some() { fields.push("track_total"); }
-    if patch.disc_number.is_some() { fields.push("disc_number"); }
-    if patch.disc_total.is_some() { fields.push("disc_total"); }
-    if patch.comment.is_some() { fields.push("comment"); }
-    if patch.compilation.is_some() { fields.push("compilation"); }
-    if patch.bpm.is_some() { fields.push("bpm"); }
-    if patch.musical_key.is_some() { fields.push("musical_key"); }
-    if patch.isrc.is_some() { fields.push("isrc"); }
-    if patch.label.is_some() { fields.push("label"); }
+    if patch.title.is_some() {
+        fields.push("title");
+    }
+    if patch.artist.is_some() {
+        fields.push("artist");
+    }
+    if patch.album.is_some() {
+        fields.push("album");
+    }
+    if patch.album_artist.is_some() {
+        fields.push("album_artist");
+    }
+    if patch.composer.is_some() {
+        fields.push("composer");
+    }
+    if patch.genre.is_some() {
+        fields.push("genre");
+    }
+    if patch.year.is_some() {
+        fields.push("year");
+    }
+    if patch.track_number.is_some() {
+        fields.push("track_number");
+    }
+    if patch.track_total.is_some() {
+        fields.push("track_total");
+    }
+    if patch.disc_number.is_some() {
+        fields.push("disc_number");
+    }
+    if patch.disc_total.is_some() {
+        fields.push("disc_total");
+    }
+    if patch.comment.is_some() {
+        fields.push("comment");
+    }
+    if patch.compilation.is_some() {
+        fields.push("compilation");
+    }
+    if patch.bpm.is_some() {
+        fields.push("bpm");
+    }
+    if patch.musical_key.is_some() {
+        fields.push("musical_key");
+    }
+    if patch.isrc.is_some() {
+        fields.push("isrc");
+    }
+    if patch.label.is_some() {
+        fields.push("label");
+    }
     fields
 }
 
@@ -4364,10 +4399,7 @@ fn patch_changed_fields(patch: &lyrics_core::TagPatch) -> Vec<&'static str> {
 /// track+album ReplayGain (gain relative to −14 LUFS, sample peak) into
 /// their tags. A tag snapshot is taken first so the write is undoable.
 /// Returns `(written, failed)`.
-fn write_replaygain_for_tracks(
-    db: &LibraryDb,
-    tracks: &[Track],
-) -> Result<(usize, usize), String> {
+fn write_replaygain_for_tracks(db: &LibraryDb, tracks: &[Track]) -> Result<(usize, usize), String> {
     let mut unique: Vec<Track> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for track in tracks {
@@ -4413,7 +4445,10 @@ fn write_replaygain_for_tracks(
             tags.album.trim().to_ascii_lowercase(),
             tags.musicbrainz_release_id.trim()
         );
-        groups.entry(key).or_default().push(track.audio_path.clone());
+        groups
+            .entry(key)
+            .or_default()
+            .push(track.audio_path.clone());
     }
     let mut album_values: HashMap<String, (f64, f64)> = HashMap::new();
     for members in groups.values() {
@@ -4606,11 +4641,7 @@ fn run_replaygain(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
             for file in files {
                 let candidate = PathBuf::from(file);
                 if candidate.is_dir() {
-                    match scan_folders(
-                        db,
-                        &vec![candidate],
-                        cli.json,
-                    ) {
+                    match scan_folders(db, &vec![candidate], cli.json) {
                         Ok(mut found) => tracks.append(&mut found),
                         Err(error) => {
                             failures += 1;
@@ -4631,10 +4662,7 @@ fn run_replaygain(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
                 }
             }
             if cli.dry_run {
-                println!(
-                    "would write ReplayGain tags for {} file(s)",
-                    tracks.len()
-                );
+                println!("would write ReplayGain tags for {} file(s)", tracks.len());
                 return Ok(ExitCode::SUCCESS);
             }
             let (written, write_failed) = write_replaygain_for_tracks(db, &tracks)?;
@@ -4758,8 +4786,7 @@ fn run_tag_health(cli: &Cli, db: &LibraryDb, tracks: &[Track]) -> Result<ExitCod
             }
             TagHealthCategory::MissingLoudness => {
                 measure_loudness_detailed(path).and_then(|measurement| {
-                    let _ =
-                        db.set_track_loudness(&issue.audio_path, measurement.integrated_lufs);
+                    let _ = db.set_track_loudness(&issue.audio_path, measurement.integrated_lufs);
                     if settings.write_replaygain_tags {
                         write_replay_gain(
                             path,
@@ -4836,7 +4863,11 @@ fn run_history(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
         .unwrap_or_else(|| "list".to_string());
     match action.as_str() {
         "list" | "ls" => {
-            let limit = if cli.limit > 0 { cli.limit } else { operations.len() };
+            let limit = if cli.limit > 0 {
+                cli.limit
+            } else {
+                operations.len()
+            };
             let shown: Vec<_> = operations.iter().take(limit).collect();
             if cli.json {
                 let rows: Vec<Value> = shown
@@ -4895,21 +4926,21 @@ fn run_history(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
                 return Ok(ExitCode::SUCCESS);
             }
             let affected: Vec<String> = match record.kind {
-                lyrics_core::OperationKind::TagSnapshot => lyrics_core::load_tag_snapshot(
-                    Path::new(&record.token),
-                )
-                .map(|snap| {
-                    snap.entries
-                        .into_iter()
-                        .map(|entry| entry.audio_path)
-                        .collect()
-                })
-                .unwrap_or_default(),
-                lyrics_core::OperationKind::RenameUndo => lyrics_core::load_rename_undo(
-                    Path::new(&record.token),
-                )
-                .map(|entries| entries.into_iter().map(|entry| entry.old_path).collect())
-                .unwrap_or_default(),
+                lyrics_core::OperationKind::TagSnapshot => {
+                    lyrics_core::load_tag_snapshot(Path::new(&record.token))
+                        .map(|snap| {
+                            snap.entries
+                                .into_iter()
+                                .map(|entry| entry.audio_path)
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                }
+                lyrics_core::OperationKind::RenameUndo => {
+                    lyrics_core::load_rename_undo(Path::new(&record.token))
+                        .map(|entries| entries.into_iter().map(|entry| entry.old_path).collect())
+                        .unwrap_or_default()
+                }
                 lyrics_core::OperationKind::LyricsVersion => Vec::new(),
             };
             let summary = restore_operation(record)?;
@@ -4926,7 +4957,9 @@ fn run_history(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        other => Err(format!("unknown history action '{other}' (list|restore <n>)")),
+        other => Err(format!(
+            "unknown history action '{other}' (list|restore <n>)"
+        )),
     }
 }
 
@@ -4950,9 +4983,7 @@ fn cover_candidates_for(
     } else {
         &tags.album
     };
-    let token = load_settings()
-        .map(|s| s.discogs_token)
-        .unwrap_or_default();
+    let token = load_settings().map(|s| s.discogs_token).unwrap_or_default();
     candidates.extend(fetch_cover_candidates(artist, album, &token)?);
     Ok((candidates, tags))
 }
@@ -5046,7 +5077,9 @@ fn run_covers(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
                                 undo_ref.as_deref(),
                             );
                         }
-                        rows.push(json!({"file": track.audio_path, "saved_bytes": saved.unwrap_or(0)}));
+                        rows.push(
+                            json!({"file": track.audio_path, "saved_bytes": saved.unwrap_or(0)}),
+                        );
                     }
                     Err(error) => {
                         failed += 1;
@@ -5193,7 +5226,12 @@ fn run_release_tag(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
             if summaries.len() > 1 {
                 eprintln!("multiple releases match; pick one with --release-id:");
                 for (index, summary) in summaries.iter().enumerate() {
-                    eprintln!("  {}. {} [{}]", index + 1, summary.display_text(), summary.id);
+                    eprintln!(
+                        "  {}. {} [{}]",
+                        index + 1,
+                        summary.display_text(),
+                        summary.id
+                    );
                 }
                 return Err("ambiguous release — rerun with --release-id <id>".to_string());
             }
@@ -5293,7 +5331,11 @@ fn run_release_tag(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
 }
 
 fn run_organize(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
-    let Some(root_spec) = cli.dest.clone().or_else(|| cli.positionals.first().cloned()) else {
+    let Some(root_spec) = cli
+        .dest
+        .clone()
+        .or_else(|| cli.positionals.first().cloned())
+    else {
         return Err("organize needs a root folder (or --dest <root>)".to_string());
     };
     let Some(template) = &cli.template else {
@@ -5325,7 +5367,10 @@ fn run_organize(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
         return Err(format!("no library tracks under {}", root.display()));
     }
     let plan = plan_organize(&items, &root, template);
-    let movable = plan.iter().filter(|p| p.error.is_none() && p.old_path != p.new_path).count();
+    let movable = plan
+        .iter()
+        .filter(|p| p.error.is_none() && p.old_path != p.new_path)
+        .count();
     if !cli.apply || cli.dry_run {
         if cli.json {
             let rows: Vec<Value> = plan
@@ -5362,7 +5407,9 @@ fn run_organize(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
     let (moved, failures) = lyrics_core::apply_organize_plan(&plan);
     let mut undo_ref: Option<String> = None;
     if !moved.is_empty() {
-        let undo_root = app_data_dir().map_err(|e| e.to_string())?.join("rename-undo");
+        let undo_root = app_data_dir()
+            .map_err(|e| e.to_string())?
+            .join("rename-undo");
         std::fs::create_dir_all(&undo_root).map_err(|e| e.to_string())?;
         if let Ok(dir) = save_rename_undo(&undo_root, &moved) {
             undo_ref = dir
@@ -5423,16 +5470,11 @@ fn run_insights(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
         .unwrap_or(0);
     let insights = compute_insights(&tracks, &metadata, &favorites, &events, now);
     if cli.json {
-        println!(
-            "{}",
-            serde_json::to_value(&insights).unwrap_or(Value::Null)
-        );
+        println!("{}", serde_json::to_value(&insights).unwrap_or(Value::Null));
         return Ok(ExitCode::SUCCESS);
     }
-    let track_by_path: HashMap<&str, &Track> = tracks
-        .iter()
-        .map(|t| (t.audio_path.as_str(), t))
-        .collect();
+    let track_by_path: HashMap<&str, &Track> =
+        tracks.iter().map(|t| (t.audio_path.as_str(), t)).collect();
     println!(
         "{} track(s) · {} play(s) · {} track(s) played · {} never played",
         insights.total_tracks,
@@ -5494,10 +5536,7 @@ fn run_media_report(cli: &Cli, db: &LibraryDb, tracks: &[Track]) -> Result<ExitC
         return Ok(ExitCode::SUCCESS);
     }
     if cli.json {
-        println!(
-            "{}",
-            serde_json::to_value(&report).unwrap_or(Value::Null)
-        );
+        println!("{}", serde_json::to_value(&report).unwrap_or(Value::Null));
         return Ok(ExitCode::SUCCESS);
     }
     println!(
@@ -5627,7 +5666,9 @@ fn run_autosync(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
                 matches
                     .iter()
                     .find(|(matched_plain, _, _)| matched_plain == plain_index)
-                    .map(|(_, ref_index, _)| (reference_lines[*ref_index].timestamp_seconds, *target_secs))
+                    .map(|(_, ref_index, _)| {
+                        (reference_lines[*ref_index].timestamp_seconds, *target_secs)
+                    })
             })
             .collect();
         if pairs.len() < 2 {
@@ -5660,9 +5701,7 @@ fn run_autosync(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
                 .lines
                 .iter()
                 .take(10)
-                .map(|line| {
-                    json!({"timestamp_seconds": line.timestamp_seconds, "text": line.text})
-                })
+                .map(|line| json!({"timestamp_seconds": line.timestamp_seconds, "text": line.text}))
                 .collect();
             println!(
                 "{}",
