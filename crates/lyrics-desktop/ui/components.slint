@@ -192,12 +192,12 @@ export component StarRating inherits Rectangle {
         focus-on-tab-navigation: root.enabled;
         key-pressed(event) => {
             if event.text == Key.RightArrow || event.text == "+" {
-                root.rating = min(5, root.rating + 1);
+                root.rating = root.rating < 5 ? root.rating + 1 : 5;
                 root.rated(root.rating);
                 return EventResult.accept;
             }
             if event.text == Key.LeftArrow || event.text == "-" {
-                root.rating = max(0, root.rating - 1);
+                root.rating = root.rating > 0 ? root.rating - 1 : 0;
                 root.rated(root.rating);
                 return EventResult.accept;
             }
