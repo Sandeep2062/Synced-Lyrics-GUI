@@ -22,18 +22,18 @@ use lyrics_core::{
     apply_tag_suggestion, clear_embedded_lyrics, collect_all_candidates_with_preference,
     compute_health_summary, content_duplicate_groups, delete_tag_snapshot, download_track_dry_run,
     download_track_with_options, embed_lyrics_in_audio_tags, embed_sidecar_lyrics, embedded_lyrics,
-    extract_embedded_lyrics_to_sidecar, fetch_cover_art, format_number_pair, identify_track,
-    latest_tag_snapshot, library_db_path, load_settings, load_tag_snapshot, lookup_acoustid,
-    lookup_musicbrainz_match, measure_loudness, panic_log_path, parse_m3u,
-    provider_quota_snapshots, read_cover_image, read_tags, read_tar, rename_audio_file,
-    render_filename_template, restore_tag_snapshot, safe_arcname, save_settings,
-    scan_audio_paths_incremental, scan_directory_incremental, tag_export_rows, tags_to_csv,
-    tags_to_json, write_atomic_with_backup, write_m3u, write_tags, write_tar, AmllProvider,
-    AppSettings, BetterLyricsProvider, CoverAction, DownloadEvent, DownloadMode, DownloadOptions,
-    DownloadOutcome, GeniusProvider, HealthCategory, LibraryDb, LrclibProvider, LrcmuxProvider,
-    LyricsProvider, LyricsStatus, MegalobizProvider, MusixmatchProvider, NeteaseProvider,
-    ProviderLyrics, ProviderName, QqMusicProvider, ScoredCandidate, Track, TrackMetadata,
-    UnisonProvider,
+    extract_embedded_lyrics_to_sidecar, fetch_cover_art, fetch_discogs_cover_art,
+    fingerprint_with_fpcalc, format_number_pair, identify_track, latest_tag_snapshot,
+    library_db_path, load_settings, load_tag_snapshot, lookup_acoustid, lookup_musicbrainz_match,
+    measure_loudness, panic_log_path, parse_m3u, provider_quota_snapshots, read_cover_image,
+    read_tags, read_tar, rename_audio_file, render_filename_template, restore_tag_snapshot,
+    safe_arcname, save_settings, scan_audio_paths_incremental, scan_directory_incremental,
+    tag_export_rows, tags_to_csv, tags_to_json, write_atomic_with_backup, write_m3u, write_tags,
+    write_tar, AmllProvider, AppSettings, BetterLyricsProvider, CoverAction, DownloadEvent,
+    DownloadMode, DownloadOptions, DownloadOutcome, FingerprintRecord, GeniusProvider,
+    HealthCategory, LibraryDb, LrclibProvider, LrcmuxProvider, LyricsProvider, LyricsStatus,
+    MegalobizProvider, MusixmatchProvider, NeteaseProvider, ProviderLyrics, ProviderName,
+    QqMusicProvider, ScoredCandidate, Track, TrackMetadata, UnisonProvider,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -66,6 +66,9 @@ COMMANDS:
                              Dump every library track's full tags as CSV (or JSON)
   undo-tags                  Restore the newest tag snapshot (taken automatically
                              before batch tag changes in the GUI)
+  fingerprints scan [file...]
+                             Cache fpcalc fingerprints (no API key needed);
+                             no files = whole library
   health [dir...]            Lyrics-health audit (--apply/--offset-only fix safe issues)
   show <audio-file>          Print a track's current lyrics (sidecar or embedded)
   write <audio-file>         Write lyrics from --lyrics-text/--lyrics-file/stdin
@@ -131,6 +134,7 @@ OPTIONS:
   --cover <image>    tags: replace the embedded cover art with an image file
   --remove-cover     tags: remove the embedded cover art
   --fetch-cover      tags: fetch front-cover art from MusicBrainz by artist+album
+  --fetch-discogs-cover tags: fetch front-cover art from Discogs (needs token)
   --rename-template <t> tags: rename the file (and its .lrc) from a template
                        like '{track} - {title}' using the final tags
   --by-folder        status: per-folder coverage breakdown
@@ -260,6 +264,7 @@ struct Cli {
     cover_path: Option<String>,
     remove_cover: bool,
     fetch_cover: bool,
+    fetch_discogs_cover: bool,
     acoustid_lookup: bool,
     musicbrainz_lookup: bool,
     extract_lyrics: bool,
@@ -310,6 +315,7 @@ impl Default for Cli {
             cover_path: None,
             remove_cover: false,
             fetch_cover: false,
+            fetch_discogs_cover: false,
             acoustid_lookup: false,
             musicbrainz_lookup: false,
             extract_lyrics: false,
@@ -396,6 +402,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
             "--cover" => cli.cover_path = Some(take_value("--cover")?),
             "--remove-cover" => cli.remove_cover = true,
             "--fetch-cover" => cli.fetch_cover = true,
+            "--fetch-discogs-cover" => cli.fetch_discogs_cover = true,
             "--acoustid" => cli.acoustid_lookup = true,
             "--musicbrainz" => cli.musicbrainz_lookup = true,
             "--extract-lyrics" => cli.extract_lyrics = true,
@@ -497,7 +504,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
         | "find" | "identify" | "tags" | "health" | "show" | "write" | "offset" | "favorite"
         | "favourite" | "delete-lyrics" | "directories" | "settings" | "logs" | "update"
         | "playlist" | "queue" | "duplicates" | "bundle" | "replaygain" | "backup" | "restore"
-        | "export-tags" | "undo-tags" | "smart-playlists" | "translate" => {}
+        | "export-tags" | "undo-tags" | "smart-playlists" | "translate" | "fingerprints" => {}
         other => return Err(format!("unknown command '{other}' (see --help)")),
     }
     cli.command = command;
@@ -1433,6 +1440,8 @@ fn settings_to_json(s: &AppSettings) -> Value {
         "unison_enabled": s.unison_enabled,
         "qqmusic_enabled": s.qqmusic_enabled,
         "genius_api_token_configured": !s.genius_api_token.trim().is_empty(),
+        "acoustid_api_key_configured": !s.acoustid_api_key.trim().is_empty(),
+        "discogs_token_configured": !s.discogs_token.trim().is_empty(),
         "lrclib_base_url": s.lrclib_base_url,
         "request_interval_secs": s.request_interval_secs,
         "retry_days": s.retry_days,
@@ -1466,6 +1475,8 @@ fn settings_get(s: &AppSettings, key: &str) -> Result<Value, String> {
         "megalobiz" | "megalobiz.enabled" | "enable_megalobiz" => json!(s.megalobiz_enabled),
         "genius" | "genius.enabled" | "enable_genius" => json!(s.genius_enabled),
         "genius_api_token" | "genius.token" => configured(&s.genius_api_token),
+        "acoustid_api_key" | "acoustid.key" | "acoustid_api" => configured(&s.acoustid_api_key),
+        "discogs_token" | "discogs.token" => configured(&s.discogs_token),
         "lrcmux" | "lrcmux.enabled" | "enable_lrcmux" => json!(s.lrcmux_enabled),
         "betterlyrics" | "betterlyrics.enabled" | "enable_betterlyrics" => {
             json!(s.betterlyrics_enabled)
@@ -1531,6 +1542,10 @@ fn settings_set(s: &mut AppSettings, key: &str, value: &str) -> Result<(), Strin
             s.genius_enabled = parse_bool_value(trimmed)?
         }
         "genius_api_token" | "genius.token" => s.genius_api_token = trimmed.to_string(),
+        "acoustid_api_key" | "acoustid.key" | "acoustid_api" => {
+            s.acoustid_api_key = trimmed.to_string()
+        }
+        "discogs_token" | "discogs.token" => s.discogs_token = trimmed.to_string(),
         "lrcmux" | "lrcmux.enabled" | "enable_lrcmux" => {
             s.lrcmux_enabled = parse_bool_value(trimmed)?
         }
@@ -2958,12 +2973,41 @@ fn run_tags(cli: &Cli) -> Result<ExitCode, String> {
         println!("Embedded sidecar lyrics into {}", path.display());
     }
 
-    let cover_requests =
-        cli.fetch_cover as usize + cli.cover_path.is_some() as usize + cli.remove_cover as usize;
+    let cover_requests = cli.fetch_cover as usize
+        + cli.fetch_discogs_cover as usize
+        + cli.cover_path.is_some() as usize
+        + cli.remove_cover as usize;
     if cover_requests > 1 {
-        return Err("use only one of --fetch-cover, --cover and --remove-cover".to_string());
+        return Err(
+            "use only one of --fetch-cover, --fetch-discogs-cover, --cover and --remove-cover"
+                .to_string(),
+        );
     }
-    let cover = if cli.fetch_cover {
+    let cover = if cli.fetch_discogs_cover {
+        let token = load_settings().map_err(|e| e.to_string())?.discogs_token;
+        match fetch_discogs_cover_art(&tags.artist, &tags.album, &token)? {
+            Some(found) => {
+                if !found.artist.is_empty() {
+                    tags.artist = found.artist;
+                }
+                if !found.album.is_empty() {
+                    tags.album = found.album;
+                }
+                if found.year.is_some() {
+                    tags.year = found.year;
+                }
+                CoverAction::Replace {
+                    data: found.cover_bytes,
+                }
+            }
+            None => {
+                return Err(format!(
+                    "no cover art found for '{} — {}' on Discogs",
+                    tags.artist, tags.album
+                ));
+            }
+        }
+    } else if cli.fetch_cover {
         match fetch_cover_art(&tags.artist, &tags.album)? {
             Some(data) => CoverAction::Replace { data },
             None => {
@@ -3172,6 +3216,73 @@ fn run_undo_tags(_cli: &Cli) -> Result<ExitCode, String> {
         snapshot.label,
         dir.display()
     );
+    Ok(ExitCode::SUCCESS)
+}
+
+/// Keyless fingerprint scan: cache fpcalc fingerprints for the given
+/// files (or every library track) without any AcoustID lookup. Powers
+/// same-audio duplicate groups; previously matched fields are kept.
+fn run_fingerprints(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
+    let action = cli
+        .positionals
+        .first()
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| "scan".to_string());
+    if action != "scan" {
+        return Err(format!("unknown fingerprints action '{action}' (scan)"));
+    }
+    let mut paths: Vec<String> = cli.positionals.iter().skip(1).cloned().collect();
+    if paths.is_empty() {
+        paths = db
+            .tracks()
+            .map_err(|e| e.to_string())?
+            .iter()
+            .map(|t| t.audio_path.clone())
+            .collect();
+    }
+    let existing = db.fingerprint_map().unwrap_or_default();
+    let mut scanned = 0usize;
+    let mut failures = 0usize;
+    for path in &paths {
+        match fingerprint_with_fpcalc(Path::new(path)) {
+            Ok((fingerprint, duration)) => {
+                let prior = existing.get(path.as_str());
+                db.upsert_fingerprint(&FingerprintRecord {
+                    audio_path: path.clone(),
+                    fingerprint,
+                    duration_secs: duration,
+                    acoustid_id: prior.map(|r| r.acoustid_id.clone()).unwrap_or_default(),
+                    recording_id: prior.map(|r| r.recording_id.clone()).unwrap_or_default(),
+                    match_title: prior.map(|r| r.match_title.clone()).unwrap_or_default(),
+                    match_artist: prior.map(|r| r.match_artist.clone()).unwrap_or_default(),
+                    score: prior.map(|r| r.score).unwrap_or(0.0),
+                    checked_at: std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|age| age.as_secs() as i64)
+                        .unwrap_or(0),
+                })
+                .map_err(|e| e.to_string())?;
+                scanned += 1;
+            }
+            Err(error) => {
+                if error.contains("fpcalc") {
+                    return Err(error);
+                }
+                failures += 1;
+            }
+        }
+    }
+    if cli.json {
+        println!(
+            "{}",
+            json!({"scanned": scanned, "failed": failures, "total": paths.len()})
+        );
+    } else {
+        println!(
+            "fingerprinted {scanned} of {} file(s) ({failures} failed)",
+            paths.len()
+        );
+    }
     Ok(ExitCode::SUCCESS)
 }
 
@@ -4156,6 +4267,10 @@ fn run(cli: Cli) -> Result<ExitCode, String> {
             run_export_tags(&cli, &db)
         }
         "undo-tags" => run_undo_tags(&cli),
+        "fingerprints" => {
+            let db = open_database()?;
+            run_fingerprints(&cli, &db)
+        }
         "health" => {
             let db = open_database()?;
             let tracks = if cli.positionals.is_empty() {

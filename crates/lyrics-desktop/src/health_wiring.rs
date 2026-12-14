@@ -114,6 +114,27 @@ fn load_fingerprint_map() -> std::collections::HashMap<String, FingerprintRecord
 }
 
 #[allow(dead_code)] // exercised by tests; production uses the fingerprint-aware variant
+/// A copy of `track` retitled to its confident AcoustID fingerprint match
+/// when the tags disagree with it — provider searches then query the
+/// recording the audio actually is, not the file's (wrong) tags.
+fn fingerprint_search_track(track: &Track) -> Track {
+    let fingerprints = load_fingerprint_map();
+    match fingerprints.get(&track.audio_path) {
+        Some(record)
+            if record.mismatch_reason(track).is_some() && !record.match_title.trim().is_empty() =>
+        {
+            let mut adjusted = track.clone();
+            adjusted.title = record.match_title.clone();
+            if !record.match_artist.trim().is_empty() {
+                adjusted.artist = record.match_artist.clone();
+            }
+            adjusted
+        }
+        _ => track.clone(),
+    }
+}
+
+#[allow(dead_code)] // exercised by tests; production uses the fingerprint-aware variant
 fn filtered_health_tracks(tracks: &[Track], filter: i32, search: &str) -> Vec<HealthIssue> {
     filtered_health_tracks_with_fingerprints(
         tracks,
@@ -312,6 +333,9 @@ fn preview_diff_item_for_issue(
             lyrics_offset_ms: 0,
             audit_approved: false,
         };
+
+        // Search by the fingerprint-matched recording when tags disagree.
+        let fake_track = fingerprint_search_track(&fake_track);
 
         let mode = match issue.status {
             LyricsStatus::Missing => DownloadMode::MissingOnly,
@@ -1044,6 +1068,7 @@ fn spawn_apply_fixes_job(
                     DownloadMode::SmartUpdate
                 };
 
+                let track = fingerprint_search_track(&track);
                 providers_from_shared(&db, &track, &shared_providers, true)
                     .map_err(|error| format!("Could not configure providers: {error}"))
                     .and_then(|providers| {
@@ -1330,6 +1355,7 @@ fn spawn_resume_job(
                     ..Default::default()
                 };
 
+                let track = fingerprint_search_track(&track);
                 providers_from_shared(&db, &track, &shared_providers, true)
                     .map_err(|error| format!("Could not configure providers: {error}"))
                     .and_then(|providers| {

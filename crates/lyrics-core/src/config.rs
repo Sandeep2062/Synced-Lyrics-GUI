@@ -40,6 +40,10 @@ pub struct AppSettings {
     /// acoustid.org). Stored in the OS credential store like other keys.
     #[serde(default)]
     pub acoustid_api_key: String,
+    /// Discogs API token for cover/tag lookup (free at
+    /// discogs.com/settings/developers). Credential-store backed.
+    #[serde(default)]
+    pub discogs_token: String,
     pub lrclib_base_url: String,
     pub request_interval_secs: f64,
     pub retry_days: u32,
@@ -107,6 +111,7 @@ impl Default for AppSettings {
             qqmusic_enabled: true,
             genius_api_token: String::new(),
             acoustid_api_key: String::new(),
+            discogs_token: String::new(),
             lrclib_base_url: "https://lrclib.net".to_string(),
             request_interval_secs: 0.8,
             retry_days: 14,
@@ -340,6 +345,7 @@ pub fn load_settings() -> Result<AppSettings, ConfigError> {
         pick_credential("musixmatch-api-key", &settings.musixmatch_api_key);
     settings.genius_api_token = pick_credential("genius-api-token", &settings.genius_api_token);
     settings.acoustid_api_key = pick_credential("acoustid-api-key", &settings.acoustid_api_key);
+    settings.discogs_token = pick_credential("discogs-token", &settings.discogs_token);
     Ok(settings)
 }
 
@@ -361,6 +367,9 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), ConfigError> {
     }
     if store_credential("acoustid-api-key", &settings.acoustid_api_key) {
         persisted.acoustid_api_key.clear();
+    }
+    if store_credential("discogs-token", &settings.discogs_token) {
+        persisted.discogs_token.clear();
     }
     let contents = serde_json::to_string_pretty(&persisted).map_err(ConfigError::Serialize)?;
     fs::write(path, contents).map_err(ConfigError::Write)

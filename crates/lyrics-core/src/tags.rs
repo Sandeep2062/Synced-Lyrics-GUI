@@ -872,6 +872,126 @@ pub fn fetch_cover_art(artist: &str, album: &str) -> Result<Option<Vec<u8>>, Str
     Ok(Some(bytes))
 }
 
+/// A Discogs release match: parsed artist/album plus its front cover.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiscogsMatch {
+    pub artist: String,
+    pub album: String,
+    pub year: Option<u32>,
+    pub cover_bytes: Vec<u8>,
+}
+
+/// Look up front-cover art (and parsed artist/album) on Discogs.
+/// Requires a free Discogs API token (Settings). `Ok(None)` means no
+/// release matched. One user-triggered lookup per call.
+pub fn fetch_discogs_cover_art(
+    artist: &str,
+    album: &str,
+    token: &str,
+) -> Result<Option<DiscogsMatch>, String> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Err(
+            "Discogs lookup needs an API token — add one in Settings (free at discogs.com/settings/developers)."
+                .to_string(),
+        );
+    }
+    let album = album.trim();
+    if album.is_empty() {
+        return Err("Enter an album name first, then fetch its cover.".to_string());
+    }
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent(concat!(
+            "SyncedLyricsGUI/",
+            env!("CARGO_PKG_VERSION"),
+            " +https://github.com/Sandeep2062/Synced-Lyrics-GUI"
+        ))
+        .build()
+        .map_err(|error| format!("Discogs client setup failed: {error}"))?;
+    let query = if artist.trim().is_empty() {
+        album.to_string()
+    } else {
+        format!("{} {}", artist.trim(), album)
+    };
+    let response = client
+        .get("https://api.discogs.com/database/search")
+        .query(&[
+            ("q", query.as_str()),
+            ("type", "release"),
+            ("token", token),
+            ("per_page", "5"),
+        ])
+        .send()
+        .map_err(|error| format!("Discogs search failed: {error}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "Discogs search failed: HTTP {} (check the token in Settings)",
+            response.status()
+        ));
+    }
+    let body: serde_json::Value = response
+        .json()
+        .map_err(|error| format!("Discogs reply was not JSON: {error}"))?;
+    let Some(result) = body
+        .get("results")
+        .and_then(|results| results.as_array())
+        .and_then(|results| results.iter().find(|r| r.get("cover_image").is_some()))
+        .cloned()
+    else {
+        return Ok(None);
+    };
+    let cover_url = json_text(&result, "cover_image");
+    if cover_url.is_empty() {
+        return Ok(None);
+    }
+    let response = client
+        .get(&cover_url)
+        .send()
+        .map_err(|error| format!("Discogs cover download failed: {error}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "Discogs cover download failed: HTTP {}",
+            response.status()
+        ));
+    }
+    let bytes = response
+        .bytes()
+        .map_err(|error| format!("Discogs cover download failed: {error}"))?
+        .to_vec();
+    if cover_info_for_bytes(&bytes).is_none() {
+        return Err("that cover is not a readable image".to_string());
+    }
+    // Discogs titles read "Artist – Album" (en dash usually, hyphen in
+    // older entries); split when we can, else keep the album as typed.
+    let raw_title = json_text(&result, "title");
+    let (parsed_artist, parsed_album) = match raw_title.split_once('–') {
+        Some((left, right)) => (left.trim().to_string(), right.trim().to_string()),
+        None => match raw_title.split_once(" - ") {
+            Some((left, right)) => (left.trim().to_string(), right.trim().to_string()),
+            None => (artist.trim().to_string(), album.to_string()),
+        },
+    };
+    Ok(Some(DiscogsMatch {
+        artist: if parsed_artist.is_empty() {
+            artist.trim().to_string()
+        } else {
+            parsed_artist
+        },
+        album: if parsed_album.is_empty() {
+            album.to_string()
+        } else {
+            parsed_album
+        },
+        year: result
+            .get("year")
+            .and_then(|year| year.as_str())
+            .and_then(|year| parse_year(year).ok())
+            .flatten(),
+        cover_bytes: bytes,
+    }))
+}
+
 // ---------------------------------------------------------------------------
 // Embedded lyrics actions, batch converters, MusicBrainz/AcoustID lookup,
 // and library tag export
@@ -1296,7 +1416,7 @@ pub fn fingerprint_with_fpcalc(path: &Path) -> Result<(String, u32), String> {
         .output()
         .map_err(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
-                "fpcalc (Chromaprint) is not installed — install it (`libchromaprint-tools` on Debian/Ubuntu, `chromaprint` on Fedora/macOS Homebrew, or the Chromaprint Windows package), then retry.".to_string()
+                "fpcalc (Chromaprint) is not installed — install it (`libchromaprint-tools` on Debian/Ubuntu, `chromaprint-tools` on Fedora, `chromaprint` on macOS Homebrew, or the Chromaprint Windows package), then retry.".to_string()
             } else {
                 format!("could not run fpcalc: {error}")
             }
@@ -1603,6 +1723,60 @@ pub fn create_tag_snapshot(root: &Path, label: &str, paths: &[String]) -> Result
     std::fs::write(dir.join("manifest.json"), manifest)
         .map_err(|error| format!("could not write snapshot manifest: {error}"))?;
     Ok(dir)
+}
+
+/// One reversed rename pair persisted for rename undo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameUndoEntry {
+    pub old_path: String,
+    pub new_path: String,
+}
+
+/// Persist a batch rename's `(old, new)` pairs under `root` (timestamped
+/// dir, same layout as tag snapshots) so a later "Undo Rename" can move
+/// every file — and its `.lrc` — back.
+pub fn save_rename_undo(root: &Path, pairs: &[(String, String)]) -> Result<PathBuf, String> {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|age| age.as_secs())
+        .unwrap_or(0);
+    let mut dir = root.join(snapshot_dir_name(secs));
+    let mut suffix = 1;
+    while dir.exists() {
+        dir = root.join(format!("{}-{}", snapshot_dir_name(secs), suffix));
+        suffix += 1;
+    }
+    std::fs::create_dir_all(&dir)
+        .map_err(|error| format!("could not create {}: {error}", dir.display()))?;
+    let entries: Vec<RenameUndoEntry> = pairs
+        .iter()
+        .map(|(old_path, new_path)| RenameUndoEntry {
+            old_path: old_path.clone(),
+            new_path: new_path.clone(),
+        })
+        .collect();
+    let manifest = serde_json::to_string_pretty(&entries)
+        .map_err(|error| format!("could not serialize rename undo: {error}"))?;
+    std::fs::write(dir.join("manifest.json"), manifest)
+        .map_err(|error| format!("could not write rename undo: {error}"))?;
+    Ok(dir)
+}
+
+/// The newest rename-undo dir under `root`, if any.
+pub fn latest_rename_undo(root: &Path) -> Option<PathBuf> {
+    snapshot_dirs(root).pop()
+}
+
+/// Load a rename-undo manifest.
+pub fn load_rename_undo(dir: &Path) -> Result<Vec<RenameUndoEntry>, String> {
+    let text = std::fs::read_to_string(dir.join("manifest.json"))
+        .map_err(|error| format!("could not read rename undo manifest: {error}"))?;
+    serde_json::from_str(&text).map_err(|error| format!("rename undo manifest is corrupt: {error}"))
+}
+
+/// Delete a rename-undo dir (after a successful undo rename).
+pub fn delete_rename_undo(dir: &Path) {
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 fn snapshot_dirs(root: &Path) -> Vec<PathBuf> {

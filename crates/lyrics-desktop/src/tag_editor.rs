@@ -17,14 +17,16 @@ use crate::library_model::{
 use crate::playback::RodioAudioEngine;
 use crate::MainWindow;
 use lyrics_core::{
-    content_duplicate_groups, create_tag_snapshot, delete_tag_snapshot, embed_sidecar_lyrics,
-    embedded_lyrics_info, embedded_lyrics_preview, extract_embedded_lyrics_to_sidecar,
-    fetch_cover_art, filename_tag_patch, fingerprint_with_fpcalc, format_number_pair, format_size,
-    latest_tag_snapshot, load_tag_snapshot, lookup_acoustid, lookup_musicbrainz_match,
-    parse_filename, parse_number_pair, parse_year, plan_batch_rename, prune_tag_snapshots,
-    read_cover_image, read_tags, rename_audio_file, render_filename_template, restore_tag_snapshot,
-    write_tags, write_tags_patch, AcoustIdMatch, AudioTags, BatchRenameItem, CoverAction,
-    FingerprintRecord, LyricsStatus, TagPatch, Track, TrackMetadata,
+    content_duplicate_groups, create_tag_snapshot, delete_rename_undo, delete_tag_snapshot,
+    embed_sidecar_lyrics, embedded_lyrics_info, embedded_lyrics_preview,
+    extract_embedded_lyrics_to_sidecar, fetch_cover_art, fetch_discogs_cover_art,
+    filename_tag_patch, fingerprint_with_fpcalc, format_number_pair, format_size,
+    latest_rename_undo, latest_tag_snapshot, load_rename_undo, load_tag_snapshot, lookup_acoustid,
+    lookup_musicbrainz_match, parse_filename, parse_number_pair, parse_year, plan_batch_rename,
+    prune_tag_snapshots, read_cover_image, read_tags, rename_audio_file, render_filename_template,
+    restore_tag_snapshot, save_rename_undo, write_tags, write_tags_patch, AcoustIdMatch, AudioTags,
+    BatchRenameItem, CoverAction, FingerprintRecord, LyricsStatus, MusicBrainzMatch, TagPatch,
+    Track, TrackMetadata,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 use std::collections::HashSet;
@@ -44,6 +46,8 @@ pub(crate) struct TagEditorSession {
     pub(crate) pending_batch_rename: Vec<BatchRenameItem>,
     /// AcoustID matches waiting for preview confirmation: `(audio_path, match)`.
     pub(crate) pending_acoustid: Vec<(String, AcoustIdMatch)>,
+    /// MusicBrainz auto-tag matches waiting for preview confirmation.
+    pub(crate) pending_autotag: Vec<(String, MusicBrainzMatch)>,
 }
 
 fn file_name_of(path: &str) -> String {
@@ -261,6 +265,38 @@ fn patch_from_window(w: &MainWindow, edited: &HashSet<String>) -> Result<TagPatc
         patch.acoustid_id = Some(w.get_tag_editor_acoustid_id().to_string());
     }
     Ok(patch)
+}
+
+fn rename_undo_root() -> Option<PathBuf> {
+    lyrics_core::app_data_dir()
+        .ok()
+        .map(|dir| dir.join("rename-undo"))
+}
+
+/// Targets for a context-menu batch action: the multi-selection when the
+/// row belongs to it, otherwise just that row's track.
+fn selection_or_row(state: &Arc<Mutex<AppState>>, row_idx: i32) -> Vec<Track> {
+    let Ok(guard) = state.lock() else {
+        return Vec::new();
+    };
+    let Some(row_track) = guard
+        .filtered_tracks
+        .get(row_idx as usize)
+        .and_then(|&idx| guard.all_tracks.get(idx))
+        .cloned()
+    else {
+        return Vec::new();
+    };
+    if guard.selected_paths.len() > 1 && guard.selected_paths.contains(&row_track.audio_path) {
+        guard
+            .all_tracks
+            .iter()
+            .filter(|t| guard.selected_paths.contains(&t.audio_path))
+            .cloned()
+            .collect()
+    } else {
+        vec![row_track]
+    }
 }
 
 fn tag_undo_root() -> Option<PathBuf> {
@@ -1113,6 +1149,12 @@ pub(crate) fn wire_tag_editor(
                     );
                     return;
                 }
+            }
+            if let Some(root) = rename_undo_root() {
+                let _ = save_rename_undo(
+                    &root,
+                    &[(target.audio_path.clone(), updated.audio_path.clone())],
+                );
             }
             store_updated_tracks(&state, std::slice::from_ref(&updated));
             if let Ok(mut s) = session.lock() {
@@ -2105,6 +2147,378 @@ pub(crate) fn wire_tag_editor(
         });
     }
 
+    // Keyless fingerprint scan: cache fpcalc fingerprints for the
+    // selection (or the one row) without any AcoustID lookup — powers
+    // same-audio duplicate groups; previously matched fields are kept.
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(state);
+        window.on_fingerprint_track(move |row_idx| {
+            let Some(w) = weak.upgrade() else { return };
+            let targets = selection_or_row(&state, row_idx);
+            if targets.is_empty() {
+                w.set_lyrics_action_is_busy(false);
+                w.set_lyrics_action_is_error(false);
+                w.set_lyrics_action_sticky(false);
+                w.set_lyrics_action_status("No track selected to fingerprint.".into());
+                return;
+            }
+            w.set_lyrics_action_is_busy(true);
+            w.set_lyrics_action_is_error(false);
+            w.set_lyrics_action_sticky(true);
+            w.set_lyrics_action_status(
+                format!("Fingerprinting {} track(s) with fpcalc…", targets.len()).into(),
+            );
+            let event_loop = weak.clone();
+            std::thread::spawn(move || {
+                let db = open_database().ok();
+                let existing = db
+                    .as_ref()
+                    .and_then(|db| db.fingerprint_map().ok())
+                    .unwrap_or_default();
+                let mut done = 0usize;
+                let mut failures = 0usize;
+                let mut abort: Option<String> = None;
+                for track in &targets {
+                    match fingerprint_with_fpcalc(Path::new(&track.audio_path)) {
+                        Ok((fingerprint, duration)) => {
+                            if let Some(db) = &db {
+                                let prior = existing.get(&track.audio_path);
+                                let _ = db.upsert_fingerprint(&FingerprintRecord {
+                                    audio_path: track.audio_path.clone(),
+                                    fingerprint,
+                                    duration_secs: duration,
+                                    acoustid_id: prior
+                                        .map(|r| r.acoustid_id.clone())
+                                        .unwrap_or_default(),
+                                    recording_id: prior
+                                        .map(|r| r.recording_id.clone())
+                                        .unwrap_or_default(),
+                                    match_title: prior
+                                        .map(|r| r.match_title.clone())
+                                        .unwrap_or_default(),
+                                    match_artist: prior
+                                        .map(|r| r.match_artist.clone())
+                                        .unwrap_or_default(),
+                                    score: prior.map(|r| r.score).unwrap_or(0.0),
+                                    checked_at: std::time::SystemTime::now()
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .map(|age| age.as_secs() as i64)
+                                        .unwrap_or(0),
+                                });
+                            }
+                            done += 1;
+                        }
+                        Err(error) => {
+                            if error.contains("fpcalc") {
+                                abort = Some(error);
+                                break;
+                            }
+                            failures += 1;
+                        }
+                    }
+                }
+                let total = targets.len();
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(w) = event_loop.upgrade() else { return };
+                    w.set_lyrics_action_is_busy(false);
+                    w.set_lyrics_action_sticky(false);
+                    if let Some(error) = abort {
+                        w.set_lyrics_action_is_error(true);
+                        w.set_lyrics_action_status(error.into());
+                    } else {
+                        w.set_lyrics_action_is_error(false);
+                        w.set_lyrics_action_status(
+                            format!(
+                                "Fingerprinted {done} of {total} track(s) (no API key needed; {failures} failed). Duplicates cleanup + Health now know this audio."
+                            )
+                            .into(),
+                        );
+                    }
+                });
+            });
+        });
+    }
+
+    // Batch MusicBrainz auto-tagging over the selection (or one row):
+    // text lookup per track, preview, then apply — no API key needed.
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(state);
+        let session = Arc::clone(&session);
+        window.on_autotag_track(move |row_idx| {
+            let Some(w) = weak.upgrade() else { return };
+            let targets = selection_or_row(&state, row_idx);
+            if targets.is_empty() {
+                w.set_lyrics_action_is_busy(false);
+                w.set_lyrics_action_is_error(false);
+                w.set_lyrics_action_sticky(false);
+                w.set_lyrics_action_status("No track selected to auto-tag.".into());
+                return;
+            }
+            w.set_lyrics_action_is_busy(true);
+            w.set_lyrics_action_is_error(false);
+            w.set_lyrics_action_sticky(true);
+            w.set_lyrics_action_status(format!(
+                "Looking up {} track(s) on MusicBrainz…",
+                targets.len()
+            ).into());
+            let event_loop = weak.clone();
+            let session = Arc::clone(&session);
+            std::thread::spawn(move || {
+                let mut pending: Vec<(String, MusicBrainzMatch)> = Vec::new();
+                let mut unmatched = 0usize;
+                let mut failures = 0usize;
+                for track in &targets {
+                    let file_tags = read_tags(&track.audio_path).unwrap_or_default();
+                    let pick = |tag_value: &str, fallback: &str| {
+                        if tag_value.trim().is_empty() {
+                            fallback.to_string()
+                        } else {
+                            tag_value.trim().to_string()
+                        }
+                    };
+                    let artist = pick(&file_tags.artist, &track.artist);
+                    let title = pick(&file_tags.title, &track.title);
+                    let album = pick(&file_tags.album, &track.album);
+                    match lookup_musicbrainz_match(&artist, &title, &album) {
+                        Ok(Some(found)) => pending.push((track.audio_path.clone(), found)),
+                        Ok(None) => unmatched += 1,
+                        Err(error) => {
+                            if error.contains("Enter a title") {
+                                unmatched += 1;
+                            } else {
+                                failures += 1;
+                            }
+                        }
+                    }
+                    // MusicBrainz allows ~1 request/second.
+                    std::thread::sleep(Duration::from_millis(1100));
+                }
+                let total = targets.len();
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(w) = event_loop.upgrade() else { return };
+                    w.set_lyrics_action_is_busy(false);
+                    w.set_lyrics_action_sticky(false);
+                    if pending.is_empty() {
+                        w.set_lyrics_action_is_error(false);
+                        w.set_lyrics_action_status(
+                            format!(
+                                "MusicBrainz matched none of the {total} track(s) ({unmatched} unmatched, {failures} failed)."
+                            )
+                            .into(),
+                        );
+                        return;
+                    }
+                    let track_by_path: std::collections::HashMap<String, Track> = targets
+                        .iter()
+                        .map(|t| (t.audio_path.clone(), t.clone()))
+                        .collect();
+                    let lines: Vec<String> = pending
+                        .iter()
+                        .map(|(path, found)| {
+                            let differs = track_by_path.get(path.as_str()).is_some_and(|track| {
+                                lyrics_core::matching::normalize_title(&found.title)
+                                    != lyrics_core::matching::normalize_title(&track.title)
+                                    || lyrics_core::matching::normalize_title(&found.artist)
+                                        != lyrics_core::matching::normalize_title(&track.artist)
+                            });
+                            format!(
+                                "{}: {} — {} ({}){}",
+                                file_name_of(path),
+                                found.artist,
+                                found.title,
+                                found.album,
+                                if differs { "  ⚠ tags differ" } else { "" }
+                            )
+                        })
+                        .collect();
+                    if let Ok(mut guard) = session.lock() {
+                        guard.pending_autotag = pending;
+                    }
+                    w.set_preview_kind("autotag-batch".into());
+                    w.set_preview_title(format!(
+                        "Apply MusicBrainz tags to {} track(s)?",
+                        lines.len()
+                    ).into());
+                    w.set_preview_subtitle(format!(
+                        "Matched by current title/artist/album. {unmatched} unmatched, {failures} failed — unmatched tracks are left alone."
+                    ).into());
+                    w.set_preview_lines(ModelRc::new(VecModel::from(
+                        lines
+                            .into_iter()
+                            .map(SharedString::from)
+                            .collect::<Vec<_>>(),
+                    )));
+                    w.set_preview_confirm_label("Apply tags".into());
+                    w.set_preview_open(true);
+                });
+            });
+        });
+    }
+
+    // Undo Rename: move the newest batch/single rename back (files and
+    // their .lrc companions), refusing collisions.
+    {
+        let weak = window.as_weak();
+        let state = Arc::clone(state);
+        let loader = Arc::clone(art_loader);
+        window.on_undo_rename(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let announce = |message: String, is_error: bool| {
+                w.set_lyrics_action_is_busy(false);
+                w.set_lyrics_action_is_error(is_error);
+                w.set_lyrics_action_sticky(false);
+                w.set_lyrics_action_status(message.into());
+            };
+            let Some(root) = rename_undo_root() else {
+                announce("Rename undo storage is unavailable.".to_string(), true);
+                return;
+            };
+            let Some(dir) = latest_rename_undo(&root) else {
+                announce(
+                    "No rename to undo — renames from the tag editor are recorded automatically."
+                        .to_string(),
+                    false,
+                );
+                return;
+            };
+            let pairs = match load_rename_undo(&dir) {
+                Ok(pairs) => pairs,
+                Err(error) => {
+                    announce(format!("Undo rename failed: {error}"), true);
+                    return;
+                }
+            };
+            let mut failures: Vec<String> = Vec::new();
+            let mut restored = 0usize;
+            for entry in pairs.iter().rev() {
+                let current = PathBuf::from(&entry.new_path);
+                let stem = Path::new(&entry.old_path)
+                    .file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                match rename_audio_file(&current, &stem) {
+                    Ok(restored_path) => {
+                        restored += 1;
+                        if let Ok(db) = open_database() {
+                            let _ = db.rename_track_path(
+                                &entry.new_path,
+                                &restored_path.to_string_lossy(),
+                                &restored_path.with_extension("lrc").to_string_lossy(),
+                            );
+                        }
+                        invalidate_track_cover(&restored_path.to_string_lossy());
+                    }
+                    Err(error) => {
+                        failures.push(format!("{}: {error}", file_name_of(&entry.new_path)))
+                    }
+                }
+            }
+            lyrics_core::clear_folder_art_cache();
+            load_library_into_ui(&w, &state, &loader);
+            if failures.is_empty() {
+                delete_rename_undo(&dir);
+                announce(format!("Undid rename for {restored} file(s)."), false);
+            } else {
+                announce(
+                    format!(
+                        "Undid {restored} rename(s); failed: {}",
+                        failures
+                            .iter()
+                            .take(2)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    ),
+                    true,
+                );
+            }
+        });
+    }
+
+    // Fetch front-cover art from Discogs in the background (screen values
+    // win; the loaded track's values fill blanks). Also fills parsed
+    // artist/album from the matched release for review before Save.
+    {
+        let weak = window.as_weak();
+        let session = Arc::clone(&session);
+        window.on_tag_editor_fetch_discogs_cover(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let target = session.lock().ok().and_then(|s| s.targets.first().cloned());
+            let mut artist = w.get_tag_editor_artist().to_string();
+            let mut album = w.get_tag_editor_album().to_string();
+            if artist.trim().is_empty() {
+                artist = target
+                    .as_ref()
+                    .map(|t| t.artist.clone())
+                    .unwrap_or_default();
+            }
+            if album.trim().is_empty() {
+                album = target.as_ref().map(|t| t.album.clone()).unwrap_or_default();
+            }
+            let token = lyrics_core::load_settings()
+                .map(|settings| settings.discogs_token)
+                .unwrap_or_default();
+            set_status(&w, "Searching Discogs for cover art…", false);
+            let event_loop = weak.clone();
+            let session = Arc::clone(&session);
+            std::thread::spawn(move || {
+                let result = fetch_discogs_cover_art(&artist, &album, &token);
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(w) = event_loop.upgrade() else {
+                        return;
+                    };
+                    match result {
+                        Ok(Some(found)) => {
+                            let info = lyrics_core::cover_info_for_bytes(&found.cover_bytes);
+                            if let Ok(mut s) = session.lock() {
+                                s.cover_action = CoverAction::Replace {
+                                    data: found.cover_bytes.clone(),
+                                };
+                                if !found.artist.is_empty() {
+                                    s.edited_fields.insert("artist".to_string());
+                                }
+                                if !found.album.is_empty() {
+                                    s.edited_fields.insert("album".to_string());
+                                }
+                                if found.year.is_some() {
+                                    s.edited_fields.insert("year".to_string());
+                                }
+                            }
+                            if !found.artist.is_empty() {
+                                w.set_tag_editor_artist(found.artist.clone().into());
+                            }
+                            if !found.album.is_empty() {
+                                w.set_tag_editor_album(found.album.clone().into());
+                            }
+                            if let Some(year) = found.year {
+                                w.set_tag_editor_year(year.to_string().into());
+                            }
+                            if let Some(pixels) = decode_cover_rgb(&found.cover_bytes) {
+                                w.set_tag_editor_cover(slint::Image::from_rgb8(pixels));
+                            }
+                            w.set_tag_editor_has_cover(true);
+                            w.set_tag_editor_cover_info(
+                                info.map(|info| format!("New cover · {}", info.display_text()))
+                                    .unwrap_or_else(|| "New cover".to_string())
+                                    .into(),
+                            );
+                            w.set_tag_editor_is_dirty(true);
+                            set_status(&w, "Discogs match filled in — review, then Save.", false);
+                        }
+                        Ok(None) => set_status(
+                            &w,
+                            format!("No Discogs release matched '{artist} — {album}'."),
+                            true,
+                        ),
+                        Err(error) => set_status(&w, error, true),
+                    }
+                });
+            });
+        });
+    }
+
     // Generic preview confirm/cancel: dispatch on the preview kind. Batch
     // rename executes the stored plan; duplicates runs the resolver whose
     // dry-run plan the dialog just showed.
@@ -2128,6 +2542,7 @@ pub(crate) fn wire_tag_editor(
                     };
                     let mut updated_tracks: Vec<Track> = Vec::new();
                     let mut failures: Vec<String> = Vec::new();
+                    let mut rename_pairs: Vec<(String, String)> = Vec::new();
                     let mut by_old_path: std::collections::HashMap<String, Track> =
                         Default::default();
                     for item in &plan {
@@ -2161,6 +2576,10 @@ pub(crate) fn wire_tag_editor(
                                         item.old_path.to_string_lossy().into_owned(),
                                         track.clone(),
                                     );
+                                    rename_pairs.push((
+                                        item.old_path.to_string_lossy().into_owned(),
+                                        track.audio_path.clone(),
+                                    ));
                                     updated_tracks.push(track);
                                 }
                             }
@@ -2168,6 +2587,11 @@ pub(crate) fn wire_tag_editor(
                                 "{}: {error}",
                                 file_name_of(&item.old_path.to_string_lossy())
                             )),
+                        }
+                    }
+                    if !rename_pairs.is_empty() {
+                        if let Some(root) = rename_undo_root() {
+                            let _ = save_rename_undo(&root, &rename_pairs);
                         }
                     }
                     if !updated_tracks.is_empty() {
@@ -2202,6 +2626,108 @@ pub(crate) fn wire_tag_editor(
                                 failures.iter().take(2).cloned().collect::<Vec<_>>().join("; ")
                             ),
                             true,
+                        );
+                    }
+                }
+                "autotag-batch" => {
+                    let pending = match session.lock() {
+                        Ok(mut guard) => std::mem::take(&mut guard.pending_autotag),
+                        Err(_) => return,
+                    };
+                    let track_by_path: std::collections::HashMap<String, Track> = state
+                        .lock()
+                        .map(|guard| {
+                            guard
+                                .all_tracks
+                                .iter()
+                                .map(|t| (t.audio_path.clone(), t.clone()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let paths: Vec<String> =
+                        pending.iter().map(|(path, _)| path.clone()).collect();
+                    snapshot_paths(&paths, "autotag-musicbrainz");
+                    let mut applied = 0usize;
+                    let mut failures: Vec<String> = Vec::new();
+                    for (path, found) in &pending {
+                        let Some(track) = track_by_path.get(path.as_str()) else {
+                            continue;
+                        };
+                        let result = (|| -> Result<Track, String> {
+                            let mut tags = read_tags(path).map_err(|e| e.to_string())?;
+                            if !found.title.is_empty() {
+                                tags.title = found.title.clone();
+                            }
+                            if !found.artist.is_empty() {
+                                tags.artist = found.artist.clone();
+                            }
+                            if !found.album.is_empty() {
+                                tags.album = found.album.clone();
+                            }
+                            if !found.album_artist.is_empty() {
+                                tags.album_artist = found.album_artist.clone();
+                            }
+                            if found.year.is_some() {
+                                tags.year = found.year;
+                            }
+                            if found.track_number.is_some() {
+                                tags.track_number = found.track_number;
+                            }
+                            if found.track_total.is_some() {
+                                tags.track_total = found.track_total;
+                            }
+                            let track_id = if !found.recording_id.is_empty() {
+                                found.recording_id.clone()
+                            } else {
+                                found.track_id.clone()
+                            };
+                            if !track_id.is_empty() {
+                                tags.musicbrainz_track_id = track_id;
+                            }
+                            if !found.release_id.is_empty() {
+                                tags.musicbrainz_release_id = found.release_id.clone();
+                            }
+                            if !found.artist_id.is_empty() {
+                                tags.musicbrainz_artist_id = found.artist_id.clone();
+                            }
+                            if !found.album_artist_id.is_empty() {
+                                tags.musicbrainz_album_artist_id =
+                                    found.album_artist_id.clone();
+                            }
+                            write_tags(path, &tags, &CoverAction::Keep)
+                                .map_err(|e| e.to_string())?;
+                            persist_saved_tags(track, &tags)
+                        })();
+                        match result {
+                            Ok(updated) => {
+                                applied += 1;
+                                store_updated_tracks(&state, std::slice::from_ref(&updated));
+                            }
+                            Err(error) => failures.push(format!("{}: {error}", file_name_of(path))),
+                        }
+                    }
+                    if applied > 0 {
+                        lyrics_core::clear_folder_art_cache();
+                        load_library_into_ui(&w, &state, &loader);
+                    }
+                    w.set_lyrics_action_is_busy(false);
+                    w.set_lyrics_action_sticky(false);
+                    if failures.is_empty() {
+                        w.set_lyrics_action_is_error(false);
+                        w.set_lyrics_action_status(
+                            format!(
+                                "MusicBrainz tags applied to {applied} track(s)! ✓ (Undo Tags can revert)"
+                            )
+                            .into(),
+                        );
+                    } else {
+                        w.set_lyrics_action_is_error(true);
+                        w.set_lyrics_action_status(
+                            format!(
+                                "Applied {applied} track(s). Failed: {}",
+                                failures.iter().take(2).cloned().collect::<Vec<_>>().join("; ")
+                            )
+                            .into(),
                         );
                     }
                 }
@@ -2407,6 +2933,7 @@ pub(crate) fn wire_tag_editor(
             if let Ok(mut guard) = session.lock() {
                 guard.pending_batch_rename.clear();
                 guard.pending_acoustid.clear();
+                guard.pending_autotag.clear();
             }
         });
     }

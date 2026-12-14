@@ -266,6 +266,7 @@ pub(crate) fn apply_settings_to_ui(window: &MainWindow, settings: &AppSettings) 
     window.set_settings_enable_musixmatch(settings.musixmatch_enabled);
     window.set_settings_musixmatch_key(settings.musixmatch_api_key.clone().into());
     window.set_settings_acoustid_key(settings.acoustid_api_key.clone().into());
+    window.set_settings_discogs_token(settings.discogs_token.clone().into());
     window.set_settings_enable_netease(settings.netease_enabled);
     window.set_settings_enable_megalobiz(settings.megalobiz_enabled);
     window.set_settings_enable_genius(settings.genius_enabled);
@@ -546,6 +547,7 @@ pub(crate) fn wire_settings_and_updates(window: &MainWindow) {
                 qqmusic_enabled: w.get_settings_enable_qqmusic(),
                 genius_api_token: w.get_settings_genius_token().to_string(),
                 acoustid_api_key: w.get_settings_acoustid_key().to_string(),
+                discogs_token: w.get_settings_discogs_token().to_string(),
                 lrclib_base_url: w.get_settings_lrclib_url().to_string(),
                 request_interval_secs: w.get_settings_request_interval() as f64,
                 retry_days: match w.get_settings_cache_period_idx() {
