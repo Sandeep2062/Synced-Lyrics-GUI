@@ -155,6 +155,22 @@ export component TracksView inherits Rectangle {
     // something has played. Collapsed is view-local state.
     in-out property <[RecentPlayData]> recent-tracks: [];
     private property <bool> recent-collapsed: false;
+    private property <length> recent-scroll-x: 0px;
+
+    // Card pitch: 196px card + 10px gap; content width drops the
+    // trailing gap. The strip viewport is the view minus its padding.
+    function recent-content-width() -> length {
+        root.recent-tracks.length == 0 ? 0px
+            : root.recent-tracks.length * 206px - 10px;
+    }
+    function recent-max-scroll() -> length {
+        max(0px, root.recent-content-width() - (root.width - 2 * Theme.spacing-md));
+    }
+
+    // Keep the offset valid if the model shrinks or the window widens.
+    changed recent-tracks => {
+        root.recent-scroll-x = clamp(root.recent-scroll-x, 0px, root.recent-max-scroll());
+    }
 
     in-out property <bool> focus-pending: false;
     changed focus-pending => {
@@ -852,15 +868,35 @@ export component TracksView inherits Rectangle {
                 }
             }
 
-            if !root.recent-collapsed: ScrollView {
-                height: 74px;
+            if !root.recent-collapsed: strip_box := Rectangle {
+                height: 78px;
                 width: 100%;
+                clip: true;
 
-                HorizontalLayout {
-                    spacing: 10px;
-                    alignment: start;
+                // Wheel (or touchpad horizontal swipe) anywhere over the
+                // strip scrolls it sideways; the catch-all sits behind
+                // the cards, and each card repeats the handler (Slint
+                // does not bubble scroll events to what's behind).
+                strip_bg_ta := TouchArea {
+                    width: 100%;
+                    height: 100%;
+                    scroll-event(e) => {
+                        root.recent-scroll-x = clamp(
+                            root.recent-scroll-x - (e.delta-y + e.delta-x),
+                            0px,
+                            root.recent-max-scroll()
+                        );
+                        EventResult.accept
+                    }
+                }
 
-                    for item in root.recent-tracks: Rectangle {
+                Rectangle {
+                    x: -root.recent-scroll-x;
+                    height: 64px;
+                    animate x { duration: 140ms; easing: ease-out; }
+
+                    for item[idx] in root.recent-tracks: Rectangle {
+                        x: idx * 206px;
                         width: 196px;
                         height: 64px;
                         border-radius: Theme.radius-sm;
@@ -874,6 +910,14 @@ export component TracksView inherits Rectangle {
                         recent_ta := TouchArea {
                             mouse-cursor: pointer;
                             clicked => { root.play-recent(item.path); }
+                            scroll-event(e) => {
+                                root.recent-scroll-x = clamp(
+                                    root.recent-scroll-x - (e.delta-y + e.delta-x),
+                                    0px,
+                                    root.recent-max-scroll()
+                                );
+                                EventResult.accept
+                            }
                         }
 
                         HorizontalLayout {
@@ -913,6 +957,19 @@ export component TracksView inherits Rectangle {
                             }
                         }
                     }
+                }
+
+                // Scrollbar thumb: proportional to viewport/content,
+                // fades in while hovering the strip.
+                if root.recent-max-scroll() > 0px: Rectangle {
+                    y: strip_box.height - 6px;
+                    height: 4px;
+                    border-radius: 2px;
+                    width: strip_box.width * strip_box.width / root.recent-content-width();
+                    x: root.recent-scroll-x / root.recent-content-width() * strip_box.width;
+                    background: Theme.text-dim;
+                    opacity: strip_bg_ta.has-hover ? 0.7 : 0.25;
+                    animate opacity { duration: Theme.motion-fast; easing: ease-out; }
                 }
             }
         }
