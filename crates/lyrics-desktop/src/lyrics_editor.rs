@@ -1149,6 +1149,16 @@ pub(crate) fn wire_lyrics_editor(
             // access); the worker thread merely carries it there.
             struct SendSession(Arc<Mutex<EditorSession>>);
             unsafe impl Send for SendSession {}
+            impl SendSession {
+                fn lock(
+                    &self,
+                ) -> Result<
+                    std::sync::MutexGuard<'_, EditorSession>,
+                    std::sync::PoisonError<std::sync::MutexGuard<'_, EditorSession>>,
+                > {
+                    self.0.lock()
+                }
+            }
             let session = SendSession(Arc::clone(&session));
             std::thread::spawn(move || {
                 let result = (|| -> Result<lyrics_core::AutoSyncResult, String> {
@@ -1202,7 +1212,7 @@ pub(crate) fn wire_lyrics_editor(
                     let Some(w) = event_loop.upgrade() else { return };
                     match result {
                         Ok(result) => {
-                            if let Ok(mut s) = session.0.lock() {
+                            if let Ok(mut s) = session.lock() {
                                 s.lines = result.lines.clone();
                                 s.synced_edited = true;
                                 s.plain_edited = false;
