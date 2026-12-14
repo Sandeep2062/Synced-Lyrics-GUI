@@ -1,0 +1,147 @@
+import { Theme } from "theme.slint";
+import { IconButton, TextField } from "components.slint";
+
+// Library organizer launcher: pick the folder template, then Preview
+// shows the full move plan in the generic preview dialog before anything
+// moves. The last template segment is the file stem.
+export component OrganizeDialog inherits Rectangle {
+    background: Theme.scrim-dialog;
+
+    in-out property <string> template: "{album-artist}/{album}/{track} - {title}";
+    in-out property <string> root-label: "";
+
+    callback preview-organize();
+    callback close-organize();
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.close-organize(); }
+    }
+
+    card := Rectangle {
+        width: min(640px, parent.width - 40px);
+        height: 300px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Theme.bg-dialog;
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.stroke-strong;
+        clip: true;
+
+        TouchArea { width: 100%; height: 100%; }
+
+        VerticalLayout {
+            padding: 18px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                height: 38px;
+                spacing: 12px;
+                cross-axis-alignment: center;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 1px;
+                    Text {
+                        text: "Organize library into folders";
+                        color: Theme.text-primary;
+                        font-size: 14px;
+                        font-weight: 700;
+                        overflow: elide;
+                        min-width: 0px;
+                    }
+                    Text {
+                        text: root.root-label != "" ? root.root-label : "Moves every library track under this template (audio + .lrc together).";
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        overflow: elide;
+                        min-width: 0px;
+                    }
+                }
+
+                IconButton {
+                    icon: @image-url("../assets/close.svg");
+                    tooltip: "Close";
+                    button-size: 32px;
+                    icon-size: 14px;
+                    icon-color: Theme.text-muted;
+                    icon-hover-color: Theme.accent-red;
+                    clicked => { root.close-organize(); }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.divider; }
+
+            VerticalLayout {
+                spacing: 6px;
+                Text { text: "Folder template (last segment = file name)"; color: Theme.text-muted; font-size: 12px; font-weight: 600; }
+                TextField {
+                    text <=> root.template;
+                    placeholder: "{album-artist}/{album}/{track} - {title}";
+                }
+                Text {
+                    text: "Placeholders: {artist} {album} {album-artist} {title} {track} {disc} {year} {genre} {composer} {bpm} {musical-key} {label}";
+                    color: Theme.text-dim;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.divider; }
+
+            HorizontalLayout {
+                height: 34px;
+                spacing: 10px;
+                cross-axis-alignment: center;
+                alignment: end;
+
+                Rectangle {
+                    width: 92px;
+                    height: 30px;
+                    border-radius: 15px;
+                    background: cancel_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                    border-width: 1px;
+                    border-color: Theme.stroke-soft;
+                    HorizontalLayout {
+                        alignment: center;
+                        Text {
+                            text: "Cancel";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                    cancel_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.close-organize(); }
+                    }
+                }
+
+                Rectangle {
+                    width: 170px;
+                    height: 30px;
+                    border-radius: 15px;
+                    background: preview_ta.pressed ? Theme.accent-violet-active : (preview_ta.has-hover ? Theme.accent-violet-hover : Theme.accent-violet);
+                    animate background { duration: Theme.motion-fast; easing: ease-out; }
+                    HorizontalLayout {
+                        alignment: center;
+                        Text {
+                            text: "Preview moves…";
+                            color: Theme.text-on-accent;
+                            font-size: 11px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                    preview_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.preview-organize(); }
+                    }
+                }
+            }
+        }
+    }
+}

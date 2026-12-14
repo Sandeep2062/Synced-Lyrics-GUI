@@ -1,0 +1,213 @@
+import { Theme } from "theme.slint";
+import { ListView } from "std-widgets.slint";
+import { IconButton } from "components.slint";
+
+// Generic titled list dialog with optional per-row action buttons and an
+// optional footer confirm. Used by the Restore Center (per-row Restore),
+// playlist import review (footer Create), and listening insights
+// (display-only, Close footer).
+export struct ActionListRow {
+    title: string,
+    subtitle: string,
+}
+
+export component ActionListDialog inherits Rectangle {
+    background: Theme.scrim-dialog;
+
+    in-out property <string> title: "";
+    in-out property <string> subtitle: "";
+    in-out property <[ActionListRow]> rows: [];
+    // Empty hides the per-row buttons and the footer confirm.
+    in-out property <string> row-button-label: "";
+    in-out property <string> footer-label: "";
+
+    callback row-activated(int);
+    callback confirm-action();
+    callback close-action();
+
+    TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.close-action(); }
+    }
+
+    card := Rectangle {
+        width: min(860px, parent.width - 40px);
+        height: min(580px, parent.height - 40px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: Theme.bg-dialog;
+        border-radius: Theme.radius-lg;
+        border-width: 1px;
+        border-color: Theme.stroke-strong;
+        clip: true;
+
+        TouchArea { width: 100%; height: 100%; }
+
+        VerticalLayout {
+            padding: 18px;
+            spacing: 12px;
+
+            HorizontalLayout {
+                height: 38px;
+                spacing: 12px;
+                cross-axis-alignment: center;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: 1px;
+                    Text {
+                        text: root.title;
+                        color: Theme.text-primary;
+                        font-size: 14px;
+                        font-weight: 700;
+                        overflow: elide;
+                        min-width: 0px;
+                    }
+                    if root.subtitle != "": Text {
+                        text: root.subtitle;
+                        color: Theme.text-muted;
+                        font-size: 11px;
+                        overflow: elide;
+                        min-width: 0px;
+                    }
+                }
+
+                IconButton {
+                    icon: @image-url("../assets/close.svg");
+                    tooltip: "Close";
+                    button-size: 32px;
+                    icon-size: 14px;
+                    icon-color: Theme.text-muted;
+                    icon-hover-color: Theme.accent-red;
+                    clicked => { root.close-action(); }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.divider; }
+
+            if root.rows.length == 0: Text {
+                text: "Nothing here yet.";
+                color: Theme.text-muted;
+                font-size: 12px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                vertical-stretch: 1;
+            }
+
+            ListView {
+                vertical-stretch: 1;
+                for row[i] in root.rows: Rectangle {
+                    height: 44px;
+                    border-radius: Theme.radius-sm;
+                    background: Theme.bg-card;
+                    border-width: 1px;
+                    border-color: Theme.stroke-soft;
+
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        spacing: 10px;
+                        cross-axis-alignment: center;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 1px;
+                            Text {
+                                text: row.title;
+                                color: Theme.text-primary;
+                                font-size: 12px;
+                                font-weight: 600;
+                                overflow: elide;
+                                min-width: 0px;
+                            }
+                            if row.subtitle != "": Text {
+                                text: row.subtitle;
+                                color: Theme.text-dim;
+                                font-size: 11px;
+                                overflow: elide;
+                                min-width: 0px;
+                            }
+                        }
+
+                        if root.row-button-label != "": Rectangle {
+                            width: 92px;
+                            height: 26px;
+                            border-radius: 13px;
+                            background: row_ta.has-hover ? Theme.accent-violet-hover : Theme.accent-violet;
+                            animate background { duration: Theme.motion-fast; easing: ease-out; }
+                            HorizontalLayout {
+                                alignment: center;
+                                Text {
+                                    text: root.row-button-label;
+                                    color: Theme.text-on-accent;
+                                    font-size: 11px;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+                            row_ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.row-activated(i); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Rectangle { height: 1px; background: Theme.divider; }
+
+            HorizontalLayout {
+                height: 34px;
+                spacing: 10px;
+                cross-axis-alignment: center;
+                alignment: end;
+
+                Rectangle {
+                    width: 92px;
+                    height: 30px;
+                    border-radius: 15px;
+                    background: cancel_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                    border-width: 1px;
+                    border-color: Theme.stroke-soft;
+                    HorizontalLayout {
+                        alignment: center;
+                        Text {
+                            text: "Close";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                    cancel_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.close-action(); }
+                    }
+                }
+
+                if root.footer-label != "": Rectangle {
+                    width: 170px;
+                    height: 30px;
+                    border-radius: 15px;
+                    background: confirm_ta.pressed ? Theme.accent-violet-active : (confirm_ta.has-hover ? Theme.accent-violet-hover : Theme.accent-violet);
+                    animate background { duration: Theme.motion-fast; easing: ease-out; }
+                    HorizontalLayout {
+                        alignment: center;
+                        Text {
+                            text: root.footer-label;
+                            color: Theme.text-on-accent;
+                            font-size: 11px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                    confirm_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.confirm-action(); }
+                    }
+                }
+            }
+        }
+    }
+}

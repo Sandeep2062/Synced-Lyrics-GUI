@@ -116,6 +116,11 @@ export component TracksView inherits Rectangle {
     callback undo-rename();
     callback fingerprint-track(int);
     callback autotag-track(int);
+    callback write-replaygain-track(int);
+    callback open-restore-center();
+    callback open-insights();
+    callback open-organize();
+    callback import-playlist-file();
     callback new-smart-playlist();
     callback open-health();
     in-out property <[PlaylistData]> playlists: [];
@@ -555,6 +560,94 @@ export component TracksView inherits Rectangle {
                 }
             }
 
+            Rectangle {
+                height: 28px;
+                y: (parent.height - self.height) / 2;
+                background: restore_btn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                border-radius: Theme.radius-sm;
+                border-width: 1px;
+                border-color: Theme.stroke-soft;
+                animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+                restore_btn_ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-restore-center(); }
+                }
+                HorizontalLayout {
+                    padding-left: 11px;
+                    padding-right: 11px;
+                    spacing: 7px;
+                    alignment: center;
+                    cross-axis-alignment: center;
+                    Text { text: "Restore…"; color: Theme.text-primary; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                }
+            }
+
+            Rectangle {
+                height: 28px;
+                y: (parent.height - self.height) / 2;
+                background: insights_btn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                border-radius: Theme.radius-sm;
+                border-width: 1px;
+                border-color: Theme.stroke-soft;
+                animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+                insights_btn_ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-insights(); }
+                }
+                HorizontalLayout {
+                    padding-left: 11px;
+                    padding-right: 11px;
+                    spacing: 7px;
+                    alignment: center;
+                    cross-axis-alignment: center;
+                    Text { text: "Insights"; color: Theme.text-primary; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                }
+            }
+
+            Rectangle {
+                height: 28px;
+                y: (parent.height - self.height) / 2;
+                background: organize_btn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                border-radius: Theme.radius-sm;
+                border-width: 1px;
+                border-color: Theme.stroke-soft;
+                animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+                organize_btn_ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-organize(); }
+                }
+                HorizontalLayout {
+                    padding-left: 11px;
+                    padding-right: 11px;
+                    spacing: 7px;
+                    alignment: center;
+                    cross-axis-alignment: center;
+                    Text { text: "Organize…"; color: Theme.text-primary; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                }
+            }
+
+            Rectangle {
+                height: 28px;
+                y: (parent.height - self.height) / 2;
+                background: importpl_btn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                border-radius: Theme.radius-sm;
+                border-width: 1px;
+                border-color: Theme.stroke-soft;
+                animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+                importpl_btn_ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.import-playlist-file(); }
+                }
+                HorizontalLayout {
+                    padding-left: 11px;
+                    padding-right: 11px;
+                    spacing: 7px;
+                    alignment: center;
+                    cross-axis-alignment: center;
+                    Text { text: "Import Playlist…"; color: Theme.text-primary; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                }
+            }
+
             // Summary pill. Capped so a long summary elides instead of pushing
             // into the Sort/Source group at the 960px minimum width.
             if root.summary != "": Rectangle {
@@ -876,7 +969,7 @@ export component TracksView inherits Rectangle {
                             let rel-x = self.absolute-position.x - root.absolute-position.x;
                             let rel-y = self.absolute-position.y - root.absolute-position.y;
                             root.ctx-menu-x = min(self.mouse-x, max(0px, root.width - rel-x - 240px));
-                            root.ctx-menu-y = min(self.mouse-y, root.height - rel-y - 318px);
+                            root.ctx-menu-y = min(self.mouse-y, root.height - rel-y - 352px);
                             ctx_menu.show();
                         }
                     }
@@ -888,7 +981,7 @@ export component TracksView inherits Rectangle {
                     x: root.ctx-menu-x;
                     y: root.ctx-menu-y;
                     width: 232px;
-                    height: track.status != "missing" ? 310px : 278px;
+                    height: track.status != "missing" ? 342px : 310px;
                     // close-policy defaults to close-on-click for popups.
 
                     Rectangle {
@@ -940,6 +1033,10 @@ export component TracksView inherits Rectangle {
                             ContextMenuItem {
                                 label: "Auto-tag (MusicBrainz)…";
                                 clicked => { root.autotag-track(idx); ctx_menu.close(); }
+                            }
+                            ContextMenuItem {
+                                label: "Write ReplayGain tags…";
+                                clicked => { root.write-replaygain-track(idx); ctx_menu.close(); }
                             }
 
                             if track.status != "missing": ContextMenuItem {

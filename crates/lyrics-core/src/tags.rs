@@ -34,6 +34,22 @@ pub struct AudioTags {
     pub disc_total: Option<u32>,
     pub comment: String,
     pub compilation: bool,
+    /// Beats per minute, when the file carries one (ID3 `TBPM`, Vorbis
+    /// `BPM`, MP4 `tmpo`/iTunes BPM). Fractional values survive in formats
+    /// with a decimal BPM field; integer-only formats round on write.
+    #[serde(default)]
+    pub bpm: Option<f64>,
+    /// Musical key / initial key (`TKEY`, Vorbis `INITIALKEY`/`KEY`,
+    /// iTunes `initialkey`), stored exactly as tagged (e.g. `8A`, `Am`).
+    #[serde(default)]
+    pub musical_key: String,
+    /// Recording ISRC (`TSRC`, Vorbis/APE `ISRC`, iTunes ISRC).
+    #[serde(default)]
+    pub isrc: String,
+    /// Release label (`TPUB`/`LABEL`, Vorbis `LABEL`/`ORGANIZATION`,
+    /// iTunes LABEL).
+    #[serde(default)]
+    pub label: String,
     /// MusicBrainz recording (track) MBID — the per-song identifier Picard
     /// writes as `MUSICBRAINZ_TRACKID`.
     #[serde(default)]
@@ -164,6 +180,34 @@ fn year_of(tag: &Tag) -> Option<u32> {
     None
 }
 
+fn bpm_of(tag: &Tag) -> Option<f64> {
+    for key in [ItemKey::Bpm, ItemKey::IntegerBpm] {
+        if let Some(text) = tag.get_string(&key) {
+            if let Ok(value) = text.trim().parse::<f64>() {
+                if value.is_finite() && value > 0.0 {
+                    return Some(value);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn format_bpm(value: f64) -> String {
+    if !value.is_finite() || value <= 0.0 {
+        return String::new();
+    }
+    let rounded = (value * 100.0).round() / 100.0;
+    if (rounded.fract()).abs() < f64::EPSILON {
+        format!("{}", rounded as u64)
+    } else {
+        format!("{rounded:.2}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_string()
+    }
+}
+
 fn compilation_of(tag: &Tag) -> bool {
     match tag.get_string(&ItemKey::FlagCompilation) {
         Some(text) => {
@@ -291,6 +335,17 @@ pub fn read_tags(path: impl AsRef<Path>) -> Result<AudioTags, TagWriteError> {
         disc_total: tag.disk_total().filter(|n| *n > 0),
         comment: non_empty(tag.comment()),
         compilation: compilation_of(tag),
+        bpm: bpm_of(tag),
+        musical_key: text_of(tag, &ItemKey::InitialKey),
+        isrc: text_of(tag, &ItemKey::Isrc),
+        label: {
+            let label = text_of(tag, &ItemKey::Label);
+            if label.is_empty() {
+                text_of(tag, &ItemKey::Publisher)
+            } else {
+                label
+            }
+        },
         musicbrainz_track_id: text_of(tag, &ItemKey::MusicBrainzRecordingId),
         musicbrainz_release_id: text_of(tag, &ItemKey::MusicBrainzReleaseId),
         musicbrainz_artist_id: text_of(tag, &ItemKey::MusicBrainzArtistId),
@@ -381,6 +436,22 @@ pub fn write_tags(
         } else {
             tag.remove_key(&ItemKey::FlagCompilation);
         }
+        match tags.bpm.filter(|value| value.is_finite() && *value > 0.0) {
+            Some(value) => {
+                let _ = tag.insert_text(ItemKey::Bpm, format_bpm(value));
+                let _ = tag.insert_text(
+                    ItemKey::IntegerBpm,
+                    (value.round().max(1.0) as u32).to_string(),
+                );
+            }
+            None => {
+                tag.remove_key(&ItemKey::Bpm);
+                tag.remove_key(&ItemKey::IntegerBpm);
+            }
+        }
+        set_or_remove(tag, ItemKey::InitialKey, &tags.musical_key);
+        set_or_remove(tag, ItemKey::Isrc, &tags.isrc);
+        set_or_remove(tag, ItemKey::Label, &tags.label);
         set_or_remove(
             tag,
             ItemKey::MusicBrainzRecordingId,
@@ -524,6 +595,24 @@ pub fn apply_tag_patch(tags: &mut AudioTags, assignment: &str) -> Result<(), Str
         "acoustid-id" | "acoustid" => {
             tags.acoustid_id = value.to_string();
         }
+        "bpm" => {
+            tags.bpm = if value.is_empty() {
+                None
+            } else {
+                let bpm: f64 = value
+                    .parse()
+                    .map_err(|_| format!("BPM must be a number like 128 or 128.5, got '{value}'"))?;
+                if !bpm.is_finite() || bpm <= 0.0 {
+                    return Err(format!("BPM must be positive, got '{value}'"));
+                }
+                Some(bpm)
+            };
+        }
+        "musical-key" | "initial-key" | "key" => {
+            tags.musical_key = value.to_string();
+        }
+        "isrc" => tags.isrc = value.to_string(),
+        "label" | "publisher" => tags.label = value.to_string(),
         "compilation" => {
             tags.compilation = matches!(
                 value.to_ascii_lowercase().as_str(),
@@ -540,7 +629,7 @@ pub fn apply_tag_patch(tags: &mut AudioTags, assignment: &str) -> Result<(), Str
         }
         other => {
             return Err(format!(
-                "unknown tag '{other}' (title, artist, album, album-artist, composer, genre, year, track, disc, comment, compilation, musicbrainz-track-id, musicbrainz-release-id, musicbrainz-artist-id, musicbrainz-album-artist-id, acoustid-id)"
+                "unknown tag '{other}' (title, artist, album, album-artist, composer, genre, year, track, disc, comment, compilation, bpm, musical-key, isrc, label, musicbrainz-track-id, musicbrainz-release-id, musicbrainz-artist-id, musicbrainz-album-artist-id, acoustid-id)"
             ));
         }
     }
@@ -570,6 +659,10 @@ pub struct TagPatch {
     pub disc_number: Option<Option<u32>>,
     pub disc_total: Option<Option<u32>>,
     pub compilation: Option<bool>,
+    pub bpm: Option<Option<f64>>,
+    pub musical_key: Option<String>,
+    pub isrc: Option<String>,
+    pub label: Option<String>,
     pub musicbrainz_track_id: Option<String>,
     pub musicbrainz_release_id: Option<String>,
     pub musicbrainz_artist_id: Option<String>,
@@ -620,6 +713,18 @@ impl TagPatch {
         if let Some(value) = self.compilation {
             tags.compilation = value;
         }
+        if let Some(value) = self.bpm {
+            tags.bpm = value;
+        }
+        if let Some(value) = &self.musical_key {
+            tags.musical_key = value.clone();
+        }
+        if let Some(value) = &self.isrc {
+            tags.isrc = value.clone();
+        }
+        if let Some(value) = &self.label {
+            tags.label = value.clone();
+        }
         if let Some(value) = &self.musicbrainz_track_id {
             tags.musicbrainz_track_id = value.clone();
         }
@@ -651,6 +756,10 @@ impl TagPatch {
             && self.disc_number.is_none()
             && self.disc_total.is_none()
             && self.compilation.is_none()
+            && self.bpm.is_none()
+            && self.musical_key.is_none()
+            && self.isrc.is_none()
+            && self.label.is_none()
             && self.musicbrainz_track_id.is_none()
             && self.musicbrainz_release_id.is_none()
             && self.musicbrainz_artist_id.is_none()
@@ -670,6 +779,88 @@ pub fn write_tags_patch(
     patch.apply_to(&mut tags);
     write_tags(path.as_ref(), &tags, cover)?;
     Ok(tags)
+}
+
+/// ReplayGain values carried in a file's tags (`REPLAYGAIN_*`). Gains are
+/// in decibels relative to the writer's reference loudness; peaks are
+/// linear sample-peak amplitudes (typically 0.0..=1.0), matching how
+/// ReplayGain scanners store them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReplayGainValues {
+    pub track_gain_db: Option<f64>,
+    pub track_peak: Option<f64>,
+    pub album_gain_db: Option<f64>,
+    pub album_peak: Option<f64>,
+}
+
+fn parse_gain_db(text: Option<&str>) -> Option<f64> {
+    let text = text?.trim();
+    let text = text
+        .strip_suffix(" dB")
+        .or_else(|| text.strip_suffix("dB"))
+        .unwrap_or(text)
+        .trim();
+    text.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+fn parse_peak(text: Option<&str>) -> Option<f64> {
+    text?.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0)
+}
+
+fn format_gain_db(value: f64) -> String {
+    format!("{value:+.2} dB")
+}
+
+fn format_peak(value: f64) -> String {
+    let text = format!("{value:.6}");
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
+/// Read the ReplayGain values stored in a file's tags, if any.
+pub fn read_replay_gain(path: impl AsRef<Path>) -> Result<ReplayGainValues, TagWriteError> {
+    let tagged_file = Probe::open(path.as_ref())
+        .map_err(|error| TagWriteError::Probe(error.to_string()))?
+        .read()
+        .map_err(|error| TagWriteError::Read(error.to_string()))?;
+    let Some(tag) = tagged_file.primary_tag().or_else(|| tagged_file.first_tag()) else {
+        return Ok(ReplayGainValues::default());
+    };
+    Ok(ReplayGainValues {
+        track_gain_db: parse_gain_db(tag.get_string(&ItemKey::ReplayGainTrackGain)),
+        track_peak: parse_peak(tag.get_string(&ItemKey::ReplayGainTrackPeak)),
+        album_gain_db: parse_gain_db(tag.get_string(&ItemKey::ReplayGainAlbumGain)),
+        album_peak: parse_peak(tag.get_string(&ItemKey::ReplayGainAlbumPeak)),
+    })
+}
+
+/// Write ReplayGain values into a file's tags, preserving every other tag.
+/// A `None` field removes that ReplayGain key.
+pub fn write_replay_gain(
+    path: impl AsRef<Path>,
+    values: &ReplayGainValues,
+) -> Result<(), TagWriteError> {
+    edit_primary_tag(path.as_ref(), |tag| {
+        let apply_gain = |tag: &mut Tag, key: ItemKey, value: Option<f64>| {
+            match value.filter(|v| v.is_finite()) {
+                Some(value) => {
+                    let _ = tag.insert_text(key, format_gain_db(value));
+                }
+                None => tag.remove_key(&key),
+            }
+        };
+        let apply_peak = |tag: &mut Tag, key: ItemKey, value: Option<f64>| {
+            match value.filter(|v| v.is_finite() && *v >= 0.0) {
+                Some(value) => {
+                    let _ = tag.insert_text(key, format_peak(value));
+                }
+                None => tag.remove_key(&key),
+            }
+        };
+        apply_gain(tag, ItemKey::ReplayGainTrackGain, values.track_gain_db);
+        apply_peak(tag, ItemKey::ReplayGainTrackPeak, values.track_peak);
+        apply_gain(tag, ItemKey::ReplayGainAlbumGain, values.album_gain_db);
+        apply_peak(tag, ItemKey::ReplayGainAlbumPeak, values.album_peak);
+    })
 }
 
 fn sanitize_file_name_part(text: &str) -> String {
@@ -714,6 +905,10 @@ pub fn render_filename_template(template: &str, tags: &AudioTags) -> Result<Stri
             "track-total" | "tracktotal" => pad2(tags.track_total),
             "disc" => plain(tags.disc_number),
             "disc-total" | "disctotal" => plain(tags.disc_total),
+            "bpm" => tags.bpm.map(format_bpm).unwrap_or_default(),
+            "musical-key" | "initial-key" | "key" => tags.musical_key.clone(),
+            "isrc" => tags.isrc.clone(),
+            "label" | "publisher" => tags.label.clone(),
             "mb-track" | "musicbrainz-track-id" | "musicbrainz-recording-id" => {
                 tags.musicbrainz_track_id.clone()
             }
@@ -722,7 +917,7 @@ pub fn render_filename_template(template: &str, tags: &AudioTags) -> Result<Stri
             "acoustid" | "acoustid-id" => tags.acoustid_id.clone(),
             other => {
                 return Err(format!(
-                    "unknown placeholder {{{other}}} (available: title, artist, album, album-artist, composer, genre, year, track, track-total, disc, disc-total)"
+                    "unknown placeholder {{{other}}} (available: title, artist, album, album-artist, composer, genre, year, track, track-total, disc, disc-total, bpm, musical-key, isrc, label)"
                 ));
             }
         };
@@ -990,6 +1185,698 @@ pub fn fetch_discogs_cover_art(
             .flatten(),
         cover_bytes: bytes,
     }))
+}
+
+// ---------------------------------------------------------------------------
+// Cover candidates + optimization, and release-level MusicBrainz tagging
+// ---------------------------------------------------------------------------
+
+/// One candidate front cover from MusicBrainz, Discogs, or a folder image,
+/// with everything a picker needs to show before the user commits.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CoverCandidate {
+    /// `musicbrainz`, `discogs`, or `folder`.
+    pub source: String,
+    /// Human label for pickers, e.g. the release title + year.
+    pub label: String,
+    pub artist: String,
+    pub album: String,
+    pub year: Option<u32>,
+    pub info: Option<CoverInfo>,
+    pub bytes: Vec<u8>,
+}
+
+/// Downscale/recompress cover bytes when they exceed `max_px` on their
+/// longest side. Returns `None` when the image already fits or when the
+/// re-encode would not be smaller.
+pub fn optimize_cover_bytes(data: &[u8], max_px: u32, quality: u8) -> Option<Vec<u8>> {
+    if max_px == 0 {
+        return None;
+    }
+    let image = image::load_from_memory(data).ok()?;
+    if image.width().max(image.height()) <= max_px {
+        return None;
+    }
+    let resized = image.resize(max_px, max_px, image::imageops::FilterType::Triangle);
+    let rgb = resized.to_rgb8();
+    let mut encoded: Vec<u8> = Vec::new();
+    let mut encoder =
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, quality.clamp(1, 100));
+    encoder.encode_image(&rgb).ok()?;
+    (encoded.len() < data.len()).then_some(encoded)
+}
+
+/// Replace only the front-cover picture in a file, preserving every other
+/// tag item (the surgical counterpart of [`write_tags`] for cover tools).
+pub fn replace_embedded_cover(path: impl AsRef<Path>, data: &[u8]) -> Result<(), String> {
+    let mime = sniff_image_mime(data)
+        .filter(|_| cover_info_for_bytes(data).is_some())
+        .ok_or_else(|| "not a readable image".to_string())?;
+    crate::identify::edit_primary_tag(path.as_ref(), |tag| {
+        tag.remove_picture_type(PictureType::CoverFront);
+        tag.push_picture(Picture::new_unchecked(
+            PictureType::CoverFront,
+            Some(MimeType::from_str(mime)),
+            None,
+            data.to_vec(),
+        ));
+    })
+    .map_err(|error| error.to_string())
+}
+
+/// Optimize the embedded front cover in place. Returns the bytes saved.
+pub fn optimize_embedded_cover(
+    path: impl AsRef<Path>,
+    max_px: u32,
+    quality: u8,
+) -> Result<Option<u64>, String> {
+    let path = path.as_ref();
+    let Some(original) = read_cover_bytes(path) else {
+        return Ok(None);
+    };
+    let Some(optimized) = optimize_cover_bytes(&original, max_px, quality) else {
+        return Ok(None);
+    };
+    let saved = (original.len() - optimized.len()) as u64;
+    replace_embedded_cover(path, &optimized)?;
+    Ok(Some(saved))
+}
+
+/// The folder-art candidate for a track's directory, if any.
+pub fn folder_cover_candidate(path: &Path) -> Option<CoverCandidate> {
+    let bytes = crate::art::folder_cover_art(path)?;
+    let info = cover_info_for_bytes(&bytes)?;
+    Some(CoverCandidate {
+        source: "folder".to_string(),
+        label: "Folder artwork".to_string(),
+        artist: String::new(),
+        album: String::new(),
+        year: None,
+        info: Some(info),
+        bytes,
+    })
+}
+
+fn download_cover_bytes(
+    client: &reqwest::blocking::Client,
+    url: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    let response = client
+        .get(url)
+        .send()
+        .map_err(|error| format!("cover download failed: {error}"))?;
+    if !response.status().is_success() {
+        return Ok(None);
+    }
+    let bytes = response
+        .bytes()
+        .map_err(|error| format!("cover download failed: {error}"))?
+        .to_vec();
+    Ok(cover_info_for_bytes(&bytes).is_some().then_some(bytes))
+}
+
+/// Fetch front-cover candidates from MusicBrainz (Cover Art Archive) and,
+/// when a Discogs token is supplied, Discogs. Unlike [`fetch_cover_art`]
+/// this keeps several releases so the user can pick instead of accepting
+/// the first hit blindly.
+pub fn fetch_cover_candidates(
+    artist: &str,
+    album: &str,
+    discogs_token: &str,
+) -> Result<Vec<CoverCandidate>, String> {
+    let album = album.trim();
+    let artist = artist.trim();
+    if album.is_empty() {
+        return Err("Enter an album name first, then fetch covers.".to_string());
+    }
+    let mut candidates: Vec<CoverCandidate> = Vec::new();
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(15))
+        .user_agent(concat!("SyncedLyricsGUI/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|error| format!("cover lookup setup failed: {error}"))?;
+
+    // MusicBrainz releases → Cover Art Archive front covers.
+    let clean = |text: &str| text.replace('"', "'");
+    let query = if artist.is_empty() {
+        format!("release:{}", clean(album))
+    } else {
+        format!("artist:{} AND release:{}", clean(artist), clean(album))
+    };
+    let response = client
+        .get("https://musicbrainz.org/ws/2/release/")
+        .query(&[("query", query.as_str()), ("fmt", "json"), ("limit", "5")])
+        .send()
+        .map_err(|error| format!("MusicBrainz search failed: {error}"))?;
+    if response.status().is_success() {
+        if let Ok(body) = response.json::<serde_json::Value>() {
+            let releases: Vec<serde_json::Value> = body
+                .get("releases")
+                .and_then(|r| r.as_array())
+                .cloned()
+                .unwrap_or_default();
+            for release in releases.iter().take(3) {
+                let release_id = json_text(release, "id");
+                if release_id.is_empty() {
+                    continue;
+                }
+                let url = format!("https://coverartarchive.org/release/{release_id}/front-500");
+                let Ok(Some(bytes)) = download_cover_bytes(&client, &url) else {
+                    continue;
+                };
+                let (credit_name, _) = release
+                    .get("artist-credit")
+                    .and_then(|c| c.as_array())
+                    .and_then(|c| c.first())
+                    .map(credit_name_and_id)
+                    .unwrap_or_default();
+                let year = parse_year(&json_text(release, "first-release-date"))
+                    .ok()
+                    .flatten();
+                let title = json_text(release, "title");
+                candidates.push(CoverCandidate {
+                    source: "musicbrainz".to_string(),
+                    label: match year {
+                        Some(year) => format!("{title} ({year})"),
+                        None => title.clone(),
+                    },
+                    artist: if credit_name.is_empty() {
+                        artist.to_string()
+                    } else {
+                        credit_name
+                    },
+                    album: if title.is_empty() {
+                        album.to_string()
+                    } else {
+                        title
+                    },
+                    year,
+                    info: cover_info_for_bytes(&bytes),
+                    bytes,
+                });
+            }
+        }
+    }
+
+    // Discogs releases with cover images.
+    let token = discogs_token.trim();
+    if !token.is_empty() {
+        let discogs_query = if artist.is_empty() {
+            album.to_string()
+        } else {
+            format!("{artist} {album}")
+        };
+        let response = client
+            .get("https://api.discogs.com/database/search")
+            .query(&[
+                ("q", discogs_query.as_str()),
+                ("type", "release"),
+                ("token", token),
+                ("per_page", "5"),
+            ])
+            .send();
+        if let Ok(response) = response {
+            if response.status().is_success() {
+                if let Ok(body) = response.json::<serde_json::Value>() {
+                    let results: Vec<serde_json::Value> = body
+                        .get("results")
+                        .and_then(|r| r.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    for result in results.iter().filter(|r| !json_text(r, "cover_image").is_empty()).take(3) {
+                        let url = json_text(result, "cover_image");
+                        let Ok(Some(bytes)) = download_cover_bytes(&client, &url) else {
+                            continue;
+                        };
+                        let raw_title = json_text(result, "title");
+                        let (parsed_artist, parsed_album) = match raw_title.split_once('–') {
+                            Some((left, right)) => (left.trim().to_string(), right.trim().to_string()),
+                            None => match raw_title.split_once(" - ") {
+                                Some((left, right)) => (left.trim().to_string(), right.trim().to_string()),
+                                None => (artist.to_string(), album.to_string()),
+                            },
+                        };
+                        let year = result
+                            .get("year")
+                            .and_then(|year| year.as_str())
+                            .and_then(|year| parse_year(year).ok())
+                            .flatten();
+                        candidates.push(CoverCandidate {
+                            source: "discogs".to_string(),
+                            label: if raw_title.is_empty() {
+                                "Discogs release".to_string()
+                            } else {
+                                raw_title.clone()
+                            },
+                            artist: parsed_artist,
+                            album: parsed_album,
+                            year,
+                            info: cover_info_for_bytes(&bytes),
+                            bytes,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    Ok(candidates)
+}
+
+/// One release hit from a MusicBrainz release search.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MusicBrainzReleaseSummary {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub artist_id: String,
+    pub album_artist_id: String,
+    pub year: Option<u32>,
+    pub track_count: Option<u32>,
+    pub status: String,
+    pub country: String,
+    pub barcode: String,
+    pub label: String,
+}
+
+impl MusicBrainzReleaseSummary {
+    pub fn display_text(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if !self.title.is_empty() {
+            parts.push(self.title.clone());
+        }
+        if !self.artist.is_empty() {
+            parts.push(self.artist.clone());
+        }
+        if let Some(year) = self.year {
+            parts.push(year.to_string());
+        }
+        if let Some(count) = self.track_count {
+            parts.push(format!("{count} tracks"));
+        }
+        if !self.status.is_empty() {
+            parts.push(self.status.clone());
+        }
+        parts.join(" · ")
+    }
+}
+
+/// One track on one medium of a fetched MusicBrainz release.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MusicBrainzReleaseTrack {
+    pub disc_number: u32,
+    pub disc_total: u32,
+    pub position: u32,
+    pub number: String,
+    pub title: String,
+    pub recording_id: String,
+    pub track_id: String,
+    pub length_ms: Option<u64>,
+    pub artist: String,
+    pub artist_id: String,
+}
+
+/// A whole MusicBrainz release with its tracklist – the album-level
+/// counterpart of the per-recording [`MusicBrainzMatch`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MusicBrainzRelease {
+    pub summary: MusicBrainzReleaseSummary,
+    pub tracks: Vec<MusicBrainzReleaseTrack>,
+}
+
+fn artist_credit_summary(value: &serde_json::Value) -> (String, String) {
+    let Some(credits) = value.get("artist-credit").and_then(|c| c.as_array()) else {
+        return (String::new(), String::new());
+    };
+    let mut names: Vec<String> = Vec::new();
+    let mut first_id = String::new();
+    for (index, credit) in credits.iter().enumerate() {
+        let (name, id) = credit_name_and_id(credit);
+        if index == 0 {
+            first_id = id;
+        }
+        if !name.is_empty() {
+            names.push(name);
+        }
+    }
+    (names.join(", "), first_id)
+}
+
+/// Search MusicBrainz releases by artist + album (for the album-level
+/// tagger's release picker).
+pub fn search_musicbrainz_releases(
+    artist: &str,
+    album: &str,
+) -> Result<Vec<MusicBrainzReleaseSummary>, String> {
+    let album = album.trim();
+    let artist = artist.trim();
+    if album.is_empty() {
+        return Err("Enter an album name first, then search releases.".to_string());
+    }
+    let clean = |text: &str| text.replace('"', "'");
+    let query = if artist.is_empty() {
+        format!("release:{}", clean(album))
+    } else {
+        format!("artist:{} AND release:{}", clean(artist), clean(album))
+    };
+    let client = musicbrainz_client()?;
+    let response = client
+        .get("https://musicbrainz.org/ws/2/release/")
+        .query(&[("query", query.as_str()), ("fmt", "json"), ("limit", "10")])
+        .send()
+        .map_err(|error| format!("MusicBrainz search failed: {error}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "MusicBrainz search failed: HTTP {}",
+            response.status()
+        ));
+    }
+    let body: serde_json::Value = response
+        .json()
+        .map_err(|error| format!("MusicBrainz reply was not JSON: {error}"))?;
+    let mut summaries: Vec<MusicBrainzReleaseSummary> = Vec::new();
+    for release in body
+        .get("releases")
+        .and_then(|r| r.as_array())
+        .cloned()
+        .unwrap_or_default()
+    {
+        let (artist_name, artist_id) = artist_credit_summary(&release);
+        let track_count = release
+            .get("track-count")
+            .and_then(|c| c.as_u64())
+            .map(|c| c as u32)
+            .or_else(|| {
+                release
+                    .get("media")
+                    .and_then(|m| m.as_array())
+                    .and_then(|media| {
+                        media.iter().next().and_then(|first| {
+                            first.get("track-count").and_then(|c| c.as_u64())
+                        })
+                    })
+                    .map(|c| c as u32)
+            });
+        summaries.push(MusicBrainzReleaseSummary {
+            id: json_text(&release, "id"),
+            title: json_text(&release, "title"),
+            artist: artist_name.clone(),
+            artist_id: artist_id.clone(),
+            album_artist_id: artist_id,
+            year: parse_year(&json_text(&release, "first-release-date"))
+                .ok()
+                .flatten()
+                .or_else(|| parse_year(&json_text(&release, "date")).ok().flatten()),
+            track_count,
+            status: json_text(&release, "status"),
+            country: json_text(&release, "country"),
+            barcode: json_text(&release, "barcode"),
+            label: release_label_info(&release),
+        });
+    }
+    Ok(summaries)
+}
+
+fn release_label_info(release: &serde_json::Value) -> String {
+    release
+        .get("label-info")
+        .and_then(|l| l.as_array())
+        .and_then(|labels| labels.first())
+        .map(|info| {
+            let name = info
+                .get("label")
+                .map(|label| json_text(label, "name"))
+                .unwrap_or_default();
+            if name.is_empty() {
+                json_text(info, "catalog-number")
+            } else {
+                name
+            }
+        })
+        .unwrap_or_default()
+}
+
+/// Fetch one MusicBrainz release with its full tracklist.
+pub fn fetch_musicbrainz_release(release_id: &str) -> Result<MusicBrainzRelease, String> {
+    let release_id = release_id.trim();
+    if release_id.is_empty() {
+        return Err("No MusicBrainz release id to fetch.".to_string());
+    }
+    let client = musicbrainz_client()?;
+    let response = client
+        .get(format!("https://musicbrainz.org/ws/2/release/{release_id}"))
+        .query(&[
+            ("inc", "recordings+artists+labels"),
+            ("fmt", "json"),
+        ])
+        .send()
+        .map_err(|error| format!("MusicBrainz release fetch failed: {error}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "MusicBrainz release fetch failed: HTTP {}",
+            response.status()
+        ));
+    }
+    let body: serde_json::Value = response
+        .json()
+        .map_err(|error| format!("MusicBrainz reply was not JSON: {error}"))?;
+    let (artist_name, artist_id) = artist_credit_summary(&body);
+    let summary = MusicBrainzReleaseSummary {
+        id: json_text(&body, "id"),
+        title: json_text(&body, "title"),
+        artist: artist_name,
+        artist_id: artist_id.clone(),
+        album_artist_id: artist_id,
+        year: parse_year(&json_text(&body, "first-release-date"))
+            .ok()
+            .flatten()
+            .or_else(|| parse_year(&json_text(&body, "date")).ok().flatten()),
+        track_count: None,
+        status: json_text(&body, "status"),
+        country: json_text(&body, "country"),
+        barcode: json_text(&body, "barcode"),
+        label: release_label_info(&body),
+    };
+    let media: Vec<serde_json::Value> = body
+        .get("media")
+        .and_then(|m| m.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let disc_total = media.len() as u32;
+    let mut tracks: Vec<MusicBrainzReleaseTrack> = Vec::new();
+    for (medium_index, medium) in media.iter().enumerate() {
+        let disc_number = medium
+            .get("position")
+            .and_then(|p| p.as_u64())
+            .map(|p| p as u32)
+            .unwrap_or(medium_index as u32 + 1);
+        for track in medium
+            .get("tracks")
+            .and_then(|t| t.as_array())
+            .cloned()
+            .unwrap_or_default()
+        {
+            let recording = track
+                .get("recording")
+                .cloned()
+                .unwrap_or(serde_json::Value::Null);
+            let (track_artist, track_artist_id) = artist_credit_summary(&track);
+            let (track_artist, track_artist_id) = if track_artist.is_empty() {
+                artist_credit_summary(&recording)
+            } else {
+                (track_artist, track_artist_id)
+            };
+            let position = track
+                .get("position")
+                .and_then(|p| p.as_u64())
+                .map(|p| p as u32)
+                .or_else(|| {
+                    track
+                        .get("number")
+                        .and_then(|n| n.as_str())
+                        .and_then(|n| n.trim().parse::<u32>().ok())
+                })
+                .unwrap_or(0);
+            tracks.push(MusicBrainzReleaseTrack {
+                disc_number,
+                disc_total,
+                position,
+                number: json_text(&track, "number"),
+                title: json_text(&recording, "title"),
+                recording_id: json_text(&recording, "id"),
+                track_id: json_text(&track, "id"),
+                length_ms: track
+                    .get("length")
+                    .and_then(|l| l.as_u64())
+                    .or_else(|| recording.get("length").and_then(|l| l.as_u64())),
+                artist: track_artist,
+                artist_id: track_artist_id,
+            });
+        }
+    }
+    let mut summary = summary;
+    summary.track_count = Some(tracks.len() as u32);
+    Ok(MusicBrainzRelease { summary, tracks })
+}
+
+/// A local file taking part in release-level matching.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct MusicBrainzReleaseLocalTrack {
+    pub path: String,
+    pub title: String,
+    pub artist: String,
+    pub album: String,
+    pub duration_secs: Option<f64>,
+    pub track_number: Option<u32>,
+    pub disc_number: Option<u32>,
+}
+
+/// One planned pairing between a local file and a release track.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MusicBrainzReleaseMatch {
+    pub local_index: usize,
+    pub release_track_index: Option<usize>,
+    pub score: f64,
+    pub patch: TagPatch,
+    pub summary: String,
+}
+
+/// The tag patch that stamps one release track's values onto a local file.
+pub fn musicbrainz_release_tag_patch(
+    release: &MusicBrainzRelease,
+    track: &MusicBrainzReleaseTrack,
+) -> TagPatch {
+    let mut patch = TagPatch::default();
+    if !track.title.is_empty() {
+        patch.title = Some(track.title.clone());
+    }
+    if !track.artist.is_empty() {
+        patch.artist = Some(track.artist.clone());
+    }
+    if !release.summary.title.is_empty() {
+        patch.album = Some(release.summary.title.clone());
+    }
+    if !release.summary.artist.is_empty() {
+        patch.album_artist = Some(release.summary.artist.clone());
+    }
+    if let Some(year) = release.summary.year {
+        patch.year = Some(Some(year));
+    }
+    if track.position > 0 {
+        patch.track_number = Some(Some(track.position));
+    }
+    patch.track_total = Some(Some(track_count_on_disc(release, track.disc_number)));
+    if track.disc_number > 0 {
+        patch.disc_number = Some(Some(track.disc_number));
+    }
+    if track.disc_total > 0 {
+        patch.disc_total = Some(Some(track.disc_total));
+    }
+    if !release.summary.label.is_empty() {
+        patch.label = Some(release.summary.label.clone());
+    }
+    if !track.recording_id.is_empty() {
+        patch.musicbrainz_track_id = Some(track.recording_id.clone());
+    }
+    if !release.summary.id.is_empty() {
+        patch.musicbrainz_release_id = Some(release.summary.id.clone());
+    }
+    if !track.artist_id.is_empty() {
+        patch.musicbrainz_artist_id = Some(track.artist_id.clone());
+    }
+    if !release.summary.album_artist_id.is_empty() {
+        patch.musicbrainz_album_artist_id = Some(release.summary.album_artist_id.clone());
+    }
+    patch
+}
+
+fn track_count_on_disc(release: &MusicBrainzRelease, disc_number: u32) -> u32 {
+    release
+        .tracks
+        .iter()
+        .filter(|track| track.disc_number == disc_number)
+        .count() as u32
+}
+
+/// Greedily match local files to release tracks: disc/track position is the
+/// strongest signal, then title, artist, and duration. Each release track
+/// is claimed at most once; weak pairings stay unmatched for review.
+pub fn plan_musicbrainz_release(
+    release: &MusicBrainzRelease,
+    locals: &[MusicBrainzReleaseLocalTrack],
+) -> Vec<MusicBrainzReleaseMatch> {
+    let mut scored: Vec<(f64, usize, usize)> = Vec::new();
+    for (local_index, local) in locals.iter().enumerate() {
+        for (track_index, track) in release.tracks.iter().enumerate() {
+            let mut score = 0.0f64;
+            let title_score = crate::matching::similarity(&local.title, &track.title);
+            score += title_score * 0.40;
+            if !local.artist.is_empty() && !track.artist.is_empty() {
+                score += crate::matching::similarity(&local.artist, &track.artist) * 0.10;
+            } else {
+                score += 0.05;
+            }
+            if let (Some(local_disc), Some(local_track)) =
+                (local.disc_number, local.track_number)
+            {
+                if local_disc == track.disc_number && local_track == track.position {
+                    score += 0.40;
+                } else if local_track == track.position {
+                    score += 0.20;
+                }
+            }
+            if let (Some(duration), Some(length_ms)) = (local.duration_secs, track.length_ms) {
+                score +=
+                    crate::matching::score_duration(duration, Some(length_ms as f64 / 1000.0))
+                        * 0.10;
+            } else {
+                score += 0.05;
+            }
+            scored.push((score, local_index, track_index));
+        }
+    }
+    scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut claimed_locals: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let mut claimed_tracks: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    let mut chosen: std::collections::HashMap<usize, (usize, f64)> =
+        std::collections::HashMap::new();
+    for (score, local_index, track_index) in scored {
+        if score < 0.45 || claimed_locals.contains(&local_index) || claimed_tracks.contains(&track_index) {
+            continue;
+        }
+        claimed_locals.insert(local_index);
+        claimed_tracks.insert(track_index);
+        chosen.insert(local_index, (track_index, score));
+    }
+    locals
+        .iter()
+        .enumerate()
+        .map(|(local_index, local)| match chosen.get(&local_index) {
+            Some(&(track_index, score)) => {
+                let track = &release.tracks[track_index];
+                MusicBrainzReleaseMatch {
+                    local_index,
+                    release_track_index: Some(track_index),
+                    score,
+                    patch: musicbrainz_release_tag_patch(release, track),
+                    summary: format!(
+                        "{} -> {} (disc {}, track {}) · {:.0}%",
+                        local.path,
+                        track.title,
+                        track.disc_number,
+                        track.position,
+                        score * 100.0
+                    ),
+                }
+            }
+            None => MusicBrainzReleaseMatch {
+                local_index,
+                release_track_index: None,
+                score: 0.0,
+                patch: TagPatch::default(),
+                summary: format!("{} -> no confident release match", local.path),
+            },
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------------------
@@ -1573,7 +2460,7 @@ fn csv_escape(value: &str) -> String {
 /// The whole library's tags as CSV (one row per file).
 pub fn tags_to_csv(rows: &[TagExportRow]) -> String {
     let mut out = String::from(
-        "path,title,artist,album,album_artist,composer,genre,year,track_number,track_total,disc_number,disc_total,comment,compilation,musicbrainz_track_id,musicbrainz_release_id,musicbrainz_artist_id,musicbrainz_album_artist_id,acoustid_id,has_cover,cover_info,file_size_bytes\n",
+        "path,title,artist,album,album_artist,composer,genre,year,track_number,track_total,disc_number,disc_total,comment,compilation,bpm,musical_key,isrc,label,musicbrainz_track_id,musicbrainz_release_id,musicbrainz_artist_id,musicbrainz_album_artist_id,acoustid_id,has_cover,cover_info,file_size_bytes\n",
     );
     let num = |value: Option<u32>| value.map(|n| n.to_string()).unwrap_or_default();
     for row in rows {
@@ -1593,6 +2480,10 @@ pub fn tags_to_csv(rows: &[TagExportRow]) -> String {
             num(tags.disc_total),
             csv_escape(&tags.comment),
             tags.compilation.to_string(),
+            tags.bpm.map(format_bpm).unwrap_or_default(),
+            csv_escape(&tags.musical_key),
+            csv_escape(&tags.isrc),
+            csv_escape(&tags.label),
             csv_escape(&tags.musicbrainz_track_id),
             csv_escape(&tags.musicbrainz_release_id),
             csv_escape(&tags.musicbrainz_artist_id),
@@ -1665,6 +2556,14 @@ pub struct TagSnapshotEntry {
     /// change; `None` when the file had no embedded cover.
     #[serde(default)]
     pub cover_file: Option<String>,
+    /// ReplayGain tag values before the change (older manifests default to
+    /// all-`None`, which restore applies as "no ReplayGain tags").
+    #[serde(default)]
+    pub replay_gain: ReplayGainValues,
+    /// Lyrics embedded in the tags before the change, when any. Captured so
+    /// an embedded-lyrics removal can itself be undone.
+    #[serde(default)]
+    pub embedded_lyrics: Option<String>,
 }
 
 /// A point-in-time copy of a set of files' tags + covers, taken before a
@@ -1711,6 +2610,8 @@ pub fn create_tag_snapshot(root: &Path, label: &str, paths: &[String]) -> Result
             audio_path: path.clone(),
             tags,
             cover_file,
+            replay_gain: read_replay_gain(path).unwrap_or_default(),
+            embedded_lyrics: crate::scanner::embedded_lyrics(Path::new(path)),
         });
     }
     let snapshot = TagSnapshot {
@@ -1779,7 +2680,12 @@ pub fn delete_rename_undo(dir: &Path) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-fn snapshot_dirs(root: &Path) -> Vec<PathBuf> {
+/// Every snapshot/rename-undo directory under `root`, oldest first.
+pub fn snapshot_dirs(root: &Path) -> Vec<PathBuf> {
+    snapshot_dirs_inner(root)
+}
+
+fn snapshot_dirs_inner(root: &Path) -> Vec<PathBuf> {
     let Ok(read_dir) = std::fs::read_dir(root) else {
         return Vec::new();
     };
@@ -1832,7 +2738,19 @@ pub fn restore_tag_snapshot(dir: &Path) -> Result<usize, String> {
             },
             None => CoverAction::Remove,
         };
-        match write_tags(&entry.audio_path, &entry.tags, &cover) {
+        let restored_entry = write_tags(&entry.audio_path, &entry.tags, &cover)
+            .map_err(|error| error.to_string())
+            .and_then(|()| {
+                write_replay_gain(&entry.audio_path, &entry.replay_gain)
+                    .map_err(|error| error.to_string())
+            })
+            .and_then(|()| match &entry.embedded_lyrics {
+                Some(text) => crate::identify::embed_lyrics_in_audio_tags(&entry.audio_path, text)
+                    .map_err(|error| error.to_string()),
+                None => crate::identify::clear_embedded_lyrics(&entry.audio_path)
+                    .map_err(|error| error.to_string()),
+            });
+        match restored_entry {
             Ok(()) => restored += 1,
             Err(error) => failures.push(format!("{}: {error}", entry.audio_path)),
         }
@@ -2063,6 +2981,10 @@ mod tests {
             disc_total: Some(2),
             comment: "Visit http://nilsfrahm.bandcamp.com".to_string(),
             compilation: true,
+            bpm: Some(92.5),
+            musical_key: "8A".to_string(),
+            isrc: "USRC12000001".to_string(),
+            label: "Example Records".to_string(),
             musicbrainz_track_id: "a4ec6700-5ddb-4d4f-98b0-f82a480c50e0".to_string(),
             musicbrainz_release_id: String::new(),
             musicbrainz_artist_id: String::new(),
@@ -2095,6 +3017,10 @@ mod tests {
         assert_eq!(read.disc_total, tags.disc_total);
         assert_eq!(read.comment, tags.comment);
         assert!(read.compilation, "compilation flag must survive ID3v2");
+        assert_eq!(read.bpm, Some(93.0), "ID3 TBPM is integer-only");
+        assert_eq!(read.musical_key, tags.musical_key);
+        assert_eq!(read.isrc, tags.isrc);
+        assert_eq!(read.label, tags.label);
         // NOTE: lofty 0.22 drops the ID3v2 UFID frame on generic writes, so
         // the recording MBID does not round-trip through MP3 yet (it does
         // through Vorbis/MP4 containers). Assert only that reading a file

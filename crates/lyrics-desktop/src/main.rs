@@ -19,6 +19,8 @@ mod lyrics_editor;
 pub(crate) use lyrics_editor::*;
 mod tag_editor;
 pub(crate) use tag_editor::*;
+mod library_tools_wiring;
+pub(crate) use library_tools_wiring::*;
 mod downloads;
 pub(crate) use downloads::*;
 mod health_wiring;
@@ -240,6 +242,10 @@ fn main() -> Result<(), slint::PlatformError> {
     // Mp3tag-style tag editor. Its poll timer (for `--edit-tags` launches)
     // must outlive `main` like the chooser's does.
     let _tag_editor_timer = wire_tag_editor(&window, &app_state, &audio, &art_loader);
+
+    // Restore Center, listening insights, online playlist import, and
+    // the organizer launcher (dialogs with their own callbacks).
+    wire_library_tools(&window, &app_state, &art_loader);
 
     // -----------------------------------------------------------------------
     // Albums and Artists views

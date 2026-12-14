@@ -232,6 +232,11 @@ export component SettingsView inherits Rectangle {
     in-out property <bool> embed-lyrics-in-tags: false;
     in-out property <bool> prefer-word-sync: true;
     in-out property <bool> replay-gain: false;
+    in-out property <bool> write-replaygain-tags: false;
+    in-out property <bool> watch-auto-lyrics: false;
+    in-out property <bool> watch-auto-covers: false;
+    in-out property <bool> watch-auto-loudness: false;
+    in-out property <string> inbox-dir: "";
     in-out property <bool> show-translation: false;
     in-out property <string> translation-lang: "es";
     in-out property <string> data-status: "";
@@ -1156,6 +1161,91 @@ export component SettingsView inherits Rectangle {
                                 checked <=> root.backup-before-overwrite;
                                 toggled(v) => { root.save-settings(); }
                             }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.divider; }
+
+                    HorizontalLayout {
+                        height: 32px;
+                        alignment: space-between;
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: "Write ReplayGain tags"; color: Theme.text-primary; font-size: 12px; font-weight: 600; }
+                            Text { text: "Store measured ReplayGain in the audio tags, not only in the library database"; color: Theme.text-dim; font-size: 11px; }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: center;
+                            Text { text: root.write-replaygain-tags ? "ON" : "OFF"; color: root.write-replaygain-tags ? Theme.status-synced : Theme.text-dim; font-size: 11px; font-weight: 700; vertical-alignment: center; height: 24px; width: 26px; horizontal-alignment: right; }
+                            ToggleSwitch { checked <=> root.write-replaygain-tags; toggled(v) => { root.save-settings(); } }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.divider; }
+
+                    HorizontalLayout {
+                        height: 32px;
+                        alignment: space-between;
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: "Auto-download lyrics for new files"; color: Theme.text-primary; font-size: 12px; font-weight: 600; }
+                            Text { text: "When watched folders change, fetch missing lyrics for newly scanned songs"; color: Theme.text-dim; font-size: 11px; }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: center;
+                            Text { text: root.watch-auto-lyrics ? "ON" : "OFF"; color: root.watch-auto-lyrics ? Theme.status-synced : Theme.text-dim; font-size: 11px; font-weight: 700; vertical-alignment: center; height: 24px; width: 26px; horizontal-alignment: right; }
+                            ToggleSwitch { checked <=> root.watch-auto-lyrics; toggled(v) => { root.save-settings(); } }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.divider; }
+
+                    HorizontalLayout {
+                        height: 32px;
+                        alignment: space-between;
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: "Auto-fetch covers for new files"; color: Theme.text-primary; font-size: 12px; font-weight: 600; }
+                            Text { text: "Embed a MusicBrainz cover when a newly scanned song has none"; color: Theme.text-dim; font-size: 11px; }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: center;
+                            Text { text: root.watch-auto-covers ? "ON" : "OFF"; color: root.watch-auto-covers ? Theme.status-synced : Theme.text-dim; font-size: 11px; font-weight: 700; vertical-alignment: center; height: 24px; width: 26px; horizontal-alignment: right; }
+                            ToggleSwitch { checked <=> root.watch-auto-covers; toggled(v) => { root.save-settings(); } }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.divider; }
+
+                    HorizontalLayout {
+                        height: 32px;
+                        alignment: space-between;
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: "Auto-measure loudness for new files"; color: Theme.text-primary; font-size: 12px; font-weight: 600; }
+                            Text { text: "Measure ReplayGain loudness when songs are newly scanned"; color: Theme.text-dim; font-size: 11px; }
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: center;
+                            Text { text: root.watch-auto-loudness ? "ON" : "OFF"; color: root.watch-auto-loudness ? Theme.status-synced : Theme.text-dim; font-size: 11px; font-weight: 700; vertical-alignment: center; height: 24px; width: 26px; horizontal-alignment: right; }
+                            ToggleSwitch { checked <=> root.watch-auto-loudness; toggled(v) => { root.save-settings(); } }
+                        }
+                    }
+
+                    VerticalLayout {
+                        spacing: 6px;
+                        Text { text: "Inbox folder (optional, watched like a library folder)"; color: Theme.text-muted; font-size: 12px; }
+                        TextField {
+                            text <=> root.inbox-dir;
+                            placeholder: "Folder for newly added songs, e.g. /home/you/Music/Inbox";
                         }
                     }
                 }
