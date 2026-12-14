@@ -165,7 +165,11 @@ pub(crate) fn wire_library_tools(
                     }
                 }
                 lyrics_core::OperationKind::LyricsVersion => {
-                    let lrc_path = record.token.splitn(2, '\n').nth(1).unwrap_or_default();
+                    let lrc_path = record
+                        .token
+                        .split_once('\n')
+                        .map(|x| x.1)
+                        .unwrap_or_default();
                     if let Ok(guard) = state.lock() {
                         if let Some(track) =
                             guard.all_tracks.iter().find(|t| t.lrc_path == lrc_path)
