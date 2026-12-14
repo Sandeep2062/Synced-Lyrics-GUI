@@ -610,6 +610,8 @@ pub(crate) fn track_to_ui_with_metadata(
         is_selected: false,
         loudness_lufs: metadata.and_then(|m| m.loudness_lufs).unwrap_or(0.0) as f32,
         has_loudness: metadata.is_some_and(|m| m.loudness_lufs.is_some()),
+        // Stamped from the play-counts map by the loaders.
+        play_count: 0,
     }
 }
 
@@ -1049,6 +1051,8 @@ pub(crate) fn load_library_into_ui(
         .collect();
     for track_data in &mut ui_tracks {
         track_data.is_favorite = favorite_set.contains(track_data.path.as_str());
+        track_data.play_count =
+            play_counts.get(track_data.path.as_str()).copied().unwrap_or(0) as i32;
     }
 
     UI_LIBRARY.with(|lib| {
@@ -1789,6 +1793,8 @@ pub(crate) fn wire_album_and_artist_views(
                             track_cover_now(t, &cache),
                         );
                         data.is_favorite = s.favorite_paths.contains(&t.audio_path);
+                        data.play_count =
+                            s.play_counts.get(&t.audio_path).copied().unwrap_or(0) as i32;
                         data
                     })
                     .collect();
@@ -1855,6 +1861,8 @@ pub(crate) fn wire_album_and_artist_views(
                             track_cover_now(t, &cache),
                         );
                         data.is_favorite = s.favorite_paths.contains(&t.audio_path);
+                        data.play_count =
+                            s.play_counts.get(&t.audio_path).copied().unwrap_or(0) as i32;
                         data
                     })
                     .collect();
@@ -1939,6 +1947,11 @@ pub(crate) fn refresh_detail_rows(
                 track_cover_now(t, art_loader),
             );
             data.is_favorite = state.favorite_paths.contains(&t.audio_path);
+            data.play_count = state
+                .play_counts
+                .get(&t.audio_path)
+                .copied()
+                .unwrap_or(0) as i32;
             data
         })
         .collect();
@@ -2015,6 +2028,8 @@ pub(crate) fn wire_browse_and_smart_views(
                             track_cover_now(t, &cache),
                         );
                         data.is_favorite = s.favorite_paths.contains(&t.audio_path);
+                        data.play_count =
+                            s.play_counts.get(&t.audio_path).copied().unwrap_or(0) as i32;
                         data
                     })
                     .collect();

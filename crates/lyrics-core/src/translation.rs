@@ -153,6 +153,17 @@ pub fn write_translation_sidecar(
     original: &[LrcLine],
     translations: &[String],
 ) -> Result<PathBuf, String> {
+    write_translation_sidecar_for_lang(audio_path, original, translations, "")
+}
+
+/// Write the translation sidecar for `lang` (per-language file name when
+/// set, so several languages can coexist next to the song).
+pub fn write_translation_sidecar_for_lang(
+    audio_path: &Path,
+    original: &[LrcLine],
+    translations: &[String],
+    lang: &str,
+) -> Result<PathBuf, String> {
     let mut out = String::from("[ti:Translation]\n");
     for (idx, line) in original.iter().enumerate() {
         let text = translations.get(idx).map(|s| s.trim()).unwrap_or("");
@@ -163,7 +174,7 @@ pub fn write_translation_sidecar(
         out.push_str(text);
         out.push('\n');
     }
-    let path = translation_sidecar_path(audio_path);
+    let path = translation_sidecar_path_for_lang(audio_path, lang);
     std::fs::write(&path, out).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
     Ok(path)
 }
@@ -171,7 +182,13 @@ pub fn write_translation_sidecar(
 /// Plain-text form of a translation (one translated line per original
 /// line), for the editor's translation box.
 pub fn aligned_plain_text(original: &[LrcLine], audio_path: &Path) -> String {
-    let translation = load_translation_lines(audio_path);
+    aligned_plain_text_for_lang(original, audio_path, "")
+}
+
+/// Plain-text form of the `lang` translation (per-language sidecar first,
+/// legacy fallback), for the editor's translation box.
+pub fn aligned_plain_text_for_lang(original: &[LrcLine], audio_path: &Path, lang: &str) -> String {
+    let translation = load_translation_lines_for_lang(audio_path, lang);
     if translation.is_empty() {
         return String::new();
     }
@@ -318,6 +335,52 @@ mod tests {
         assert_eq!(loaded.len(), 2);
         let aligned = align_translations(&original, &loaded);
         assert_eq!(aligned, vec!["Hola".to_string(), "Mundo".into()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn per_language_sidecars_coexist_and_fall_back() {
+        let dir = std::env::temp_dir().join(format!(
+            "synced-lyrics-trans-lang-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let audio = dir.join("song.mp3");
+        let original = vec![line(1.5, "Hello")];
+
+        // Candidate order: per-language first, legacy after; empty lang is legacy.
+        let es = translation_candidates_for_lang(&audio, "ES ");
+        assert!(es[0].ends_with("song.trans.es.lrc"), "{es:?}");
+        assert!(es[1].ends_with("song.es.lrc"), "{es:?}");
+        assert_eq!(
+            translation_candidates_for_lang(&audio, "")[0],
+            translation_candidates(&audio)[0]
+        );
+
+        // Spanish and German sidecars coexist; each load finds its own.
+        write_translation_sidecar_for_lang(
+            &audio,
+            &original,
+            &["Hola".to_string()],
+            "es",
+        )
+        .unwrap();
+        write_translation_sidecar_for_lang(
+            &audio,
+            &original,
+            &["Hallo".to_string()],
+            "de",
+        )
+        .unwrap();
+        assert!(dir.join("song.trans.es.lrc").exists());
+        assert!(dir.join("song.trans.de.lrc").exists());
+        let es_lines = load_translation_lines_for_lang(&audio, "es");
+        assert_eq!(es_lines.len(), 1);
+        assert_eq!(es_lines[0].text, "Hola");
+        let de_lines = load_translation_lines_for_lang(&audio, "de");
+        assert_eq!(de_lines[0].text, "Hallo");
+        // No French sidecar and no legacy file: empty rather than wrong language.
+        assert!(load_translation_lines_for_lang(&audio, "fr").is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

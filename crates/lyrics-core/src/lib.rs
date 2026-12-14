@@ -146,8 +146,10 @@ pub use tags::{
     ReplayGainValues, TagExportRow, TagPatch, TagSnapshot, TagSnapshotEntry,
 };
 pub use translation::{
-    align_translations, aligned_plain_text, load_translation_lines, translate_lines,
-    translation_candidates, translation_sidecar_path, write_translation_sidecar,
+    align_translations, aligned_plain_text, aligned_plain_text_for_lang, load_translation_lines,
+    load_translation_lines_for_lang, translate_lines, translation_candidates,
+    translation_candidates_for_lang, translation_sidecar_path, translation_sidecar_path_for_lang,
+    write_translation_sidecar, write_translation_sidecar_for_lang,
 };
 
 /// Helper trait to acquire a `Mutex` guard, recovering the data even if the mutex

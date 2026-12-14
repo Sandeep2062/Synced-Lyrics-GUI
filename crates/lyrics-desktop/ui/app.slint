@@ -974,6 +974,9 @@ export component MainWindow inherits Window {
     in-out property <bool> tag-editor-is-dirty: false;
     in-out property <bool> tag-editor-batch-mode: false;
     in-out property <[string]> tag-editor-batch-track-names: [];
+    in-out property <bool> tag-editor-in-batch-context: false;
+    in-out property <int> tag-editor-batch-index: 0;
+    in-out property <int> tag-editor-batch-total: 0;
     in-out property <string> tag-editor-rename-template: "{artist} - {title}";
     in-out property <string> tag-editor-status-message: "";
     in-out property <bool> tag-editor-status-is-error: false;
@@ -1000,6 +1003,9 @@ export component MainWindow inherits Window {
     callback tag-editor-batch-filename-to-tags();
     callback tag-editor-batch-rename-preview();
     callback tag-editor-edit-batch-track(int);
+    callback tag-editor-batch-prev();
+    callback tag-editor-batch-next();
+    callback tag-editor-batch-back();
 
     // Cover manager (candidate picker launched from the tag editor).
     in-out property <bool> cover-manager-open: false;
@@ -1954,6 +1960,9 @@ export component MainWindow inherits Window {
         is-dirty <=> root.tag-editor-is-dirty;
         batch-mode: root.tag-editor-batch-mode;
         batch-track-names: root.tag-editor-batch-track-names;
+        in-batch-context: root.tag-editor-in-batch-context;
+        batch-index: root.tag-editor-batch-index;
+        batch-total: root.tag-editor-batch-total;
         rename-template <=> root.tag-editor-rename-template;
         status-message: root.tag-editor-status-message;
         status-is-error: root.tag-editor-status-is-error;
@@ -1978,6 +1987,9 @@ export component MainWindow inherits Window {
         batch-filename-to-tags => { root.tag-editor-batch-filename-to-tags(); }
         batch-rename-preview => { root.tag-editor-batch-rename-preview(); }
         edit-batch-track(idx) => { root.tag-editor-edit-batch-track(idx); }
+        batch-prev => { root.tag-editor-batch-prev(); }
+        batch-next => { root.tag-editor-batch-next(); }
+        batch-back => { root.tag-editor-batch-back(); }
     }
 
     if root.cover-manager-open: CoverManagerDialog {

@@ -22,6 +22,7 @@ export struct TrackData {
     is-selected: bool,
     loudness-lufs: float,
     has-loudness: bool,
+    play-count: int,
 }
 
 export struct PlaylistData {
@@ -205,6 +206,7 @@ export component TracksView inherits Rectangle {
     private property <length> column-gap: 12px;
     private property <length> status-column: 130px;
     private property <length> loudness-column: 76px;
+    private property <length> play-column: 62px;
     // Duration (38px) + 8 icon buttons (26px) + 8 gaps (6px) = 294px.
     private property <length> action-column: 296px;
 
@@ -814,6 +816,16 @@ export component TracksView inherits Rectangle {
                     vertical-alignment: center;
                 }
                 Text {
+                    width: root.play-column;
+                    text: "PLAYS";
+                    color: Theme.text-dim;
+                    font-size: 11px;
+                    font-weight: 700;
+                    letter-spacing: 0.5px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                Text {
                     width: root.action-column;
                     text: "ACTIONS";
                     color: Theme.text-dim;
@@ -1105,6 +1117,17 @@ export component TracksView inherits Rectangle {
                         width: root.loudness-column;
                         text: track.has-loudness ? track.loudness-lufs + " LUFS" : "—";
                         color: track.has-loudness ? Theme.text-muted : Theme.text-dim;
+                        font-size: 11px;
+                        font-weight: 500;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+
+                    // Lifetime play count from the history table.
+                    Text {
+                        width: root.play-column;
+                        text: track.play-count;
+                        color: track.play-count > 0 ? Theme.text-muted : Theme.text-dim;
                         font-size: 11px;
                         font-weight: 500;
                         horizontal-alignment: center;

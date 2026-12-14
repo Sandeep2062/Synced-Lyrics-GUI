@@ -8,7 +8,7 @@ import { CoverTile, IconButton } from "components.slint";
 export component MiniPlayerWindow inherits Window {
     title: "Synced Lyrics — Mini Player";
     width: 392px;
-    height: 162px;
+    height: 192px;
     always-on-top: true;
     no-frame: true;
 
@@ -16,6 +16,8 @@ export component MiniPlayerWindow inherits Window {
     in-out property <string> track-subtitle: "";
     in-out property <string> current-line: "";
     in-out property <string> current-translation: "";
+    in-out property <string> prev-line: "";
+    in-out property <string> next-line: "";
     in-out property <string> position-text: "00:00";
     in-out property <string> duration-text: "00:00";
     in-out property <bool> is-playing: false;
@@ -87,10 +89,20 @@ export component MiniPlayerWindow inherits Window {
             }
         }
 
-        // Current lyric line (+ translation when available).
+        // Surrounding lyric lines (+ translation of the current line), so
+        // the floating window works as a karaoke glance without the main
+        // window open.
         VerticalLayout {
             spacing: 1px;
             alignment: center;
+            if root.prev-line != "": Text {
+                text: root.prev-line;
+                color: Theme.text-dim;
+                font-size: 11px;
+                horizontal-alignment: center;
+                overflow: elide;
+                min-width: 0px;
+            }
             Text {
                 text: root.current-line != "" ? root.current-line : (root.has-track ? root.position-text + " / " + root.duration-text : "—");
                 color: root.current-line != "" ? Theme.accent-cyan : Theme.text-dim;
@@ -103,6 +115,14 @@ export component MiniPlayerWindow inherits Window {
             if root.current-translation != "": Text {
                 text: root.current-translation;
                 color: Theme.text-muted;
+                font-size: 11px;
+                horizontal-alignment: center;
+                overflow: elide;
+                min-width: 0px;
+            }
+            if root.next-line != "": Text {
+                text: root.next-line;
+                color: Theme.text-dim;
                 font-size: 11px;
                 horizontal-alignment: center;
                 overflow: elide;

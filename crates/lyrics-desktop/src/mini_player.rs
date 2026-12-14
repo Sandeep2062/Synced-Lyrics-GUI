@@ -129,30 +129,52 @@ pub(crate) fn sync_mini_player(window: &MainWindow) {
         mini.set_track_cover(window.get_track_cover());
         mini.set_has_cover(window.get_has_cover());
 
-        let (line, translation) = current_line_texts(window);
+        let (prev, line, translation, next) = current_line_texts(window);
         if mini.get_current_line().as_str() != line.as_str() {
             mini.set_current_line(line.into());
         }
         if mini.get_current_translation().as_str() != translation.as_str() {
             mini.set_current_translation(translation.into());
         }
+        if mini.get_prev_line().as_str() != prev.as_str() {
+            mini.set_prev_line(prev.into());
+        }
+        if mini.get_next_line().as_str() != next.as_str() {
+            mini.set_next_line(next.into());
+        }
     });
 }
 
-fn current_line_texts(window: &MainWindow) -> (String, String) {
+/// (prev, current, current translation, next) lyric lines around the
+/// active index, for the floating window's karaoke glance.
+fn current_line_texts(window: &MainWindow) -> (String, String, String, String) {
     let idx = window.get_active_line_index();
     if idx < 0 {
-        return (String::new(), String::new());
+        return (String::new(), String::new(), String::new(), String::new());
     }
-    match window.get_lyrics_lines().row_data(idx as usize) {
-        Some(line) => {
-            let translation = if window.get_show_translation() {
-                line.translation.to_string()
-            } else {
-                String::new()
-            };
-            (line.text.to_string(), translation)
+    let lines = window.get_lyrics_lines();
+    let text_at = |i: i32| -> String {
+        if i < 0 {
+            String::new()
+        } else {
+            lines
+                .row_data(i as usize)
+                .map(|l| l.text.to_string())
+                .unwrap_or_default()
         }
-        None => (String::new(), String::new()),
-    }
+    };
+    let translation = if window.get_show_translation() {
+        lines
+            .row_data(idx as usize)
+            .map(|l| l.translation.to_string())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    (
+        text_at(idx - 1),
+        text_at(idx),
+        translation,
+        text_at(idx + 1),
+    )
 }
