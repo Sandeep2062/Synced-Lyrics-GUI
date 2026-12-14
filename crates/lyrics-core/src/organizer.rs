@@ -38,7 +38,7 @@ pub fn render_path_template(template: &str, tags: &AudioTags) -> Result<String, 
     Ok(parts.join("/"))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OrganizeItem {
     pub old_path: PathBuf,
     pub tags: AudioTags,

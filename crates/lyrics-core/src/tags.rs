@@ -2432,7 +2432,7 @@ pub fn lookup_acoustid(path: &Path, api_key: &str) -> Result<Option<AcoustIdMatc
 }
 
 /// One row of a whole-library tag export.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TagExportRow {
     pub path: String,
     pub tags: AudioTags,
@@ -2571,7 +2571,7 @@ pub struct TagSnapshotEntry {
 
 /// A point-in-time copy of a set of files' tags + covers, taken before a
 /// batch save / converter / rename so the change can be undone.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TagSnapshot {
     pub created_unix: u64,
     pub label: String,
