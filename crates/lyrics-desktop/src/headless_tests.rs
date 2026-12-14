@@ -1863,9 +1863,8 @@ fn run_test_browse_and_smart_workflow() {
     assert!(h.window.get_tag_editor_in_batch_context());
     let rows = h.window.get_tag_editor_batch_track_names();
     assert_eq!(rows.row_count(), 3, "picker lists every song on the album");
-    assert_eq!(
+    assert!(
         rows.row_data(1).map(|r| r.current).unwrap_or(false),
-        true,
         "the open song is marked current"
     );
     h.window
