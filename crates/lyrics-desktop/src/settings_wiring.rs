@@ -635,6 +635,7 @@ pub(crate) fn wire_settings_and_updates(window: &MainWindow) {
                 watch_auto_covers: w.get_settings_watch_auto_covers(),
                 watch_auto_loudness: w.get_settings_watch_auto_loudness(),
                 inbox_dir: w.get_settings_inbox_dir().to_string(),
+                radio_mode: w.get_radio_mode(),
                 show_translation: w.get_show_translation(),
                 translation_lang: {
                     let lang = w.get_settings_translation_lang().to_string();
