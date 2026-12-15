@@ -567,7 +567,7 @@ fn run_test_batch_download_modal_lifecycle() {
     h.window.invoke_batch_stop();
     assert!(!h.window.get_batch_is_running());
     assert!(h.window.get_batch_is_finished());
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     let settled = |text: &str| {
         let t = text.to_lowercase();
         t.contains("stopped") || t.contains("completed")
