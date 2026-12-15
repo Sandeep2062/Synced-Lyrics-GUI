@@ -1771,7 +1771,10 @@ mod tests {
             .estimated_offset_seconds
             .expect("shifted word/line timings estimate an offset");
         assert!((estimated - 1.5).abs() < 0.01, "got {estimated}");
-        assert!(report.issues.iter().any(|i| matches!(i, LrcIssue::Offset(_))));
+        assert!(report
+            .issues
+            .iter()
+            .any(|i| matches!(i, LrcIssue::Offset(_))));
 
         // Aligned word timings produce no estimate.
         let aligned = "[00:01.00]<00:01.00>one <00:01.50>two\n\

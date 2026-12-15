@@ -58,7 +58,9 @@ pub fn daily_play_counts(
             *counts.entry(day).or_default() += 1;
         }
     }
-    (start..=today).map(|day| (day, counts.get(&day).copied().unwrap_or(0))).collect()
+    (start..=today)
+        .map(|day| (day, counts.get(&day).copied().unwrap_or(0)))
+        .collect()
 }
 
 /// Total plays on the busiest day in a `(day, count)` series (0 when empty).

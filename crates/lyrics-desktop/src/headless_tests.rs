@@ -588,7 +588,10 @@ fn run_test_batch_download_modal_lifecycle() {
             .split('/')
             .map(|p| p.trim().parse::<f32>().unwrap_or(0.0))
             .collect();
-        (parts.first().copied().unwrap_or(0.0), parts.get(1).copied().unwrap_or(0.0))
+        (
+            parts.first().copied().unwrap_or(0.0),
+            parts.get(1).copied().unwrap_or(0.0),
+        )
     };
     let expect = if total > 0.0 { done / total } else { 0.0 };
     let progress = h.window.get_batch_progress();
@@ -598,7 +601,10 @@ fn run_test_batch_download_modal_lifecycle() {
     );
     if current.contains("stopped") {
         assert_ne!(
-            h.window.get_batch_phase_text().to_lowercase().contains("complete:"),
+            h.window
+                .get_batch_phase_text()
+                .to_lowercase()
+                .contains("complete:"),
             true,
             "a stopped run must not claim 'complete' in its phase line"
         );
@@ -2240,7 +2246,11 @@ fn run_test_favorite_heart_workflow() {
     // auto-advance reads); the settings write happens on a worker.
     let before = h.window.get_radio_mode();
     h.window.invoke_toggle_radio();
-    assert_eq!(h.window.get_radio_mode(), !before, "pill reflects the toggle");
+    assert_eq!(
+        h.window.get_radio_mode(),
+        !before,
+        "pill reflects the toggle"
+    );
     assert_eq!(
         h.app_state.lock().unwrap().radio_mode,
         !before,

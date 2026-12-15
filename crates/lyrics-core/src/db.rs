@@ -1346,8 +1346,11 @@ impl LibraryDb {
             // not lose that just because the file moved. Play counts
             // stay with their history rows (undo manifests key by path).
             for resolution in &resolutions {
-                let extras: Vec<String> =
-                    resolution.moved.iter().map(|(from, _)| from.clone()).collect();
+                let extras: Vec<String> = resolution
+                    .moved
+                    .iter()
+                    .map(|(from, _)| from.clone())
+                    .collect();
                 self.transfer_user_state(&resolution.keeper, &extras)?;
             }
             self.delete_tracks(&moved_old_paths)?;

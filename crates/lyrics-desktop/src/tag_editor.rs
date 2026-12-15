@@ -1633,71 +1633,62 @@ pub(crate) fn wire_tag_editor(
     }
 
     // Save the cover currently on screen out to an image file:
-        // the just-chosen replacement when one is pending, else the
-        // embedded art, else the folder's cover file.
-        {
-            let weak = window.as_weak();
-            let session = Arc::clone(&session);
-            window.on_tag_editor_extract_cover(move || {
-                let Some(w) = weak.upgrade() else { return };
-                let (target_path, pending) = match session.lock() {
-                    Ok(s) => {
-                        let pending = match &s.cover_action {
-                            CoverAction::Replace { data } => Some(data.clone()),
-                            _ => None,
-                        };
-                        (
-                            s.targets.first().map(|t| t.audio_path.clone()),
-                            pending,
-                        )
-                    }
-                    Err(_) => (None, None),
-                };
-                let Some(target_path) = target_path else {
-                    set_status(&w, "No file loaded to extract a cover from.", true);
-                    return;
-                };
-                let bytes = pending
-                    .or_else(|| lyrics_core::read_cover_bytes(&target_path))
-                    .or_else(|| {
-                        lyrics_core::folder_cover_art(std::path::Path::new(&target_path))
-                    });
-                let Some(bytes) = bytes.filter(|b| !b.is_empty()) else {
-                    set_status(&w, "This file has no cover art to save.", true);
-                    return;
-                };
-                let extension = match lyrics_core::sniff_image_mime(&bytes) {
-                    Some("image/png") => "png",
-                    Some("image/webp") => "webp",
-                    Some("image/gif") => "gif",
-                    Some("image/bmp") => "bmp",
-                    _ => "jpg",
-                };
-                let Some(destination) = rfd::FileDialog::new()
-                    .add_filter("Images", &["jpg", "jpeg", "png", "webp"])
-                    .set_file_name(format!("cover.{extension}"))
-                    .save_file()
-                else {
-                    return;
-                };
-                match std::fs::write(&destination, &bytes) {
-                    Ok(()) => set_status(
-                        &w,
-                        format!(
-                            "Saved cover to {} ({})",
-                            destination.display(),
-                            format_size(bytes.len() as u64)
-                        ),
-                        false,
-                    ),
-                    Err(error) => set_status(
-                        &w,
-                        format!("Could not save cover: {error}"),
-                        true,
-                    ),
+    // the just-chosen replacement when one is pending, else the
+    // embedded art, else the folder's cover file.
+    {
+        let weak = window.as_weak();
+        let session = Arc::clone(&session);
+        window.on_tag_editor_extract_cover(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let (target_path, pending) = match session.lock() {
+                Ok(s) => {
+                    let pending = match &s.cover_action {
+                        CoverAction::Replace { data } => Some(data.clone()),
+                        _ => None,
+                    };
+                    (s.targets.first().map(|t| t.audio_path.clone()), pending)
                 }
-            });
-        }
+                Err(_) => (None, None),
+            };
+            let Some(target_path) = target_path else {
+                set_status(&w, "No file loaded to extract a cover from.", true);
+                return;
+            };
+            let bytes = pending
+                .or_else(|| lyrics_core::read_cover_bytes(&target_path))
+                .or_else(|| lyrics_core::folder_cover_art(std::path::Path::new(&target_path)));
+            let Some(bytes) = bytes.filter(|b| !b.is_empty()) else {
+                set_status(&w, "This file has no cover art to save.", true);
+                return;
+            };
+            let extension = match lyrics_core::sniff_image_mime(&bytes) {
+                Some("image/png") => "png",
+                Some("image/webp") => "webp",
+                Some("image/gif") => "gif",
+                Some("image/bmp") => "bmp",
+                _ => "jpg",
+            };
+            let Some(destination) = rfd::FileDialog::new()
+                .add_filter("Images", &["jpg", "jpeg", "png", "webp"])
+                .set_file_name(format!("cover.{extension}"))
+                .save_file()
+            else {
+                return;
+            };
+            match std::fs::write(&destination, &bytes) {
+                Ok(()) => set_status(
+                    &w,
+                    format!(
+                        "Saved cover to {} ({})",
+                        destination.display(),
+                        format_size(bytes.len() as u64)
+                    ),
+                    false,
+                ),
+                Err(error) => set_status(&w, format!("Could not save cover: {error}"), true),
+            }
+        });
+    }
 
     // Mark the embedded cover for removal on save.
     {

@@ -516,11 +516,7 @@ impl ThumbnailStore {
         let mut bytes = 0u64;
         if let Ok(entries) = fs::read_dir(&self.directory) {
             for entry in entries.flatten() {
-                if entry
-                    .path()
-                    .extension()
-                    .is_some_and(|ext| ext == "img")
-                {
+                if entry.path().extension().is_some_and(|ext| ext == "img") {
                     files += 1;
                     bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
                 }
@@ -534,10 +530,7 @@ impl ThumbnailStore {
     /// `(removed_files, freed_bytes)`. This is the manual counterpart to
     /// the never-evict policy above: stale entries from re-tagged or
     /// deleted files accumulate one per change and can reach tens of MB.
-    pub fn prune_except(
-        &self,
-        keep_filenames: &std::collections::HashSet<String>,
-    ) -> (usize, u64) {
+    pub fn prune_except(&self, keep_filenames: &std::collections::HashSet<String>) -> (usize, u64) {
         let mut removed = 0usize;
         let mut freed = 0u64;
         if let Ok(entries) = fs::read_dir(&self.directory) {
