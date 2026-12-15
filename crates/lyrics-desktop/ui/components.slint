@@ -150,12 +150,16 @@ export component StarRating inherits Rectangle {
     private property <int> shown: root.hover-star > 0 ? root.hover-star : root.rating;
 
     width: root.star-size * 5 + 8px;
-    height: root.star-size + 4px;
+    // Fill the row height (when placed in a layout) and center the stars
+    // vertically, so the widget sits on the row's baseline instead of
+    // hugging the top edge.
+    min-height: root.star-size + 4px;
     vertical-stretch: 1;
 
     HorizontalLayout {
         spacing: 2px;
         alignment: center;
+        cross-axis-alignment: center;
         for i in 5: Rectangle {
             width: root.star-size;
             height: root.star-size;

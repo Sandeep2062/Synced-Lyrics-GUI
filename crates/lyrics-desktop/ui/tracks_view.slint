@@ -244,17 +244,37 @@ export component TracksView inherits Rectangle {
             : "Search " + root.platform-name();
     }
 
+    // Responsive breakpoints. With the side lyrics panel open the Tracks
+    // page is ~750-850px wide, so columns and toolbars tighten up there and
+    // LUFS/PLAYS fold away in the tightest layouts.
+    private property <bool> narrow: root.width < 980px;
+    private property <bool> tight: root.width < 760px;
+    private property <bool> wrap-filters: root.width < 1000px;
+    // The secondary toolbar buttons (Export/Undo/.../Organize/Import) no
+    // longer fit on one row below ~1380px; they fold into one Tools menu.
+    private property <bool> collapse-tools: root.width < 1380px;
+    private property <bool> tools-menu-open: false;
+
     // Column geometry — the header and the rows share these so nothing drifts.
-    private property <length> row-padding: 14px;
-    private property <length> column-gap: 12px;
-    private property <length> status-column: 130px;
-    private property <length> loudness-column: 76px;
-    private property <length> play-column: 62px;
-    private property <length> rating-column: 84px;
+    private property <length> row-padding: root.narrow ? 10px : 14px;
+    private property <length> column-gap: root.narrow ? 8px : 12px;
+    private property <length> status-column: root.narrow ? 96px : 130px;
+    private property <length> loudness-column: root.narrow ? 58px : 76px;
+    private property <length> play-column: root.narrow ? 40px : 62px;
+    private property <length> rating-column: root.narrow ? 76px : 84px;
     // Duration (38px) + 8 icon buttons (26px) + 8 gaps (6px) = 294px.
-    private property <length> action-column: 296px;
+    private property <length> action-button: root.tight ? 23px : (root.narrow ? 24px : 26px);
+    private property <length> action-gap: root.tight ? 3px : (root.narrow ? 4px : 6px);
+    private property <length> duration-width: root.tight ? 30px : (root.narrow ? 34px : 38px);
+    private property <length> action-column: root.tight ? 240px : (root.narrow ? 264px : 296px);
+    // Popup menus sit just below the secondary toolbar; the wrapped filter
+    // row moves that toolbar down.
+    private property <length> menu-y: root.wrap-filters ? 120px : 96px;
 
     private property <[string]> filter-labels: ["All", "Missing", "Plain", "Synced", "Audit", "Favorites", "Recent", "Duplicates", "Word-Sync", "Lossless", "★ Rated"];
+    // Same chips split across two rows when the top toolbar wraps.
+    private property <[string]> filter-labels-row1: ["All", "Missing", "Plain", "Synced", "Audit", "Favorites"];
+    private property <[string]> filter-labels-row2: ["Recent", "Duplicates", "Word-Sync", "Lossless", "★ Rated"];
     private property <bool> filtered: root.search-text != "" || root.status-filter != 0;
 
     background: Theme.bg-primary;
@@ -272,19 +292,23 @@ export component TracksView inherits Rectangle {
 
         // Top Toolbar
         HorizontalLayout {
-            spacing: 12px;
-            height: 34px;
+            spacing: 10px;
+            height: root.wrap-filters ? 57px : 34px;
 
-            search_field := TextField {
-                width: root.width < 1100px ? 185px : 300px;
-                placeholder: "Search tracks, artists, albums...";
-                with-search-icon: true;
-                text <=> root.search-text;
-                edited(t) => { root.search-changed(t); }
+            VerticalLayout {
+                alignment: center;
+                search_field := TextField {
+                    width: root.width < 700px ? 150px : (root.width < 1100px ? 185px : 300px);
+                    placeholder: "Search tracks, artists, albums...";
+                    with-search-icon: true;
+                    text <=> root.search-text;
+                    edited(t) => { root.search-changed(t); }
+                }
             }
 
-            // Status filter
-            HorizontalLayout {
+            // Status filter: one row when it fits, two rows when the panel
+            // leaves less room (keeps every chip reachable, none clipped).
+            if !root.wrap-filters: HorizontalLayout {
                 spacing: 6px;
                 alignment: start;
 
@@ -294,6 +318,37 @@ export component TracksView inherits Rectangle {
                     clicked => {
                         root.status-filter = i;
                         root.filter-changed(i);
+                    }
+                }
+            }
+
+            if root.wrap-filters: VerticalLayout {
+                spacing: 5px;
+                alignment: center;
+
+                HorizontalLayout {
+                    spacing: 5px;
+                    alignment: start;
+                    for filter-label[i] in root.filter-labels-row1: FilterChip {
+                        label: filter-label;
+                        selected: root.status-filter == i;
+                        clicked => {
+                            root.status-filter = i;
+                            root.filter-changed(i);
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 5px;
+                    alignment: start;
+                    for filter-label[i] in root.filter-labels-row2: FilterChip {
+                        label: filter-label;
+                        selected: root.status-filter == i + 6;
+                        clicked => {
+                            root.status-filter = i + 6;
+                            root.filter-changed(i + 6);
+                        }
                     }
                 }
             }
@@ -325,6 +380,8 @@ export component TracksView inherits Rectangle {
                         clicked => {
                             root.sort-menu-open = !root.sort-menu-open;
                             root.platform-menu-open = false;
+                            root.playlist-menu-open = false;
+                            root.tools-menu-open = false;
                         }
                     }
                     HorizontalLayout {
@@ -366,6 +423,8 @@ export component TracksView inherits Rectangle {
                         clicked => {
                             root.platform-menu-open = !root.platform-menu-open;
                             root.sort-menu-open = false;
+                            root.playlist-menu-open = false;
+                            root.tools-menu-open = false;
                         }
                     }
                     HorizontalLayout {
@@ -408,6 +467,7 @@ export component TracksView inherits Rectangle {
                             root.playlist-menu-open = !root.playlist-menu-open;
                             root.sort-menu-open = false;
                             root.platform-menu-open = false;
+                            root.tools-menu-open = false;
                         }
                     }
                     HorizontalLayout {
@@ -447,7 +507,13 @@ export component TracksView inherits Rectangle {
 
                     smart_btn_ta := TouchArea {
                         mouse-cursor: pointer;
-                        clicked => { root.new-smart-playlist(); }
+                        clicked => {
+                            root.tools-menu-open = false;
+                            root.sort-menu-open = false;
+                            root.platform-menu-open = false;
+                            root.playlist-menu-open = false;
+                            root.new-smart-playlist();
+                        }
                     }
                     HorizontalLayout {
                         padding-left: 11px;
@@ -471,227 +537,274 @@ export component TracksView inherits Rectangle {
                         }
                     }
                 }
-            }
 
-            // Export the whole library's tags (CSV/JSON) for audits/backups.
-            Rectangle {
-                height: 28px;
-                y: (parent.height - self.height) / 2;
-                background: export_btn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
-                border-radius: Theme.radius-sm;
-                border-width: 1px;
-                border-color: Theme.stroke-soft;
-                animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+                // Compact toolbar: all secondary tools fold into one menu.
+                if root.collapse-tools: Rectangle {
+                    height: 28px;
+                    y: (parent.height - self.height) / 2;
+                    background: tools_btn_ta.has-hover ? Theme.accent-violet-soft : Theme.bg-card;
+                    border-radius: Theme.radius-sm;
+                    border-width: 1px;
+                    border-color: root.tools-menu-open ? Theme.accent-violet : (tools_btn_ta.has-hover ? Theme.stroke-strong : Theme.stroke-soft);
+                    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
 
-                export_btn_ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.export-library-tags(); }
-                }
-                HorizontalLayout {
-                    padding-left: 11px;
-                    padding-right: 11px;
-                    spacing: 7px;
-                    alignment: center;
-                    cross-axis-alignment: center;
-                    Text {
-                        text: "⤓";
-                        color: Theme.text-dim;
-                        font-size: 12px;
-                        font-weight: 700;
-                        vertical-alignment: center;
+                    tools_btn_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.tools-menu-open = !root.tools-menu-open;
+                            root.sort-menu-open = false;
+                            root.platform-menu-open = false;
+                            root.playlist-menu-open = false;
+                        }
                     }
-                    Text {
-                        text: "Export Tags…";
-                        color: Theme.text-primary;
-                        font-size: 11px;
-                        font-weight: 600;
-                        vertical-alignment: center;
-                    }
-                }
-            }
-
-            // Undo the last batch tag change (snapshot restore), and
-            // fingerprint-identify the multi-selection via AcoustID.
-            Rectangle {
-                height: 28px;
-                y: (parent.height - self.height) / 2;
-                background: undo_btn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
-                border-radius: Theme.radius-sm;
-                border-width: 1px;
-                border-color: Theme.stroke-soft;
-                animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
-
-                undo_btn_ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.undo-tag-changes(); }
-                }
-                HorizontalLayout {
-                    padding-left: 11px;
-                    padding-right: 11px;
-                    spacing: 7px;
-                    alignment: center;
-                    cross-axis-alignment: center;
-                    Text {
-                        text: "↩";
-                        color: Theme.text-dim;
-                        font-size: 12px;
-                        font-weight: 700;
-                        vertical-alignment: center;
-                    }
-                    Text {
-                        text: "Undo Tags";
-                        color: Theme.text-primary;
-                        font-size: 11px;
-                        font-weight: 600;
-                        vertical-alignment: center;
+                    HorizontalLayout {
+                        padding-left: 11px;
+                        padding-right: 11px;
+                        spacing: 7px;
+                        alignment: center;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: "⋯";
+                            color: root.tools-menu-open ? Theme.accent-violet : Theme.text-dim;
+                            font-size: 12px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: "Tools";
+                            color: root.tools-menu-open ? Theme.accent-violet : Theme.text-primary;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
                     }
                 }
             }
 
-            Rectangle {
-                height: 28px;
-                y: (parent.height - self.height) / 2;
-                background: undorename_btn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
-                border-radius: Theme.radius-sm;
-                border-width: 1px;
-                border-color: Theme.stroke-soft;
-                animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+            // Inline on wide windows; folded into the Tools menu otherwise.
+            if !root.collapse-tools: HorizontalLayout {
+                spacing: 8px;
+                // Export the whole library's tags (CSV/JSON) for audits/backups.
+                Rectangle {
+                    height: 28px;
+                    y: (parent.height - self.height) / 2;
+                    background: export_btn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                    border-radius: Theme.radius-sm;
+                    border-width: 1px;
+                    border-color: Theme.stroke-soft;
+                    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
 
-                undorename_btn_ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.undo-rename(); }
-                }
-                HorizontalLayout {
-                    padding-left: 11px;
-                    padding-right: 11px;
-                    spacing: 7px;
-                    alignment: center;
-                    cross-axis-alignment: center;
-                    Text {
-                        text: "Undo Rename";
-                        color: Theme.text-primary;
-                        font-size: 11px;
-                        font-weight: 600;
-                        vertical-alignment: center;
+                    export_btn_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.export-library-tags(); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 11px;
+                        padding-right: 11px;
+                        spacing: 7px;
+                        alignment: center;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: "⤓";
+                            color: Theme.text-dim;
+                            font-size: 12px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: "Export Tags…";
+                            color: Theme.text-primary;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
                     }
                 }
-            }
 
-            Rectangle {
-                height: 28px;
-                y: (parent.height - self.height) / 2;
-                background: ident_btn_ta.has-hover ? Theme.accent-violet-soft : Theme.bg-card;
-                border-radius: Theme.radius-sm;
-                border-width: 1px;
-                border-color: Theme.accent-violet;
-                animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+                // Undo the last batch tag change (snapshot restore), and
+                // fingerprint-identify the multi-selection via AcoustID.
+                Rectangle {
+                    height: 28px;
+                    y: (parent.height - self.height) / 2;
+                    background: undo_btn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                    border-radius: Theme.radius-sm;
+                    border-width: 1px;
+                    border-color: Theme.stroke-soft;
+                    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
 
-                ident_btn_ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.identify-selected-acoustid(); }
-                }
-                HorizontalLayout {
-                    padding-left: 11px;
-                    padding-right: 11px;
-                    spacing: 7px;
-                    alignment: center;
-                    cross-axis-alignment: center;
-                    Text {
-                        text: "Identify (AcoustID)…";
-                        color: Theme.accent-violet;
-                        font-size: 11px;
-                        font-weight: 600;
-                        vertical-alignment: center;
+                    undo_btn_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.undo-tag-changes(); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 11px;
+                        padding-right: 11px;
+                        spacing: 7px;
+                        alignment: center;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: "↩";
+                            color: Theme.text-dim;
+                            font-size: 12px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: "Undo Tags";
+                            color: Theme.text-primary;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
                     }
                 }
-            }
 
-            Rectangle {
-                height: 28px;
-                y: (parent.height - self.height) / 2;
-                background: restore_btn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
-                border-radius: Theme.radius-sm;
-                border-width: 1px;
-                border-color: Theme.stroke-soft;
-                animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
-                restore_btn_ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.open-restore-center(); }
-                }
-                HorizontalLayout {
-                    padding-left: 11px;
-                    padding-right: 11px;
-                    spacing: 7px;
-                    alignment: center;
-                    cross-axis-alignment: center;
-                    Text { text: "Restore…"; color: Theme.text-primary; font-size: 11px; font-weight: 600; vertical-alignment: center; }
-                }
-            }
+                Rectangle {
+                    height: 28px;
+                    y: (parent.height - self.height) / 2;
+                    background: undorename_btn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                    border-radius: Theme.radius-sm;
+                    border-width: 1px;
+                    border-color: Theme.stroke-soft;
+                    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
 
-            Rectangle {
-                height: 28px;
-                y: (parent.height - self.height) / 2;
-                background: insights_btn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
-                border-radius: Theme.radius-sm;
-                border-width: 1px;
-                border-color: Theme.stroke-soft;
-                animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
-                insights_btn_ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.open-insights(); }
+                    undorename_btn_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.undo-rename(); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 11px;
+                        padding-right: 11px;
+                        spacing: 7px;
+                        alignment: center;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: "Undo Rename";
+                            color: Theme.text-primary;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
                 }
-                HorizontalLayout {
-                    padding-left: 11px;
-                    padding-right: 11px;
-                    spacing: 7px;
-                    alignment: center;
-                    cross-axis-alignment: center;
-                    Text { text: "Insights"; color: Theme.text-primary; font-size: 11px; font-weight: 600; vertical-alignment: center; }
-                }
-            }
 
-            Rectangle {
-                height: 28px;
-                y: (parent.height - self.height) / 2;
-                background: organize_btn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
-                border-radius: Theme.radius-sm;
-                border-width: 1px;
-                border-color: Theme.stroke-soft;
-                animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
-                organize_btn_ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.open-organize(); }
-                }
-                HorizontalLayout {
-                    padding-left: 11px;
-                    padding-right: 11px;
-                    spacing: 7px;
-                    alignment: center;
-                    cross-axis-alignment: center;
-                    Text { text: "Organize…"; color: Theme.text-primary; font-size: 11px; font-weight: 600; vertical-alignment: center; }
-                }
-            }
+                Rectangle {
+                    height: 28px;
+                    y: (parent.height - self.height) / 2;
+                    background: ident_btn_ta.has-hover ? Theme.accent-violet-soft : Theme.bg-card;
+                    border-radius: Theme.radius-sm;
+                    border-width: 1px;
+                    border-color: Theme.accent-violet;
+                    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
 
-            Rectangle {
-                height: 28px;
-                y: (parent.height - self.height) / 2;
-                background: importpl_btn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
-                border-radius: Theme.radius-sm;
-                border-width: 1px;
-                border-color: Theme.stroke-soft;
-                animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
-                importpl_btn_ta := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => { root.import-playlist-file(); }
+                    ident_btn_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.identify-selected-acoustid(); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 11px;
+                        padding-right: 11px;
+                        spacing: 7px;
+                        alignment: center;
+                        cross-axis-alignment: center;
+                        Text {
+                            text: "Identify (AcoustID)…";
+                            color: Theme.accent-violet;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
                 }
-                HorizontalLayout {
-                    padding-left: 11px;
-                    padding-right: 11px;
-                    spacing: 7px;
-                    alignment: center;
-                    cross-axis-alignment: center;
-                    Text { text: "Import Playlist…"; color: Theme.text-primary; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+
+                Rectangle {
+                    height: 28px;
+                    y: (parent.height - self.height) / 2;
+                    background: restore_btn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                    border-radius: Theme.radius-sm;
+                    border-width: 1px;
+                    border-color: Theme.stroke-soft;
+                    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+                    restore_btn_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-restore-center(); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 11px;
+                        padding-right: 11px;
+                        spacing: 7px;
+                        alignment: center;
+                        cross-axis-alignment: center;
+                        Text { text: "Restore…"; color: Theme.text-primary; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                    }
                 }
+
+                Rectangle {
+                    height: 28px;
+                    y: (parent.height - self.height) / 2;
+                    background: insights_btn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                    border-radius: Theme.radius-sm;
+                    border-width: 1px;
+                    border-color: Theme.stroke-soft;
+                    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+                    insights_btn_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-insights(); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 11px;
+                        padding-right: 11px;
+                        spacing: 7px;
+                        alignment: center;
+                        cross-axis-alignment: center;
+                        Text { text: "Insights"; color: Theme.text-primary; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                    }
+                }
+
+                Rectangle {
+                    height: 28px;
+                    y: (parent.height - self.height) / 2;
+                    background: organize_btn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                    border-radius: Theme.radius-sm;
+                    border-width: 1px;
+                    border-color: Theme.stroke-soft;
+                    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+                    organize_btn_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.open-organize(); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 11px;
+                        padding-right: 11px;
+                        spacing: 7px;
+                        alignment: center;
+                        cross-axis-alignment: center;
+                        Text { text: "Organize…"; color: Theme.text-primary; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                    }
+                }
+
+                Rectangle {
+                    height: 28px;
+                    y: (parent.height - self.height) / 2;
+                    background: importpl_btn_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                    border-radius: Theme.radius-sm;
+                    border-width: 1px;
+                    border-color: Theme.stroke-soft;
+                    animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+                    importpl_btn_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.import-playlist-file(); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 11px;
+                        padding-right: 11px;
+                        spacing: 7px;
+                        alignment: center;
+                        cross-axis-alignment: center;
+                        Text { text: "Import Playlist…"; color: Theme.text-primary; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                    }
+                }
+
             }
 
             // Summary pill. Capped so a long summary elides instead of pushing
@@ -1004,7 +1117,7 @@ export component TracksView inherits Rectangle {
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
-                Text {
+                if !root.tight: Text {
                     width: root.loudness-column;
                     text: "LUFS";
                     color: Theme.text-dim;
@@ -1014,7 +1127,7 @@ export component TracksView inherits Rectangle {
                     horizontal-alignment: center;
                     vertical-alignment: center;
                 }
-                Text {
+                if !root.tight: Text {
                     width: root.play-column;
                     text: "PLAYS";
                     color: Theme.text-dim;
@@ -1278,13 +1391,13 @@ export component TracksView inherits Rectangle {
                     HorizontalLayout {
                         horizontal-stretch: 1;
                         vertical-stretch: 1;
-                        spacing: 12px;
+                        spacing: root.narrow ? 8px : 12px;
 
                         CoverTile {
                             cover: track.cover;
                             has-cover: track.has-cover;
-                            tile-size: 44px;
-                            icon-size: 22px;
+                            tile-size: root.tight ? 36px : (root.narrow ? 40px : 44px);
+                            icon-size: root.tight ? 18px : (root.narrow ? 20px : 22px);
                             tile-radius: 8px;
                         }
 
@@ -1319,10 +1432,11 @@ export component TracksView inherits Rectangle {
                     StatusPill {
                         status: track.status;
                         column-width: root.status-column;
+                        pill-width: root.tight ? 78px : (root.narrow ? 84px : 92px);
                     }
 
                     // Measured loudness (ReplayGain scan); "—" until measured.
-                    Text {
+                    if !root.tight: Text {
                         width: root.loudness-column;
                         text: track.has-loudness ? track.loudness-lufs + " LUFS" : "—";
                         color: track.has-loudness ? Theme.text-muted : Theme.text-dim;
@@ -1333,7 +1447,7 @@ export component TracksView inherits Rectangle {
                     }
 
                     // Lifetime play count from the history table.
-                    Text {
+                    if !root.tight: Text {
                         width: root.play-column;
                         text: track.play-count;
                         color: track.play-count > 0 ? Theme.text-muted : Theme.text-dim;
@@ -1357,21 +1471,21 @@ export component TracksView inherits Rectangle {
                         width: root.action-column;
                         vertical-stretch: 1;
                         alignment: end;
-                        spacing: 6px;
+                        spacing: root.action-gap;
 
                         Text {
                             text: track.duration;
                             color: Theme.text-muted;
                             font-size: 12px;
                             font-weight: 500;
-                            width: 38px;
+                            width: root.duration-width;
                             horizontal-alignment: right;
                             vertical-alignment: center;
                         }
 
                         IconButton {
                             icon: track.is-favorite ? @image-url("../assets/heart.svg") : @image-url("../assets/heart_outline.svg");
-                            button-size: 26px;
+                            button-size: root.action-button;
                             icon-size: 13px;
                             icon-color: track.is-favorite ? Theme.accent-red-bright : Theme.text-muted;
                             icon-hover-color: track.is-favorite ? Theme.accent-red-bright : Theme.text-primary;
@@ -1383,7 +1497,7 @@ export component TracksView inherits Rectangle {
 
                         IconButton {
                             icon: @image-url("../assets/track_play.svg");
-                            button-size: 26px;
+                            button-size: root.action-button;
                             icon-size: 12px;
                             icon-color: Theme.text-muted;
                             icon-hover-color: Theme.text-emphasis;
@@ -1394,7 +1508,7 @@ export component TracksView inherits Rectangle {
 
                         IconButton {
                             icon: @image-url("../assets/queue.svg");
-                            button-size: 26px;
+                            button-size: root.action-button;
                             icon-size: 12px;
                             icon-color: Theme.text-muted;
                             icon-hover-color: Theme.accent-violet-bright;
@@ -1405,7 +1519,7 @@ export component TracksView inherits Rectangle {
 
                         IconButton {
                             icon: @image-url("../assets/search.svg");
-                            button-size: 26px;
+                            button-size: root.action-button;
                             icon-size: 12px;
                             icon-color: Theme.accent-blue;
                             icon-hover-color: Theme.accent-blue-hover;
@@ -1416,7 +1530,7 @@ export component TracksView inherits Rectangle {
 
                         IconButton {
                             icon: @image-url("../assets/download.svg");
-                            button-size: 26px;
+                            button-size: root.action-button;
                             icon-size: 13px;
                             icon-color: Theme.accent-violet;
                             icon-hover-color: Theme.accent-violet-bright;
@@ -1427,7 +1541,7 @@ export component TracksView inherits Rectangle {
 
                         IconButton {
                             icon: @image-url("../assets/edit.svg");
-                            button-size: 26px;
+                            button-size: root.action-button;
                             icon-size: 12px;
                             icon-color: Theme.accent-pink;
                             icon-hover-color: Theme.accent-pink-hover;
@@ -1438,7 +1552,7 @@ export component TracksView inherits Rectangle {
 
                         IconButton {
                             icon: @image-url("../assets/tag.svg");
-                            button-size: 26px;
+                            button-size: root.action-button;
                             icon-size: 12px;
                             icon-color: Theme.accent-amber;
                             icon-hover-color: Theme.accent-amber;
@@ -1449,7 +1563,7 @@ export component TracksView inherits Rectangle {
 
                         if track.status != "missing": IconButton {
                             icon: @image-url("../assets/trash.svg");
-                            button-size: 26px;
+                            button-size: root.action-button;
                             icon-size: 12px;
                             icon-color: Theme.text-muted;
                             icon-hover-color: Theme.accent-red;
@@ -1472,7 +1586,7 @@ export component TracksView inherits Rectangle {
 
     if root.sort-menu-open: Rectangle {
         x: 16px;
-        y: 96px;
+        y: root.menu-y;
         width: 248px;
         height: 440px;
         z: 100;
@@ -1625,7 +1739,7 @@ export component TracksView inherits Rectangle {
 
     if root.playlist-menu-open: Rectangle {
         x: 340px;
-        y: 96px;
+        y: root.menu-y;
         width: 260px;
         height: 300px;
         z: 100;
@@ -1785,7 +1899,7 @@ export component TracksView inherits Rectangle {
 
     if root.platform-menu-open: Rectangle {
         x: 168px;
-        y: 96px;
+        y: root.menu-y;
         width: 220px;
         height: 236px;
         z: 100;
@@ -1859,6 +1973,66 @@ export component TracksView inherits Rectangle {
                         vertical-alignment: center;
                     }
                 }
+            }
+        }
+    }
+
+    // Tools menu: the secondary actions that do not fit on a narrow toolbar.
+    if root.tools-menu-open: TouchArea {
+        width: 100%;
+        height: 100%;
+        clicked => { root.tools-menu-open = false; }
+    }
+
+    if root.tools-menu-open: Rectangle {
+        x: max(8px, root.width - 252px);
+        y: root.menu-y;
+        width: 236px;
+        height: 270px;
+        z: 100;
+        background: Theme.bg-dialog;
+        border-radius: Theme.radius-md;
+        border-width: 1px;
+        border-color: Theme.stroke-strong;
+        drop-shadow-blur: 18px;
+        drop-shadow-color: Theme.shadow-strong;
+
+        VerticalLayout {
+            padding: 6px;
+            spacing: 2px;
+
+            ContextMenuItem {
+                label: "Export Tags…";
+                clicked => { root.tools-menu-open = false; root.export-library-tags(); }
+            }
+            ContextMenuItem {
+                label: "Undo Tags";
+                clicked => { root.tools-menu-open = false; root.undo-tag-changes(); }
+            }
+            ContextMenuItem {
+                label: "Undo Rename";
+                clicked => { root.tools-menu-open = false; root.undo-rename(); }
+            }
+            ContextMenuItem {
+                label: "Identify (AcoustID)…";
+                accent: true;
+                clicked => { root.tools-menu-open = false; root.identify-selected-acoustid(); }
+            }
+            ContextMenuItem {
+                label: "Restore…";
+                clicked => { root.tools-menu-open = false; root.open-restore-center(); }
+            }
+            ContextMenuItem {
+                label: "Insights";
+                clicked => { root.tools-menu-open = false; root.open-insights(); }
+            }
+            ContextMenuItem {
+                label: "Organize…";
+                clicked => { root.tools-menu-open = false; root.open-organize(); }
+            }
+            ContextMenuItem {
+                label: "Import Playlist…";
+                clicked => { root.tools-menu-open = false; root.import-playlist-file(); }
             }
         }
     }
