@@ -26,25 +26,24 @@ use lyrics_core::{
     embed_lyrics_in_audio_tags, embed_sidecar_lyrics, embedded_lyrics,
     extract_embedded_lyrics_to_sidecar, fetch_cover_art, fetch_cover_candidates,
     fetch_discogs_cover_art, fetch_musicbrainz_release, fingerprint_with_fpcalc,
-    fit_affine_transfer, format_number_pair, identify_track, latest_tag_snapshot, library_db_path,
-    list_operations, load_media_server_inputs, load_settings, load_tag_health_inputs,
-    load_tag_snapshot, lookup_acoustid, lookup_musicbrainz_match, match_online_playlist,
-    measure_album_loudness, measure_loudness, measure_loudness_detailed, media_server_report,
-    optimize_embedded_cover, panic_log_path, parse_m3u, parse_online_playlist,
+    fit_affine_transfer, folder_cover_art, format_number_pair, identify_track, latest_tag_snapshot,
+    library_db_path, list_operations, load_media_server_inputs, load_settings,
+    load_tag_health_inputs, load_tag_snapshot, lookup_acoustid, lookup_musicbrainz_match,
+    match_online_playlist, measure_album_loudness, measure_loudness, measure_loudness_detailed,
+    media_server_report, optimize_embedded_cover, panic_log_path, parse_m3u, parse_online_playlist,
     plain_lines_from_text, plan_musicbrainz_release, plan_organize, provider_quota_snapshots,
-    folder_cover_art, read_cover_bytes, read_cover_image, read_tags, read_tar,
-    rename_audio_file, render_filename_template, sniff_image_mime,
-    replace_embedded_cover, restore_operation, restore_tag_snapshot, safe_arcname,
-    save_rename_undo, save_settings, scan_audio_paths_incremental, scan_directory_incremental,
-    search_musicbrainz_releases, tag_export_rows, tags_to_csv, tags_to_json,
-    write_atomic_with_backup, write_atomic_with_version, write_m3u, write_replay_gain, write_tags,
-    write_tags_patch, write_tar, AmllProvider, AppSettings, AudioTags, BetterLyricsProvider,
-    CoverAction, DownloadEvent, DownloadMode, DownloadOptions, DownloadOutcome, FingerprintRecord,
-    GeniusProvider, HealthCategory, LibraryDb, LoudnessMeasurement, LrclibProvider, LrcmuxProvider,
-    LyricsProvider, LyricsStatus, MegalobizProvider, MusicBrainzReleaseLocalTrack,
-    MusixmatchProvider, NeteaseProvider, OnlinePlaylistEntry, OrganizeItem, ProviderLyrics,
-    ProviderName, QqMusicProvider, ReplayGainValues, ScoredCandidate, TagHealthCategory, Track,
-    TrackMetadata, UnisonProvider,
+    read_cover_bytes, read_cover_image, read_tags, read_tar, rename_audio_file,
+    render_filename_template, replace_embedded_cover, restore_operation, restore_tag_snapshot,
+    safe_arcname, save_rename_undo, save_settings, scan_audio_paths_incremental,
+    scan_directory_incremental, search_musicbrainz_releases, sniff_image_mime, tag_export_rows,
+    tags_to_csv, tags_to_json, write_atomic_with_backup, write_atomic_with_version, write_m3u,
+    write_replay_gain, write_tags, write_tags_patch, write_tar, AmllProvider, AppSettings,
+    AudioTags, BetterLyricsProvider, CoverAction, DownloadEvent, DownloadMode, DownloadOptions,
+    DownloadOutcome, FingerprintRecord, GeniusProvider, HealthCategory, LibraryDb,
+    LoudnessMeasurement, LrclibProvider, LrcmuxProvider, LyricsProvider, LyricsStatus,
+    MegalobizProvider, MusicBrainzReleaseLocalTrack, MusixmatchProvider, NeteaseProvider,
+    OnlinePlaylistEntry, OrganizeItem, ProviderLyrics, ProviderName, QqMusicProvider,
+    ReplayGainValues, ScoredCandidate, TagHealthCategory, Track, TrackMetadata, UnisonProvider,
 };
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -5062,12 +5061,16 @@ fn run_covers(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
                 Some("image/bmp") => "bmp",
                 _ => "jpg",
             };
-            let destination = cli.positionals.get(2).map(PathBuf::from).unwrap_or_else(|| {
-                Path::new(&track.audio_path)
-                    .parent()
-                    .unwrap_or_else(|| Path::new("."))
-                    .join(format!("cover.{extension}"))
-            });
+            let destination = cli
+                .positionals
+                .get(2)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    Path::new(&track.audio_path)
+                        .parent()
+                        .unwrap_or_else(|| Path::new("."))
+                        .join(format!("cover.{extension}"))
+                });
             if cli.dry_run {
                 println!(
                     "would extract {} bytes of cover art to {}",

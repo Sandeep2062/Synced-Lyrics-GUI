@@ -2047,9 +2047,7 @@ fn run_batch_download_worker(
                 w.set_batch_logs(ModelRc::new(VecModel::from(logs_clone)));
                 w.set_batch_progress(0.0);
                 w.set_batch_progress_text(format!("0 / {total_candidates}").into());
-                w.set_batch_phase_text(
-                    "Stopped before downloading (0 processed).".into(),
-                );
+                w.set_batch_phase_text("Stopped before downloading (0 processed).".into());
                 w.set_batch_current_track("Batch download stopped.".into());
                 w.set_batch_is_running(false);
                 w.set_batch_is_finished(true);
