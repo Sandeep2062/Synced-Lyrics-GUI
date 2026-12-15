@@ -569,14 +569,10 @@ fn run_test_batch_download_modal_lifecycle() {
     assert!(h.window.get_batch_is_finished());
     // The worker publishes its finish report via the event loop, which
     // the headless platform only pumps through settle() — drain_until.
-    drain_until(
-        &h.window,
-        std::time::Duration::from_secs(60),
-        |w| {
-            let t = w.get_batch_current_track().to_lowercase();
-            t.contains("stopped") || t.contains("completed")
-        },
-    );
+    drain_until(&h.window, std::time::Duration::from_secs(60), |w| {
+        let t = w.get_batch_current_track().to_lowercase();
+        t.contains("stopped") || t.contains("completed")
+    });
     let current = h.window.get_batch_current_track().to_lowercase();
     // The bar and its "done / total" text must agree — a forced 100%
     // beside "0 / 1" is exactly the bug this guards.
