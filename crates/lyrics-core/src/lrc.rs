@@ -853,7 +853,7 @@ pub fn audit_lrc(
         if word_line_diffs.len() >= 4 {
             word_line_diffs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(Ordering::Equal));
             let mid = word_line_diffs.len() / 2;
-            let median = if word_line_diffs.len() % 2 == 0 {
+            let median = if word_line_diffs.len().is_multiple_of(2) {
                 (word_line_diffs[mid - 1] + word_line_diffs[mid]) / 2.0
             } else {
                 word_line_diffs[mid]
