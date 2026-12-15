@@ -600,12 +600,11 @@ fn run_test_batch_download_modal_lifecycle() {
         "progress {progress} must equal the reported fraction {expect} (text: {text})"
     );
     if current.contains("stopped") {
-        assert_ne!(
-            h.window
+        assert!(
+            !h.window
                 .get_batch_phase_text()
                 .to_lowercase()
                 .contains("complete:"),
-            true,
             "a stopped run must not claim 'complete' in its phase line"
         );
     }
