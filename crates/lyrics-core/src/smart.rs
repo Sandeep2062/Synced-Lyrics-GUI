@@ -281,7 +281,8 @@ pub fn radio_candidates(
         if !current_genre.is_empty() && genre == current_genre {
             score += 2;
         }
-        if let (Some(want), Some(year)) = (current_decade, meta.and_then(|m| m.year).filter(|y| *y > 0))
+        if let (Some(want), Some(year)) =
+            (current_decade, meta.and_then(|m| m.year).filter(|y| *y > 0))
         {
             if (year / 10) * 10 == want {
                 score += 1;
@@ -469,14 +470,16 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        let ratings: HashMap<String, i32> = [("/m/same-genre.mp3".to_string(), 5)]
-            .into_iter()
-            .collect();
+        let ratings: HashMap<String, i32> =
+            [("/m/same-genre.mp3".to_string(), 5)].into_iter().collect();
         let exclude: HashSet<String> = ["/m/recent.mp3".to_string()].into_iter().collect();
         let picks = radio_candidates(&tracks[0], &tracks, &metadata, &ratings, &exclude, 10);
         // same-artist (3) outranks same-genre+rated (2+1); unrelated (0)
         // and excluded/recent never appear.
-        assert_eq!(picks.first().map(String::as_str), Some("/m/same-artist.mp3"));
+        assert_eq!(
+            picks.first().map(String::as_str),
+            Some("/m/same-artist.mp3")
+        );
         assert!(picks.contains(&"/m/same-genre.mp3".to_string()));
         assert!(!picks.contains(&"/m/unrelated.mp3".to_string()));
         assert!(!picks.contains(&"/m/recent.mp3".to_string()));
