@@ -2026,10 +2026,6 @@ fn run_batch_download_worker(
         }
     });
 
-    if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
-        return;
-    }
-
     let scope = state
         .lock()
         .map(|s| s.batch_scope.clone())
@@ -2039,6 +2035,38 @@ fn run_batch_download_worker(
         .filter(|t| scope.matches(t) && t.should_download(mode))
         .collect();
     let total_candidates = candidates.len();
+
+    if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+        // Stopped during (or right after) the rescan: publish the same
+        // stopped finish the loop's exit uses, instead of returning
+        // silently and leaving stale "Rescanning…" text + a lying bar.
+        let el = event_loop.clone();
+        let logs_clone = logs.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(w) = el.upgrade() {
+                w.set_batch_logs(ModelRc::new(VecModel::from(logs_clone)));
+                w.set_batch_progress(0.0);
+                w.set_batch_progress_text(format!("0 / {total_candidates}").into());
+                w.set_batch_phase_text(
+                    "Stopped before downloading (0 processed).".into(),
+                );
+                w.set_batch_current_track("Batch download stopped.".into());
+                w.set_batch_is_running(false);
+                w.set_batch_is_finished(true);
+                w.set_batch_eta_text("Remaining: Stopped".into());
+                w.set_lyrics_action_sticky(true);
+                w.set_lyrics_action_is_busy(false);
+                w.set_lyrics_action_is_error(false);
+                let summary = format!(
+                    "Batch download stopped before downloading (0 of {total_candidates} tracks processed)."
+                );
+                w.set_lyrics_action_status(summary.clone().into());
+                crate::applog_info!("{summary}");
+                crate::notify_desktop("Batch Download Stopped", &summary);
+            }
+        });
+        return;
+    }
     if total_candidates == 0 {
         logs.push(BatchLogEntry {
             timestamp: current_timestamp().into(),
