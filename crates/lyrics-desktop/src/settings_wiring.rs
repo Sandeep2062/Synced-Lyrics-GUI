@@ -358,7 +358,7 @@ pub(crate) fn clean_cache_now() -> String {
                     Some((meta.modified().ok()?, meta.len(), path))
                 })
                 .collect();
-            files.sort_by(|a, b| b.0.cmp(&a.0));
+            files.sort_by_key(|a| std::cmp::Reverse(a.0));
             let mut removed = 0usize;
             let mut freed = 0u64;
             for (_, size, path) in files.into_iter().skip(3) {

@@ -3547,7 +3547,11 @@ mod tests {
             },
         ];
         let missing = missing_release_tracks(&release, &locals);
-        assert_eq!(missing.len(), 1, "only the unmatched release track is missing");
+        assert_eq!(
+            missing.len(),
+            1,
+            "only the unmatched release track is missing"
+        );
         assert_eq!(missing[0].title, "Second Song");
         assert_eq!(missing[0].position, 2);
         assert_eq!(missing[0].display_title(), "2 · Second Song");

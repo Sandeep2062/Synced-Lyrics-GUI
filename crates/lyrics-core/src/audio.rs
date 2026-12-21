@@ -168,10 +168,8 @@ mod tests {
         store.put("C:/Music/keep.mp3", 111, &envelope);
         store.put("C:/Music/stale.mp3", 222, &envelope);
 
-        let keep: std::collections::HashSet<String> = std::iter::once(
-            store.entry_filename("C:/Music/keep.mp3", 111),
-        )
-        .collect();
+        let keep: std::collections::HashSet<String> =
+            std::iter::once(store.entry_filename("C:/Music/keep.mp3", 111)).collect();
         let (removed, freed) = store.prune_except(&keep);
         assert_eq!(removed, 1, "only the stale waveform entry is removed");
         assert!(freed > 0);
