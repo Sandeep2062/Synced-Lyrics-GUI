@@ -52,6 +52,7 @@ component AlbumCard inherits Rectangle {
     callback clicked();
     callback edit-tags();
     callback download-lyrics();
+    callback find-missing();
     private property <length> menu-x: 8px;
     private property <length> menu-y: 8px;
 
@@ -80,7 +81,7 @@ component AlbumCard inherits Rectangle {
         pointer-event(event) => {
             if event.kind == PointerEventKind.down && event.button == PointerEventButton.right {
                 root.menu-x = min(self.mouse-x, max(0px, root.width - self.mouse-x - 230px));
-                root.menu-y = min(self.mouse-y, max(0px, root.height - self.mouse-y - 100px));
+                root.menu-y = min(self.mouse-y, max(0px, root.height - self.mouse-y - 138px));
                 album_ctx_menu.show();
             }
         }
@@ -90,7 +91,7 @@ component AlbumCard inherits Rectangle {
         x: root.menu-x;
         y: root.menu-y;
         width: 238px;
-        height: 100px;
+        height: 138px;
 
         Rectangle {
             width: 100%;
@@ -118,6 +119,10 @@ component AlbumCard inherits Rectangle {
                 AlbumMenuItem {
                     label: "Download Lyrics for Album";
                     clicked => { root.download-lyrics(); album_ctx_menu.close(); }
+                }
+                AlbumMenuItem {
+                    label: "Find Missing Tracks…";
+                    clicked => { root.find-missing(); album_ctx_menu.close(); }
                 }
             }
         }
@@ -218,6 +223,7 @@ export component AlbumsView inherits Rectangle {
     callback fetch-album-cover(int);
     callback fetch-missing-covers();
     callback covers-filter-changed(bool);
+    callback find-missing-tracks(int);
 
     private property <int> grid-columns: 5;
     private property <[int]> grid-slots: [0, 1, 2, 3, 4];
@@ -348,6 +354,7 @@ export component AlbumsView inherits Rectangle {
                             clicked => { root.open-album(root.album-index(row, slot)); }
                             edit-tags => { root.edit-album-tags(root.album-index(row, slot)); }
                             download-lyrics => { root.download-album(root.album-index(row, slot)); }
+                            find-missing => { root.find-missing-tracks(root.album-index(row, slot)); }
                         }
                     }
                 }
@@ -561,6 +568,33 @@ export component AlbumsView inherits Rectangle {
                         font-size: 12px;
                         overflow: elide;
                         min-width: 0px;
+                    }
+                }
+
+                // Album completeness: compare the local tracklist with the
+                // album's MusicBrainz release and list what is missing.
+                Rectangle {
+                    y: (parent.height - self.height) / 2;
+                    width: 196px;
+                    height: 34px;
+                    border-radius: 17px;
+                    background: missing_ta.has-hover ? Theme.accent-violet-soft : Theme.bg-card;
+                    border-width: 1px;
+                    border-color: Theme.accent-violet;
+                    animate background { duration: Theme.motion-fast; easing: ease-out; }
+                    HorizontalLayout {
+                        alignment: center;
+                        Text {
+                            text: "Find Missing Tracks";
+                            color: Theme.accent-violet;
+                            font-size: 12px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                    missing_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.find-missing-tracks(root.selected-album-index); }
                     }
                 }
             }

@@ -1895,6 +1895,79 @@ pub fn plan_musicbrainz_release(
         .collect()
 }
 
+/// One track on a MusicBrainz release that no local file confidently matched —
+/// i.e. a song the album is missing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MissingReleaseTrack {
+    pub disc_number: u32,
+    pub position: u32,
+    pub number: String,
+    pub title: String,
+    pub artist: String,
+    pub length_ms: Option<u64>,
+}
+
+impl MissingReleaseTrack {
+    /// `03 · Title` (falls back to the position when the release has no
+    /// printed track number).
+    pub fn display_title(&self) -> String {
+        let number = if self.number.trim().is_empty() {
+            self.position.to_string()
+        } else {
+            self.number.clone()
+        };
+        if self.title.trim().is_empty() {
+            format!("Track {number}")
+        } else {
+            format!("{number} · {}", self.title)
+        }
+    }
+
+    /// `Disc 1 · 3:45 · Artist` — the secondary line under the title.
+    pub fn display_detail(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        if self.disc_number > 0 {
+            parts.push(format!("Disc {}", self.disc_number));
+        }
+        if let Some(ms) = self.length_ms {
+            let total = ms / 1000;
+            parts.push(format!("{}:{:02}", total / 60, total % 60));
+        }
+        if !self.artist.trim().is_empty() {
+            parts.push(self.artist.clone());
+        }
+        parts.join(" · ")
+    }
+}
+
+/// Release tracks that no local file confidently matched, in release order.
+/// Uses the same greedy pairing as [`plan_musicbrainz_release`], so a track
+/// only counts as missing when nothing in `locals` claimed it.
+pub fn missing_release_tracks(
+    release: &MusicBrainzRelease,
+    locals: &[MusicBrainzReleaseLocalTrack],
+) -> Vec<MissingReleaseTrack> {
+    let plan = plan_musicbrainz_release(release, locals);
+    let claimed: std::collections::HashSet<usize> = plan
+        .iter()
+        .filter_map(|entry| entry.release_track_index)
+        .collect();
+    release
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !claimed.contains(index))
+        .map(|(_, track)| MissingReleaseTrack {
+            disc_number: track.disc_number,
+            position: track.position,
+            number: track.number.clone(),
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            length_ms: track.length_ms,
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------------
 // Embedded lyrics actions, batch converters, MusicBrainz/AcoustID lookup,
 // and library tag export
@@ -3409,5 +3482,92 @@ mod tests {
         assert!(groups[0].extras[0].ends_with("copy.mp3"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_release_tracks_lists_only_unmatched_release_tracks() {
+        let release = MusicBrainzRelease {
+            summary: MusicBrainzReleaseSummary {
+                id: "rel-1".to_string(),
+                title: "Example Album".to_string(),
+                artist: "Example Artist".to_string(),
+                ..Default::default()
+            },
+            tracks: vec![
+                MusicBrainzReleaseTrack {
+                    disc_number: 1,
+                    disc_total: 1,
+                    position: 1,
+                    number: "1".to_string(),
+                    title: "First Song".to_string(),
+                    length_ms: Some(200_000),
+                    artist: "Example Artist".to_string(),
+                    ..Default::default()
+                },
+                MusicBrainzReleaseTrack {
+                    disc_number: 1,
+                    disc_total: 1,
+                    position: 2,
+                    number: "2".to_string(),
+                    title: "Second Song".to_string(),
+                    length_ms: Some(185_000),
+                    artist: "Example Artist".to_string(),
+                    ..Default::default()
+                },
+                MusicBrainzReleaseTrack {
+                    disc_number: 1,
+                    disc_total: 1,
+                    position: 3,
+                    number: "3".to_string(),
+                    title: "Third Song".to_string(),
+                    length_ms: Some(210_000),
+                    artist: "Example Artist".to_string(),
+                    ..Default::default()
+                },
+            ],
+        };
+        let locals = vec![
+            MusicBrainzReleaseLocalTrack {
+                path: "/music/01 - First Song.mp3".to_string(),
+                title: "First Song".to_string(),
+                artist: "Example Artist".to_string(),
+                album: "Example Album".to_string(),
+                duration_secs: Some(200.0),
+                track_number: Some(1),
+                disc_number: Some(1),
+            },
+            MusicBrainzReleaseLocalTrack {
+                path: "/music/03 - Third Song.mp3".to_string(),
+                title: "Third Song".to_string(),
+                artist: "Example Artist".to_string(),
+                album: "Example Album".to_string(),
+                duration_secs: Some(210.0),
+                track_number: Some(3),
+                disc_number: Some(1),
+            },
+        ];
+        let missing = missing_release_tracks(&release, &locals);
+        assert_eq!(missing.len(), 1, "only the unmatched release track is missing");
+        assert_eq!(missing[0].title, "Second Song");
+        assert_eq!(missing[0].position, 2);
+        assert_eq!(missing[0].display_title(), "2 · Second Song");
+        assert!(missing[0].display_detail().contains("Disc 1"));
+        assert!(missing[0].display_detail().contains("3:05"));
+
+        // A complete album reports nothing missing.
+        let complete_locals = vec![
+            locals[0].clone(),
+            MusicBrainzReleaseLocalTrack {
+                path: "/music/02 - Second Song.mp3".to_string(),
+                title: "Second Song".to_string(),
+                artist: "Example Artist".to_string(),
+                album: "Example Album".to_string(),
+                duration_secs: Some(185.0),
+                track_number: Some(2),
+                disc_number: Some(1),
+            },
+            locals[1].clone(),
+        ];
+        assert!(missing_release_tracks(&release, &complete_locals).is_empty());
     }
 }
