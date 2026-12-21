@@ -656,6 +656,7 @@ export component MainWindow inherits Window {
     callback edit-tags-for-album-track(int);
     callback fetch-album-cover(int);
     callback fetch-missing-covers();
+    callback scan-missing-tracks();
     callback albums-covers-filter-changed(bool);
     in-out property <bool> albums-show-missing-covers: false;
     
@@ -1279,6 +1280,7 @@ export component MainWindow inherits Window {
                     play-all-album => { root.play-all-album-tracks(); }
                     fetch-album-cover(idx) => { root.fetch-album-cover(idx); }
                     fetch-missing-covers => { root.fetch-missing-covers(); }
+                    scan-missing-tracks => { root.scan-missing-tracks(); }
                     covers-filter-changed(v) => { root.albums-covers-filter-changed(v); }
                     find-missing-tracks(idx) => { root.find-missing-tracks(idx); }
                 }

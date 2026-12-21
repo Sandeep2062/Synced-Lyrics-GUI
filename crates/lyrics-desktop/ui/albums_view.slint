@@ -224,6 +224,7 @@ export component AlbumsView inherits Rectangle {
     callback fetch-missing-covers();
     callback covers-filter-changed(bool);
     callback find-missing-tracks(int);
+    callback scan-missing-tracks();
 
     private property <int> grid-columns: 5;
     private property <[int]> grid-slots: [0, 1, 2, 3, 4];
@@ -304,6 +305,30 @@ export component AlbumsView inherits Rectangle {
                     fetchcov_ta := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { root.fetch-missing-covers(); }
+                    }
+                }
+                Rectangle {
+                    height: 30px;
+                    border-radius: 15px;
+                    background: scanmiss_ta.has-hover ? Theme.accent-violet-soft : Theme.bg-card;
+                    border-width: 1px;
+                    border-color: Theme.accent-violet;
+                    animate background { duration: Theme.motion-fast; easing: ease-out; }
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        alignment: center;
+                        Text {
+                            text: "Scan missing tracks";
+                            color: Theme.accent-violet;
+                            font-size: 11px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+                    scanmiss_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.scan-missing-tracks(); }
                     }
                 }
                 Rectangle { horizontal-stretch: 1; }
