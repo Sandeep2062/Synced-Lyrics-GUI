@@ -1484,6 +1484,17 @@ impl LibraryDb {
         Ok(())
     }
 
+    /// Delete expired `lyrics_cache` rows (and any row whose `expires_at` is
+    /// in the past). Returns the number of rows removed. The cache is a
+    /// convenience store, so sweeping it never touches the library itself.
+    pub fn purge_expired_lyrics_cache(&self) -> Result<usize, RepositoryError> {
+        let removed = self.connection.execute(
+            "DELETE FROM lyrics_cache WHERE expires_at <= unixepoch()",
+            [],
+        )?;
+        Ok(removed)
+    }
+
     pub fn create_batch_job(
         &self,
         job_type: &str,
@@ -2152,6 +2163,33 @@ mod tests {
                 .synced,
             lyrics.synced
         );
+    }
+
+    #[test]
+    fn purge_expired_lyrics_cache_removes_only_expired_rows() {
+        let database = LibraryDb::open_in_memory().unwrap();
+        let lyrics = ProviderLyrics {
+            provider: ProviderName::Lrclib,
+            synced: Some("[00:01]cached".to_string()),
+            plain: None,
+            confidence: 0.9,
+        };
+        database
+            .cache_lyrics("/music/expired.mp3", &lyrics, 0)
+            .unwrap();
+        database
+            .cache_lyrics("/music/fresh.mp3", &lyrics, 3600)
+            .unwrap();
+        let removed = database.purge_expired_lyrics_cache().unwrap();
+        assert_eq!(removed, 1, "only the expired row is purged");
+        assert!(database
+            .cached_lyrics("/music/expired.mp3", ProviderName::Lrclib)
+            .unwrap()
+            .is_none());
+        assert!(database
+            .cached_lyrics("/music/fresh.mp3", ProviderName::Lrclib)
+            .unwrap()
+            .is_some());
     }
 
     #[test]

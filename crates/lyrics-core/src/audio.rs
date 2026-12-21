@@ -72,6 +72,60 @@ impl WaveformStore {
         }
         let _ = fs::write(self.entry_path(audio_path, stamp), bytes);
     }
+
+    /// `(files, bytes)` currently on disk — what the Settings cache cleanup
+    /// reports before it deletes anything.
+    pub fn cache_stats(&self) -> (usize, u64) {
+        let mut files = 0usize;
+        let mut bytes = 0u64;
+        if let Ok(entries) = fs::read_dir(&self.directory) {
+            for entry in entries.flatten() {
+                if entry.path().extension().is_some_and(|ext| ext == "wf") {
+                    files += 1;
+                    bytes += entry.metadata().map(|m| m.len()).unwrap_or(0);
+                }
+            }
+        }
+        (files, bytes)
+    }
+
+    /// Delete every `.wf` entry whose filename is not in `keep_filenames`
+    /// (the names of the current library's entries). Returns
+    /// `(removed_files, freed_bytes)`.
+    pub fn prune_except(&self, keep_filenames: &std::collections::HashSet<String>) -> (usize, u64) {
+        let mut removed = 0usize;
+        let mut freed = 0u64;
+        if let Ok(entries) = fs::read_dir(&self.directory) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.extension().is_some_and(|ext| ext == "wf") {
+                    continue;
+                }
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if keep_filenames.contains(&name) {
+                    continue;
+                }
+                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+                if fs::remove_file(&path).is_ok() {
+                    removed += 1;
+                    freed += size;
+                }
+            }
+        }
+        (removed, freed)
+    }
+
+    /// The on-disk filename for one `(path, stamp)` entry — the key set
+    /// [`Self::prune_except`] keeps.
+    pub fn entry_filename(&self, audio_path: &str, stamp: u64) -> String {
+        self.entry_path(audio_path, stamp)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
@@ -95,6 +149,35 @@ mod tests {
 
         // Different timestamp (file modified or re-encoded) must not match old cache
         assert_eq!(store.get(path, stamp2), None);
+
+        let _ = fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn waveform_prune_keeps_current_entries_and_removes_stale_ones() {
+        let temp_dir = std::env::temp_dir().join(format!(
+            "lyrics-wf-prune-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let store = WaveformStore::open(temp_dir.clone());
+        let envelope = vec![0.25f32, 0.5f32];
+        store.put("C:/Music/keep.mp3", 111, &envelope);
+        store.put("C:/Music/stale.mp3", 222, &envelope);
+
+        let keep: std::collections::HashSet<String> = std::iter::once(
+            store.entry_filename("C:/Music/keep.mp3", 111),
+        )
+        .collect();
+        let (removed, freed) = store.prune_except(&keep);
+        assert_eq!(removed, 1, "only the stale waveform entry is removed");
+        assert!(freed > 0);
+        assert_eq!(store.cache_stats().0, 1, "one entry remains on disk");
+        assert!(store.get("C:/Music/keep.mp3", 111).is_some());
+        assert!(store.get("C:/Music/stale.mp3", 222).is_none());
 
         let _ = fs::remove_dir_all(&temp_dir);
     }

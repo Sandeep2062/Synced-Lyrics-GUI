@@ -2118,6 +2118,138 @@ pub(crate) fn wire_album_and_artist_views(
             publish_album_data(&w, build_album_data(&tracks, &cache));
         });
     }
+    {
+        // Album completeness: look up the album's MusicBrainz release and
+        // list the release tracks no local file matched. Read-only — it never
+        // writes tags or touches files.
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        window.on_find_missing_tracks(move |album_idx| {
+            let Some(w) = weak.upgrade() else { return };
+            let Some(album) = w.get_albums().row_data(album_idx as usize) else {
+                return;
+            };
+            let album_name = album.name.to_string();
+            let artist_name = album.artist.to_string();
+            let local_tracks: Vec<Track> = state
+                .lock()
+                .map(|guard| {
+                    guard
+                        .all_tracks
+                        .iter()
+                        .filter(|t| t.album == album_name)
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            if local_tracks.is_empty() {
+                w.set_lyrics_action_is_busy(false);
+                w.set_lyrics_action_is_error(true);
+                w.set_lyrics_action_sticky(true);
+                w.set_lyrics_action_status("No local tracks found for this album.".into());
+                return;
+            }
+            w.set_lyrics_action_is_busy(true);
+            w.set_lyrics_action_is_error(false);
+            w.set_lyrics_action_sticky(false);
+            w.set_lyrics_action_status(format!("Checking MusicBrainz for “{album_name}”…").into());
+            let weak_bg = weak.clone();
+            std::thread::spawn(move || {
+                let result = (|| -> Result<(String, String, Vec<lyrics_core::MissingReleaseTrack>), String> {
+                    let summaries = lyrics_core::search_musicbrainz_releases(&artist_name, &album_name)?;
+                    let Some(first) = summaries.first() else {
+                        return Err(format!(
+                            "No MusicBrainz release found for “{artist_name} — {album_name}”."
+                        ));
+                    };
+                    let release = lyrics_core::fetch_musicbrainz_release(&first.id)?;
+                    let locals: Vec<lyrics_core::MusicBrainzReleaseLocalTrack> = local_tracks
+                        .iter()
+                        .map(|track| {
+                            let tags = lyrics_core::read_tags(&track.audio_path).unwrap_or_default();
+                            lyrics_core::MusicBrainzReleaseLocalTrack {
+                                path: track.audio_path.clone(),
+                                title: if tags.title.trim().is_empty() {
+                                    track.title.clone()
+                                } else {
+                                    tags.title.clone()
+                                },
+                                artist: if tags.artist.trim().is_empty() {
+                                    track.artist.clone()
+                                } else {
+                                    tags.artist.clone()
+                                },
+                                album: if tags.album.trim().is_empty() {
+                                    track.album.clone()
+                                } else {
+                                    tags.album.clone()
+                                },
+                                duration_secs: track.duration_seconds,
+                                track_number: tags.track_number,
+                                disc_number: tags.disc_number,
+                            }
+                        })
+                        .collect();
+                    let missing = lyrics_core::missing_release_tracks(&release, &locals);
+                    let subtitle = format!(
+                        "{} · {} local track(s) · {} missing of {} on the release",
+                        release.summary.display_text(),
+                        local_tracks.len(),
+                        missing.len(),
+                        release.tracks.len()
+                    );
+                    Ok((album_name.clone(), subtitle, missing))
+                })();
+                match result {
+                    Ok((title, subtitle, missing)) => {
+                        let rows: Vec<crate::ActionListRow> = missing
+                            .iter()
+                            .map(|track| crate::ActionListRow {
+                                title: track.display_title().into(),
+                                subtitle: track.display_detail().into(),
+                            })
+                            .collect();
+                        let count = missing.len();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let Some(w) = weak_bg.upgrade() else { return };
+                            w.set_missing_tracks_title(format!("Missing tracks — {title}").into());
+                            w.set_missing_tracks_subtitle(subtitle.into());
+                            w.set_missing_tracks_rows(ModelRc::new(VecModel::from(rows)));
+                            w.set_missing_tracks_open(true);
+                            w.set_lyrics_action_is_busy(false);
+                            w.set_lyrics_action_is_error(false);
+                            w.set_lyrics_action_sticky(false);
+                            w.set_lyrics_action_status(
+                                if count == 0 {
+                                    format!("“{title}” is complete — nothing missing on the release.")
+                                } else {
+                                    format!("“{title}” is missing {count} track(s) from the release.")
+                                }
+                                .into(),
+                            );
+                        });
+                    }
+                    Err(error) => {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let Some(w) = weak_bg.upgrade() else { return };
+                            w.set_lyrics_action_is_busy(false);
+                            w.set_lyrics_action_is_error(true);
+                            w.set_lyrics_action_sticky(true);
+                            w.set_lyrics_action_status(error.into());
+                        });
+                    }
+                }
+            });
+        });
+    }
+    {
+        let weak = window.as_weak();
+        window.on_missing_tracks_close(move || {
+            if let Some(w) = weak.upgrade() {
+                w.set_missing_tracks_open(false);
+            }
+        });
+    }
 }
 
 /// Which detail list (album / artist / browse) a row index refers to.

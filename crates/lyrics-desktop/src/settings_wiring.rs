@@ -284,6 +284,104 @@ pub(crate) fn prune_cover_cache_now() -> String {
     )
 }
 
+/// Delete everything that is safe to lose from the app data directory so the
+/// disk does not fill up: stale cover thumbnails, stale waveform envelopes,
+/// expired lyrics-cache rows, and old library backups (newest 3 kept).
+/// Nothing in the music library itself is touched. Returns the status
+/// sentence for the Settings data row.
+pub(crate) fn clean_cache_now() -> String {
+    let db = match crate::library_model::open_database() {
+        Ok(db) => db,
+        Err(error) => return format!("Could not open library: {error}"),
+    };
+    let tracks = db.tracks().unwrap_or_default();
+    let mut freed_total = 0u64;
+    let mut parts: Vec<String> = Vec::new();
+
+    // 1. Cover thumbnails — keep exactly the current library's entries.
+    if let Some(store) = lyrics_core::ThumbnailStore::default_location() {
+        let keep: std::collections::HashSet<String> = tracks
+            .iter()
+            .map(|track| {
+                let stamp = lyrics_core::artwork_stamp(
+                    std::path::Path::new(&track.audio_path),
+                    crate::art_loader::art_stamp(track),
+                );
+                store.entry_filename(&track.audio_path, stamp)
+            })
+            .collect();
+        let (removed, freed) = store.prune_except(&keep);
+        freed_total += freed;
+        parts.push(format!(
+            "covers: {} stale ({})",
+            removed,
+            lyrics_core::format_size(freed)
+        ));
+    }
+
+    // 2. Waveform envelopes — keyed by (path, mtime), same keep-set idea.
+    if let Some(store) = lyrics_core::WaveformStore::default_location() {
+        let keep: std::collections::HashSet<String> = tracks
+            .iter()
+            .map(|track| {
+                let stamp = track.mtime.unwrap_or(0.0) as u64;
+                store.entry_filename(&track.audio_path, stamp)
+            })
+            .collect();
+        let (removed, freed) = store.prune_except(&keep);
+        freed_total += freed;
+        parts.push(format!(
+            "waveforms: {} stale ({})",
+            removed,
+            lyrics_core::format_size(freed)
+        ));
+    }
+
+    // 3. Expired lyrics-cache rows inside the database.
+    match db.purge_expired_lyrics_cache() {
+        Ok(removed) => parts.push(format!("lyrics cache: {removed} expired row(s)")),
+        Err(error) => parts.push(format!("lyrics cache: could not purge ({error})")),
+    }
+
+    // 4. Old library backups — keep the newest 3.
+    if let Ok(data_dir) = app_data_dir() {
+        let backups = data_dir.join("backups");
+        if let Ok(entries) = std::fs::read_dir(&backups) {
+            let mut files: Vec<(std::time::SystemTime, u64, std::path::PathBuf)> = entries
+                .flatten()
+                .filter_map(|entry| {
+                    let path = entry.path();
+                    if !path.is_file() {
+                        return None;
+                    }
+                    let meta = entry.metadata().ok()?;
+                    Some((meta.modified().ok()?, meta.len(), path))
+                })
+                .collect();
+            files.sort_by(|a, b| b.0.cmp(&a.0));
+            let mut removed = 0usize;
+            let mut freed = 0u64;
+            for (_, size, path) in files.into_iter().skip(3) {
+                if std::fs::remove_file(&path).is_ok() {
+                    removed += 1;
+                    freed += size;
+                }
+            }
+            freed_total += freed;
+            parts.push(format!(
+                "backups: {removed} old ({})",
+                lyrics_core::format_size(freed)
+            ));
+        }
+    }
+
+    format!(
+        "Cache cleaned — freed {} · {}",
+        lyrics_core::format_size(freed_total),
+        parts.join(" · ")
+    )
+}
+
 pub(crate) fn backup_library_now() -> Result<std::path::PathBuf, String> {
     let data_dir = app_data_dir().map_err(|e| e.to_string())?;
     let secs = std::time::SystemTime::now()
@@ -741,6 +839,24 @@ pub(crate) fn wire_settings_and_updates(window: &MainWindow) {
             let weak = w.as_weak();
             thread::spawn(move || {
                 let result = prune_cover_cache_now();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(w) = weak.upgrade() {
+                        w.set_settings_data_status(result.into());
+                    }
+                });
+            });
+        });
+    }
+    {
+        // Full cache cleanup: covers, waveforms, expired lyrics-cache rows and
+        // old backups. Never touches the music library.
+        let weak = window.as_weak();
+        window.on_clean_cache(move || {
+            let Some(w) = weak.upgrade() else { return };
+            w.set_settings_data_status("Cleaning cache…".into());
+            let weak = w.as_weak();
+            thread::spawn(move || {
+                let result = clean_cache_now();
                 let _ = slint::invoke_from_event_loop(move || {
                     if let Some(w) = weak.upgrade() {
                         w.set_settings_data_status(result.into());

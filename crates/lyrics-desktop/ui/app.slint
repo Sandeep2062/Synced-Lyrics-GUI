@@ -234,6 +234,14 @@ export component MainWindow inherits Window {
                 return EventResult.reject;
             }
 
+            if root.missing-tracks-open {
+                if event.text == Key.Escape {
+                    root.missing-tracks-close();
+                    return EventResult.accept;
+                }
+                return EventResult.reject;
+            }
+
             if root.playlist-import-open {
                 if event.text == Key.Escape {
                     root.playlist-import-close();
@@ -644,6 +652,7 @@ export component MainWindow inherits Window {
     callback translate-album(int);
     callback play-album-track(int);
     callback edit-tags-for-album(int);
+    callback find-missing-tracks(int);
     callback edit-tags-for-album-track(int);
     callback fetch-album-cover(int);
     callback fetch-missing-covers();
@@ -810,6 +819,7 @@ export component MainWindow inherits Window {
     callback copy-diagnostics();
     callback backup-library();
     callback prune-cover-cache();
+    callback clean-cache();
 
     // LogsView properties
     in-out property <[LogEntry]> logs-entries: [];
@@ -1051,6 +1061,14 @@ export component MainWindow inherits Window {
     in-out property <[ActionListRow]> insights-rows: [];
     callback insights-close();
 
+    // Album completeness: songs the local album is missing against the
+    // MusicBrainz release tracklist.
+    in-out property <bool> missing-tracks-open: false;
+    in-out property <string> missing-tracks-title: "";
+    in-out property <string> missing-tracks-subtitle: "";
+    in-out property <[ActionListRow]> missing-tracks-rows: [];
+    callback missing-tracks-close();
+
     in-out property <bool> playlist-import-open: false;
     in-out property <[ActionListRow]> playlist-import-rows: [];
     in-out property <string> playlist-import-title: "";
@@ -1262,6 +1280,7 @@ export component MainWindow inherits Window {
                     fetch-album-cover(idx) => { root.fetch-album-cover(idx); }
                     fetch-missing-covers => { root.fetch-missing-covers(); }
                     covers-filter-changed(v) => { root.albums-covers-filter-changed(v); }
+                    find-missing-tracks(idx) => { root.find-missing-tracks(idx); }
                 }
                 if root.active-tab == 2: ArtistsView {
                     artists: root.artists;
@@ -1411,6 +1430,7 @@ export component MainWindow inherits Window {
                     copy-diagnostics => { root.copy-diagnostics(); }
                     backup-library => { root.backup-library(); }
                     prune-cover-cache => { root.prune-cover-cache(); }
+                    clean-cache => { root.clean-cache(); }
                 }
                 if root.active-tab == 5: LogsView {
                     logs: root.logs-entries;
@@ -2079,6 +2099,22 @@ export component MainWindow inherits Window {
         row-activated(idx) => { }
         confirm-action => { }
         close-action => { root.insights-close(); }
+    }
+
+    if root.missing-tracks-open: ActionListDialog {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        title: root.missing-tracks-title;
+        subtitle: root.missing-tracks-subtitle;
+        rows: root.missing-tracks-rows;
+        row-button-label: "";
+        footer-label: "";
+
+        row-activated(idx) => { }
+        confirm-action => { }
+        close-action => { root.missing-tracks-close(); }
     }
 
     if root.playlist-import-open: ActionListDialog {

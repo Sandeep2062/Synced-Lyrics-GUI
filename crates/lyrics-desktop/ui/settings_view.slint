@@ -305,6 +305,7 @@ export component SettingsView inherits Rectangle {
     callback copy-diagnostics();
     callback backup-library();
     callback prune-cover-cache();
+    callback clean-cache();
 
     private property <[string]> cache-periods: ["7 days", "14 days", "30 days", "Always"];
 
@@ -1540,6 +1541,29 @@ export component SettingsView inherits Rectangle {
                             prune_ta := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => { root.prune-cover-cache(); }
+                            }
+                        }
+
+                        Rectangle {
+                            width: 138px;
+                            height: 32px;
+                            border-radius: Theme.radius-sm;
+                            background: clean_ta.pressed ? Theme.bg-active : (clean_ta.has-hover ? Theme.bg-hover : Theme.bg-card);
+                            border-width: 1px;
+                            border-color: clean_ta.has-hover ? Theme.stroke-strong : Theme.stroke-soft;
+                            animate background, border-color { duration: Theme.motion-fast; easing: ease-out; }
+
+                            Text {
+                                text: "Clean Cache";
+                                color: Theme.text-primary;
+                                font-size: 12px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            clean_ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.clean-cache(); }
                             }
                         }
                     }
