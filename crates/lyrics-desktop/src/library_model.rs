@@ -2250,6 +2250,169 @@ pub(crate) fn wire_album_and_artist_views(
             }
         });
     }
+    {
+        // Whole-library completeness scan: every album in the library is
+        // checked against its MusicBrainz release, and one dialog lists the
+        // missing songs grouped by album. Read-only, and throttled to
+        // MusicBrainz's 1 request/second limit.
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        window.on_scan_missing_tracks(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let mut groups: Vec<(String, String, Vec<Track>)> = Vec::new();
+            if let Ok(guard) = state.lock() {
+                let mut by_album: BTreeMap<String, (String, Vec<Track>)> = BTreeMap::new();
+                for track in &guard.all_tracks {
+                    let entry = by_album
+                        .entry(track.album.clone())
+                        .or_insert_with(|| (track.artist.clone(), Vec::new()));
+                    entry.1.push(track.clone());
+                }
+                groups = by_album
+                    .into_iter()
+                    .filter(|(album, _)| !album.trim().is_empty())
+                    .map(|(album, (artist, tracks))| (album, artist, tracks))
+                    .collect();
+            }
+            if groups.is_empty() {
+                w.set_lyrics_action_is_busy(false);
+                w.set_lyrics_action_is_error(true);
+                w.set_lyrics_action_sticky(true);
+                w.set_lyrics_action_status("No albums to scan.".into());
+                return;
+            }
+            w.set_lyrics_action_is_busy(true);
+            w.set_lyrics_action_is_error(false);
+            w.set_lyrics_action_sticky(true);
+            w.set_lyrics_action_status(
+                format!(
+                    "Scanning {} album(s) for missing tracks on MusicBrainz…",
+                    groups.len()
+                )
+                .into(),
+            );
+            let weak_bg = weak.clone();
+            std::thread::spawn(move || {
+                let total = groups.len();
+                let mut rows: Vec<crate::ActionListRow> = Vec::new();
+                let mut albums_with_missing = 0usize;
+                let mut albums_checked = 0usize;
+                let mut albums_not_found = 0usize;
+                let mut missing_total = 0usize;
+                for (index, (album, artist, tracks)) in groups.iter().enumerate() {
+                    // Progress line: one update per album.
+                    if index > 0 {
+                        std::thread::sleep(std::time::Duration::from_millis(1100));
+                    }
+                    let _ = slint::invoke_from_event_loop({
+                        let weak = weak_bg.clone();
+                        let text = format!(
+                            "Scanning {}/{}: {} — {}",
+                            index + 1,
+                            total,
+                            artist,
+                            album
+                        );
+                        move || {
+                            if let Some(w) = weak.upgrade() {
+                                w.set_lyrics_action_status(text.into());
+                            }
+                        }
+                    });
+                    let summaries =
+                        match lyrics_core::search_musicbrainz_releases(artist, album) {
+                            Ok(list) => list,
+                            Err(_) => {
+                                albums_not_found += 1;
+                                continue;
+                            }
+                        };
+                    let Some(first) = summaries.first() else {
+                        albums_not_found += 1;
+                        continue;
+                    };
+                    std::thread::sleep(std::time::Duration::from_millis(1100));
+                    let release = match lyrics_core::fetch_musicbrainz_release(&first.id) {
+                        Ok(release) => release,
+                        Err(_) => {
+                            albums_not_found += 1;
+                            continue;
+                        }
+                    };
+                    let locals: Vec<lyrics_core::MusicBrainzReleaseLocalTrack> = tracks
+                        .iter()
+                        .map(|track| {
+                            let tags = lyrics_core::read_tags(&track.audio_path).unwrap_or_default();
+                            lyrics_core::MusicBrainzReleaseLocalTrack {
+                                path: track.audio_path.clone(),
+                                title: if tags.title.trim().is_empty() {
+                                    track.title.clone()
+                                } else {
+                                    tags.title.clone()
+                                },
+                                artist: if tags.artist.trim().is_empty() {
+                                    track.artist.clone()
+                                } else {
+                                    tags.artist.clone()
+                                },
+                                album: if tags.album.trim().is_empty() {
+                                    track.album.clone()
+                                } else {
+                                    tags.album.clone()
+                                },
+                                duration_secs: track.duration_seconds,
+                                track_number: tags.track_number,
+                                disc_number: tags.disc_number,
+                            }
+                        })
+                        .collect();
+                    albums_checked += 1;
+                    let missing = lyrics_core::missing_release_tracks(&release, &locals);
+                    if missing.is_empty() {
+                        continue;
+                    }
+                    albums_with_missing += 1;
+                    missing_total += missing.len();
+                    rows.push(crate::ActionListRow {
+                        title: format!("{album} — {artist}").into(),
+                        subtitle: format!(
+                            "{} missing of {} on the release",
+                            missing.len(),
+                            release.tracks.len()
+                        )
+                        .into(),
+                    });
+                    for track in &missing {
+                        rows.push(crate::ActionListRow {
+                            title: format!("    {}", track.display_title()).into(),
+                            subtitle: format!("    {}", track.display_detail()).into(),
+                        });
+                    }
+                }
+                let _ = slint::invoke_from_event_loop(move || {
+                    let Some(w) = weak_bg.upgrade() else { return };
+                    w.set_missing_tracks_title("Missing tracks — whole library".into());
+                    w.set_missing_tracks_subtitle(
+                        format!(
+                            "{albums_checked} of {total} album(s) checked · {albums_with_missing} with missing tracks · {missing_total} missing song(s) · {albums_not_found} not found on MusicBrainz"
+                        )
+                        .into(),
+                    );
+                    w.set_missing_tracks_rows(ModelRc::new(VecModel::from(rows)));
+                    w.set_missing_tracks_open(true);
+                    w.set_lyrics_action_is_busy(false);
+                    w.set_lyrics_action_is_error(false);
+                    w.set_lyrics_action_sticky(false);
+                    w.set_lyrics_action_status(
+                        format!(
+                            "Missing-track scan done: {albums_with_missing} album(s) incomplete, {missing_total} song(s) missing."
+                        )
+                        .into(),
+                    );
+                });
+            });
+        });
+    }
 }
 
 /// Which detail list (album / artist / browse) a row index refers to.
