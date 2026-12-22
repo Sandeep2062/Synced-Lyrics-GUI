@@ -408,8 +408,37 @@ fn replace_executable(archive: &Path, exe: &Path) -> Result<(), String> {
         }
 
         replace_sibling_cli(&unpack_dir, exe);
+        cleanup_old_versions(exe);
 
         Ok(())
+    }
+}
+
+/// Remove the previous build's leftovers after a successful install: the
+/// `.old` copy the swap left behind, plus any stale `*.old` / `*.bak-*`
+/// copies of the app or CLI sitting next to the executable. Best-effort —
+/// a file still mapped by the running process (Windows) is left for the
+/// next launch, and a failure here never undoes the install.
+fn cleanup_old_versions(exe: &Path) {
+    let Some(dir) = exe.parent() else { return };
+    let _ = fs::remove_file(exe.with_extension("old"));
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let is_old = name.ends_with(".old")
+            || name.contains(".bak-")
+            || name.ends_with(".bak");
+        let is_ours = name.starts_with("synced-lyrics")
+            || name.starts_with("lyrics-desktop");
+        if is_old && is_ours {
+            let _ = fs::remove_file(&path);
+        }
     }
 }
 
@@ -603,6 +632,31 @@ mod tests {
         );
         assert_eq!(asset_digest(&json!({"digest": "sha256:short"})), None);
         assert_eq!(asset_digest(&json!({})), None);
+    }
+
+    #[test]
+    fn cleanup_old_versions_removes_stale_copies_only() {
+        let dir = std::env::temp_dir().join(format!(
+            "synced-lyrics-cleanup-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("synced-lyrics");
+        fs::write(&exe, b"current").unwrap();
+        fs::write(dir.join("synced-lyrics.old"), b"old").unwrap();
+        fs::write(dir.join("synced-lyrics-cli.old"), b"old cli").unwrap();
+        fs::write(dir.join("synced-lyrics.bak-20260101"), b"bak").unwrap();
+        fs::write(dir.join("unrelated.txt"), b"keep").unwrap();
+
+        cleanup_old_versions(&exe);
+
+        assert!(exe.exists(), "the running binary must stay");
+        assert!(!dir.join("synced-lyrics.old").exists());
+        assert!(!dir.join("synced-lyrics-cli.old").exists());
+        assert!(!dir.join("synced-lyrics.bak-20260101").exists());
+        assert!(dir.join("unrelated.txt").exists(), "unrelated files stay");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
