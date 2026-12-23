@@ -375,6 +375,11 @@ pub(crate) fn clean_cache_now() -> String {
         }
     }
 
+    // 5. Cached MusicBrainz search/release replies — safe to refetch.
+    if lyrics_core::clear_musicbrainz_cache() {
+        parts.push("musicbrainz cache: cleared".to_string());
+    }
+
     format!(
         "Cache cleaned — freed {} · {}",
         lyrics_core::format_size(freed_total),

@@ -174,6 +174,12 @@ pub(crate) struct AppState {
     pub(crate) pending_tag_health: Vec<lyrics_core::TagHealthIssue>,
     /// Cancel flag for the whole-library missing-tracks scan while it runs.
     pub(crate) missing_tracks_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// Ranked MusicBrainz release candidates for the album in the
+    /// missing-tracks dialog, which one is shown, and the album name so
+    /// "Next edition" can recompute the list against another release.
+    pub(crate) missing_tracks_editions: Vec<lyrics_core::MusicBrainzReleaseSummary>,
+    pub(crate) missing_tracks_edition_index: usize,
+    pub(crate) missing_tracks_album: Option<String>,
 }
 
 /// One Genre/Year/Decade browse group: display name, counts, and the
@@ -221,6 +227,9 @@ impl AppState {
             radio_mode: false,
             pending_tag_health: Vec::new(),
             missing_tracks_cancel: None,
+            missing_tracks_editions: Vec::new(),
+            missing_tracks_edition_index: 0,
+            missing_tracks_album: None,
         }
     }
 
@@ -2012,6 +2021,8 @@ fn release_lookup_context(tracks: &[Track]) -> ReleaseLookupContext {
                 duration_secs: track.duration_seconds,
                 track_number: tags.track_number,
                 disc_number: tags.disc_number,
+                recording_id: tags.musicbrainz_track_id.trim().to_string(),
+                isrc: tags.isrc.trim().to_string(),
             }
         })
         .collect();
@@ -2036,6 +2047,14 @@ fn matched_local_count(
         .count()
 }
 
+/// The release picked for a local album plus the ranked search hits, so the
+/// dialog can offer "Next edition" when more than one edition matched.
+struct ChosenRelease {
+    release: lyrics_core::MusicBrainzRelease,
+    candidates: Vec<lyrics_core::MusicBrainzReleaseSummary>,
+    candidate_index: usize,
+}
+
 /// Fetch the MusicBrainz release that best fits a local album.
 ///
 /// The release id embedded in the files' tags wins when present; otherwise the
@@ -2049,10 +2068,14 @@ fn fetch_best_album_release(
     album: &str,
     context: &ReleaseLookupContext,
     throttle: &mut dyn FnMut() -> bool,
-) -> Result<lyrics_core::MusicBrainzRelease, String> {
+) -> Result<ChosenRelease, String> {
     if let Some(id) = context.release_id.as_deref() {
         if let Ok(release) = lyrics_core::fetch_musicbrainz_release(id) {
-            return Ok(release);
+            return Ok(ChosenRelease {
+                release,
+                candidates: Vec::new(),
+                candidate_index: 0,
+            });
         }
     }
     let summaries = lyrics_core::search_musicbrainz_releases(artist, album)?;
@@ -2068,9 +2091,13 @@ fn fetch_best_album_release(
         context.locals.len(),
         context.year,
     );
-    let mut fallback: Option<lyrics_core::MusicBrainzRelease> = None;
+    let candidates: Vec<lyrics_core::MusicBrainzReleaseSummary> = ranked
+        .iter()
+        .filter_map(|index| summaries.get(*index).cloned())
+        .collect();
+    let mut fallback: Option<(usize, lyrics_core::MusicBrainzRelease)> = None;
     let mut last_error: Option<String> = None;
-    for index in ranked.iter().take(2) {
+    for (attempt, index) in ranked.iter().take(2).enumerate() {
         if throttle() {
             break;
         }
@@ -2080,19 +2107,28 @@ fn fetch_best_album_release(
         match lyrics_core::fetch_musicbrainz_release(&summary.id) {
             Ok(release) => {
                 if matched_local_count(&release, &context.locals) > 0 {
-                    return Ok(release);
+                    return Ok(ChosenRelease {
+                        release,
+                        candidates,
+                        candidate_index: attempt,
+                    });
                 }
                 if fallback.is_none() {
-                    fallback = Some(release);
+                    fallback = Some((attempt, release));
                 }
             }
             Err(error) => last_error = Some(error),
         }
     }
-    fallback.ok_or_else(|| {
-        last_error
-            .unwrap_or_else(|| format!("No MusicBrainz release found for “{artist} — {album}”."))
-    })
+    match fallback {
+        Some((candidate_index, release)) => Ok(ChosenRelease {
+            release,
+            candidates,
+            candidate_index,
+        }),
+        None => Err(last_error
+            .unwrap_or_else(|| format!("No MusicBrainz release found for “{artist} — {album}”."))),
+    }
 }
 
 fn most_common_artist(tracks: &[Track]) -> String {
@@ -2108,6 +2144,178 @@ fn most_common_artist(tracks: &[Track]) -> String {
         .max_by_key(|(_, count)| *count)
         .map(|(artist, _)| artist.to_string())
         .unwrap_or_default()
+}
+
+/// One album's missing-track result, ready to publish to the dialog.
+struct AlbumMissingResult {
+    album: String,
+    subtitle: String,
+    rows: Vec<crate::ActionListRow>,
+    row_queries: Vec<String>,
+    missing_count: usize,
+    candidates: Vec<lyrics_core::MusicBrainzReleaseSummary>,
+    candidate_index: usize,
+}
+
+/// Build the dialog rows for one album: missing release tracks first (each
+/// with a search query), then the local files that matched the release.
+fn missing_tracks_rows(
+    release: &lyrics_core::MusicBrainzRelease,
+    locals: &[lyrics_core::MusicBrainzReleaseLocalTrack],
+) -> (Vec<crate::ActionListRow>, Vec<String>, usize) {
+    let plan = lyrics_core::plan_musicbrainz_release(release, locals);
+    let missing = lyrics_core::missing_release_tracks(release, locals);
+    let mut rows: Vec<crate::ActionListRow> = Vec::new();
+    let mut queries: Vec<String> = Vec::new();
+    for track in &missing {
+        rows.push(crate::ActionListRow {
+            title: track.display_title().into(),
+            subtitle: track.display_detail().into(),
+        });
+        queries.push(
+            format!("{} {}", track.title, track.artist)
+                .trim()
+                .to_string(),
+        );
+    }
+    let matched: Vec<&lyrics_core::MusicBrainzReleaseMatch> = plan
+        .iter()
+        .filter(|entry| entry.release_track_index.is_some())
+        .collect();
+    if !matched.is_empty() {
+        rows.push(crate::ActionListRow {
+            title: format!("Matched local tracks ({})", matched.len()).into(),
+            subtitle: "Local files matched to this release".into(),
+        });
+        queries.push(String::new());
+        for entry in matched {
+            let local = &locals[entry.local_index];
+            let detail = entry
+                .release_track_index
+                .and_then(|index| release.tracks.get(index))
+                .map(|track| {
+                    format!(
+                        "→ {} · disc {} track {}",
+                        track.title, track.disc_number, track.position
+                    )
+                })
+                .unwrap_or_default();
+            rows.push(crate::ActionListRow {
+                title: format!("✓ {}", local.title).into(),
+                subtitle: detail.into(),
+            });
+            queries.push(String::new());
+        }
+    }
+    (rows, queries, missing.len())
+}
+
+fn album_missing_result(
+    album: &str,
+    release: &lyrics_core::MusicBrainzRelease,
+    locals: &[lyrics_core::MusicBrainzReleaseLocalTrack],
+    candidates: Vec<lyrics_core::MusicBrainzReleaseSummary>,
+    candidate_index: usize,
+) -> AlbumMissingResult {
+    let (rows, row_queries, missing_count) = missing_tracks_rows(release, locals);
+    let subtitle = format!(
+        "{} · {} local track(s) · {} missing of {} on the release",
+        release.summary.display_text(),
+        locals.len(),
+        missing_count,
+        release.tracks.len()
+    );
+    AlbumMissingResult {
+        album: album.to_string(),
+        subtitle,
+        rows,
+        row_queries,
+        missing_count,
+        candidates,
+        candidate_index,
+    }
+}
+
+fn publish_album_missing_result(
+    w: &MainWindow,
+    state: &Arc<Mutex<AppState>>,
+    result: AlbumMissingResult,
+) {
+    let edition_label = if result.candidates.len() > 1 {
+        format!(
+            "Edition {} of {}",
+            result.candidate_index + 1,
+            result.candidates.len()
+        )
+    } else {
+        String::new()
+    };
+    let can_cycle = result.candidates.len() > 1;
+    if let Ok(mut guard) = state.lock() {
+        guard.missing_tracks_editions = result.candidates;
+        guard.missing_tracks_edition_index = result.candidate_index;
+        guard.missing_tracks_album = Some(result.album.clone());
+    }
+    w.set_missing_tracks_title(format!("Missing tracks — {}", result.album).into());
+    w.set_missing_tracks_subtitle(result.subtitle.into());
+    w.set_missing_tracks_rows(ModelRc::new(VecModel::from(result.rows)));
+    let row_queries: Vec<SharedString> = result
+        .row_queries
+        .into_iter()
+        .map(SharedString::from)
+        .collect();
+    w.set_missing_tracks_row_queries(ModelRc::new(VecModel::from(row_queries)));
+    let empty_logs: Vec<crate::BatchLogEntry> = Vec::new();
+    w.set_missing_tracks_logs(ModelRc::new(VecModel::from(empty_logs)));
+    w.set_missing_tracks_running(false);
+    w.set_missing_tracks_finished(true);
+    w.set_missing_tracks_progress(1.0);
+    w.set_missing_tracks_progress_text("".into());
+    w.set_missing_tracks_current_album("".into());
+    w.set_missing_tracks_edition_label(edition_label.into());
+    w.set_missing_tracks_can_cycle(can_cycle);
+    w.set_missing_tracks_phase_text(
+        if result.missing_count == 0 {
+            "Album is complete on MusicBrainz.".to_string()
+        } else {
+            format!(
+                "{} track(s) missing from the release.",
+                result.missing_count
+            )
+        }
+        .into(),
+    );
+    w.set_lyrics_action_is_busy(false);
+    w.set_lyrics_action_is_error(false);
+    w.set_lyrics_action_sticky(false);
+    w.set_lyrics_action_status(
+        if result.missing_count == 0 {
+            format!(
+                "“{}” is complete — nothing missing on the release.",
+                result.album
+            )
+        } else {
+            format!(
+                "“{}” is missing {} track(s) from the release.",
+                result.album, result.missing_count
+            )
+        }
+        .into(),
+    );
+}
+
+fn percent_encode_query(text: &str) -> String {
+    let mut encoded = String::with_capacity(text.len() * 3);
+    for byte in text.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(byte as char);
+            }
+            b' ' => encoded.push('+'),
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
 }
 
 pub(crate) fn wire_album_and_artist_views(
@@ -2298,69 +2506,29 @@ pub(crate) fn wire_album_and_artist_views(
             w.set_lyrics_action_sticky(false);
             w.set_lyrics_action_status(format!("Checking MusicBrainz for “{album_name}”…").into());
             let weak_bg = weak.clone();
+            let state_bg = Arc::clone(&state);
             std::thread::spawn(move || {
-                let result = (|| -> Result<(String, String, Vec<lyrics_core::MissingReleaseTrack>), String> {
+                let result = (|| -> Result<AlbumMissingResult, String> {
                     let context = release_lookup_context(&local_tracks);
-                    let release = fetch_best_album_release(
-                        &artist_name,
-                        &album_name,
-                        &context,
-                        &mut || {
+                    let chosen =
+                        fetch_best_album_release(&artist_name, &album_name, &context, &mut || {
                             std::thread::sleep(std::time::Duration::from_millis(1100));
                             false
-                        },
-                    )?;
-                    let missing = lyrics_core::missing_release_tracks(&release, &context.locals);
-                    let subtitle = format!(
-                        "{} · {} local track(s) · {} missing of {} on the release",
-                        release.summary.display_text(),
-                        local_tracks.len(),
-                        missing.len(),
-                        release.tracks.len()
-                    );
-                    Ok((album_name.clone(), subtitle, missing))
+                        })?;
+                    Ok(album_missing_result(
+                        &album_name,
+                        &chosen.release,
+                        &context.locals,
+                        chosen.candidates,
+                        chosen.candidate_index,
+                    ))
                 })();
                 match result {
-                    Ok((title, subtitle, missing)) => {
-                        let rows: Vec<crate::ActionListRow> = missing
-                            .iter()
-                            .map(|track| crate::ActionListRow {
-                                title: track.display_title().into(),
-                                subtitle: track.display_detail().into(),
-                            })
-                            .collect();
-                        let count = missing.len();
+                    Ok(result) => {
                         let _ = slint::invoke_from_event_loop(move || {
                             let Some(w) = weak_bg.upgrade() else { return };
-                            w.set_missing_tracks_title(format!("Missing tracks — {title}").into());
-                            w.set_missing_tracks_subtitle(subtitle.into());
-                            w.set_missing_tracks_rows(ModelRc::new(VecModel::from(rows)));
-                            w.set_missing_tracks_logs(ModelRc::new(VecModel::from(Vec::<crate::BatchLogEntry>::new())));
-                            w.set_missing_tracks_running(false);
-                            w.set_missing_tracks_finished(true);
-                            w.set_missing_tracks_progress(1.0);
-                            w.set_missing_tracks_progress_text("".into());
-                            w.set_missing_tracks_current_album("".into());
-                            w.set_missing_tracks_phase_text(
-                                if count == 0 {
-                                    "Album is complete on MusicBrainz.".to_string()
-                                } else {
-                                    format!("{count} track(s) missing from the release.")
-                                }
-                                .into(),
-                            );
+                            publish_album_missing_result(&w, &state_bg, result);
                             w.set_missing_tracks_open(true);
-                            w.set_lyrics_action_is_busy(false);
-                            w.set_lyrics_action_is_error(false);
-                            w.set_lyrics_action_sticky(false);
-                            w.set_lyrics_action_status(
-                                if count == 0 {
-                                    format!("“{title}” is complete — nothing missing on the release.")
-                                } else {
-                                    format!("“{title}” is missing {count} track(s) from the release.")
-                                }
-                                .into(),
-                            );
                         });
                     }
                     Err(error) => {
@@ -2377,15 +2545,135 @@ pub(crate) fn wire_album_and_artist_views(
         });
     }
     {
+        // Cycle to the next-ranked MusicBrainz edition for the album in the
+        // dialog and recompute the missing list against it.
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        window.on_missing_tracks_next_edition(move || {
+            let Some(w) = weak.upgrade() else { return };
+            let (album_name, editions, next_index) = {
+                let Ok(mut guard) = state.lock() else { return };
+                if guard.missing_tracks_editions.len() <= 1 {
+                    return;
+                }
+                let Some(album) = guard.missing_tracks_album.clone() else {
+                    return;
+                };
+                let next =
+                    (guard.missing_tracks_edition_index + 1) % guard.missing_tracks_editions.len();
+                guard.missing_tracks_edition_index = next;
+                (album, guard.missing_tracks_editions.clone(), next)
+            };
+            let Some(summary) = editions.get(next_index).cloned() else {
+                return;
+            };
+            let local_tracks: Vec<Track> = state
+                .lock()
+                .map(|guard| {
+                    guard
+                        .all_tracks
+                        .iter()
+                        .filter(|t| t.album == album_name)
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            if local_tracks.is_empty() {
+                return;
+            }
+            w.set_missing_tracks_running(true);
+            w.set_missing_tracks_finished(false);
+            w.set_missing_tracks_progress(1.0);
+            w.set_missing_tracks_progress_text(
+                format!("Edition {} of {}", next_index + 1, editions.len()).into(),
+            );
+            w.set_missing_tracks_phase_text("Loading edition…".into());
+            w.set_missing_tracks_current_album(summary.display_text().into());
+            w.set_missing_tracks_logs(ModelRc::new(VecModel::from(vec![crate::BatchLogEntry {
+                timestamp: current_timestamp().into(),
+                track_title: album_name.clone().into(),
+                track_artist: summary.artist.clone().into(),
+                details: format!("Fetching edition {} of {}", next_index + 1, editions.len())
+                    .into(),
+                action_text: "".into(),
+                badge_text: "SCAN".into(),
+                badge_type: "scan".into(),
+                audio_path: "".into(),
+            }])));
+            let weak_bg = weak.clone();
+            let state_bg = Arc::clone(&state);
+            std::thread::spawn(move || {
+                let result = (|| -> Result<AlbumMissingResult, String> {
+                    let context = release_lookup_context(&local_tracks);
+                    let release = lyrics_core::fetch_musicbrainz_release(&summary.id)?;
+                    Ok(album_missing_result(
+                        &album_name,
+                        &release,
+                        &context.locals,
+                        editions,
+                        next_index,
+                    ))
+                })();
+                match result {
+                    Ok(result) => {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let Some(w) = weak_bg.upgrade() else { return };
+                            publish_album_missing_result(&w, &state_bg, result);
+                        });
+                    }
+                    Err(error) => {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            let Some(w) = weak_bg.upgrade() else { return };
+                            w.set_missing_tracks_running(false);
+                            w.set_missing_tracks_finished(true);
+                            let empty_logs: Vec<crate::BatchLogEntry> = Vec::new();
+                            w.set_missing_tracks_logs(ModelRc::new(VecModel::from(empty_logs)));
+                            w.set_missing_tracks_phase_text(
+                                format!("Could not load edition: {error}").into(),
+                            );
+                        });
+                    }
+                }
+            });
+        });
+    }
+    {
+        // Clicking a missing-track row opens a YouTube search for it.
+        let weak = window.as_weak();
+        window.on_missing_tracks_search_row(move |index| {
+            let Some(w) = weak.upgrade() else { return };
+            let queries = w.get_missing_tracks_row_queries();
+            let Some(query) = queries.row_data(index as usize) else {
+                return;
+            };
+            let query = query.trim().to_string();
+            if query.is_empty() {
+                return;
+            }
+            let url = format!(
+                "https://www.youtube.com/results?search_query={}",
+                percent_encode_query(&query)
+            );
+            if let Err(error) = crate::settings_wiring::open_in_browser(&url) {
+                w.set_lyrics_action_is_error(true);
+                w.set_lyrics_action_sticky(true);
+                w.set_lyrics_action_status(format!("Could not open browser: {error}").into());
+            }
+        });
+    }
+    {
         let weak = window.as_weak();
         let state = Arc::clone(app_state);
         window.on_missing_tracks_close(move || {
             // Closing while a scan runs cancels it; the worker still posts its
             // final state, which is harmless once the dialog is hidden.
-            if let Ok(guard) = state.lock() {
+            if let Ok(mut guard) = state.lock() {
                 if let Some(flag) = guard.missing_tracks_cancel.as_ref() {
                     flag.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
+                guard.missing_tracks_editions.clear();
+                guard.missing_tracks_edition_index = 0;
+                guard.missing_tracks_album = None;
             }
             if let Some(w) = weak.upgrade() {
                 w.set_missing_tracks_open(false);
@@ -2431,6 +2719,9 @@ pub(crate) fn wire_album_and_artist_views(
             let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
             if let Ok(mut guard) = state.lock() {
                 guard.missing_tracks_cancel = Some(Arc::clone(&cancel));
+                guard.missing_tracks_editions.clear();
+                guard.missing_tracks_edition_index = 0;
+                guard.missing_tracks_album = None;
             }
             let total = groups.len();
             w.set_missing_tracks_title("Missing tracks — whole library".into());
@@ -2441,8 +2732,11 @@ pub(crate) fn wire_album_and_artist_views(
             w.set_missing_tracks_progress_text(format!("0 / {total} albums").into());
             w.set_missing_tracks_phase_text("Starting MusicBrainz lookup…".into());
             w.set_missing_tracks_current_album("".into());
+            w.set_missing_tracks_edition_label("".into());
+            w.set_missing_tracks_can_cycle(false);
             w.set_missing_tracks_logs(ModelRc::new(VecModel::from(Vec::<crate::BatchLogEntry>::new())));
             w.set_missing_tracks_rows(ModelRc::new(VecModel::from(Vec::<crate::ActionListRow>::new())));
+            w.set_missing_tracks_row_queries(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
             w.set_missing_tracks_running(true);
             w.set_missing_tracks_finished(false);
             w.set_missing_tracks_open(true);
@@ -2455,6 +2749,7 @@ pub(crate) fn wire_album_and_artist_views(
             let state_bg = Arc::clone(&state);
             std::thread::spawn(move || {
                 let mut rows: Vec<crate::ActionListRow> = Vec::new();
+                let mut row_queries: Vec<String> = Vec::new();
                 let mut logs: Vec<crate::BatchLogEntry> = Vec::new();
                 let mut albums_with_missing = 0usize;
                 let mut albums_checked = 0usize;
@@ -2515,7 +2810,7 @@ pub(crate) fn wire_album_and_artist_views(
                             false
                         },
                     ) {
-                        Ok(release) => release,
+                        Ok(chosen) => chosen.release,
                         Err(error) => {
                             if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                                 stopped = true;
@@ -2585,11 +2880,17 @@ pub(crate) fn wire_album_and_artist_views(
                             )
                             .into(),
                         });
+                        row_queries.push(String::new());
                         for track in &missing {
                             rows.push(crate::ActionListRow {
                                 title: format!("    {}", track.display_title()).into(),
                                 subtitle: format!("    {}", track.display_detail()).into(),
                             });
+                            row_queries.push(
+                                format!("{} {}", track.title, track.artist)
+                                    .trim()
+                                    .to_string(),
+                            );
                         }
                     }
                     let _ = slint::invoke_from_event_loop({
@@ -2633,6 +2934,9 @@ pub(crate) fn wire_album_and_artist_views(
                         format!("Done — {albums_with_missing} album(s) incomplete, {missing_total} song(s) missing.")
                     }.into());
                     w.set_missing_tracks_rows(ModelRc::new(VecModel::from(rows)));
+                    let row_queries: Vec<SharedString> =
+                        row_queries.into_iter().map(SharedString::from).collect();
+                    w.set_missing_tracks_row_queries(ModelRc::new(VecModel::from(row_queries)));
                     w.set_missing_tracks_running(false);
                     w.set_missing_tracks_finished(true);
                 });
@@ -3373,5 +3677,64 @@ pub(crate) mod tests {
         assert_eq!(artists[0].name, "The Beatles");
         assert_eq!(artists[0].track_count, 1);
         assert_eq!(artists[0].album_count, 1);
+    }
+
+    #[test]
+    fn percent_encode_query_escapes_search_terms() {
+        assert_eq!(percent_encode_query("2 Am"), "2+Am");
+        assert_eq!(percent_encode_query("AC/DC & Co"), "AC%2FDC+%26+Co");
+        assert_eq!(percent_encode_query("café"), "caf%C3%A9");
+    }
+
+    #[test]
+    fn missing_tracks_rows_lists_missing_then_matched() {
+        let release = lyrics_core::MusicBrainzRelease {
+            summary: lyrics_core::MusicBrainzReleaseSummary {
+                id: "rel-1".to_string(),
+                title: "Example Album".to_string(),
+                artist: "Example Artist".to_string(),
+                ..Default::default()
+            },
+            tracks: vec![
+                lyrics_core::MusicBrainzReleaseTrack {
+                    disc_number: 1,
+                    disc_total: 1,
+                    position: 1,
+                    number: "1".to_string(),
+                    title: "First Song".to_string(),
+                    artist: "Example Artist".to_string(),
+                    ..Default::default()
+                },
+                lyrics_core::MusicBrainzReleaseTrack {
+                    disc_number: 1,
+                    disc_total: 1,
+                    position: 2,
+                    number: "2".to_string(),
+                    title: "Second Song".to_string(),
+                    artist: "Example Artist".to_string(),
+                    ..Default::default()
+                },
+            ],
+        };
+        let locals = vec![lyrics_core::MusicBrainzReleaseLocalTrack {
+            path: "/music/01 - First Song.mp3".to_string(),
+            title: "First Song".to_string(),
+            artist: "Example Artist".to_string(),
+            album: "Example Album".to_string(),
+            duration_secs: Some(200.0),
+            track_number: Some(1),
+            disc_number: Some(1),
+            ..Default::default()
+        }];
+        let (rows, queries, missing_count) = missing_tracks_rows(&release, &locals);
+        assert_eq!(missing_count, 1);
+        assert_eq!(rows[0].title.as_str(), "2 · Second Song");
+        assert_eq!(queries[0], "Second Song Example Artist");
+        assert!(rows
+            .iter()
+            .any(|row| row.title.as_str() == "Matched local tracks (1)"));
+        assert!(rows.iter().any(|row| row.title.as_str() == "✓ First Song"));
+        assert_eq!(queries.len(), rows.len());
+        assert_eq!(queries[1], "");
     }
 }

@@ -1081,10 +1081,15 @@ export component MainWindow inherits Window {
     in-out property <string> missing-tracks-current-album: "";
     in-out property <string> missing-tracks-title: "Missing tracks";
     in-out property <string> missing-tracks-subtitle: "";
+    in-out property <string> missing-tracks-edition-label: "";
+    in-out property <bool> missing-tracks-can-cycle: false;
     in-out property <[BatchLogEntry]> missing-tracks-logs: [];
     in-out property <[ActionListRow]> missing-tracks-rows: [];
+    in-out property <[string]> missing-tracks-row-queries: [];
     callback missing-tracks-stop();
     callback missing-tracks-close();
+    callback missing-tracks-next-edition();
+    callback missing-tracks-search-row(int);
 
     in-out property <bool> playlist-import-open: false;
     in-out property <[ActionListRow]> playlist-import-rows: [];
@@ -2132,11 +2137,16 @@ export component MainWindow inherits Window {
         current-album: root.missing-tracks-current-album;
         title: root.missing-tracks-title;
         subtitle: root.missing-tracks-subtitle;
+        edition-label: root.missing-tracks-edition-label;
+        can-cycle: root.missing-tracks-can-cycle;
         logs: root.missing-tracks-logs;
         rows: root.missing-tracks-rows;
+        row-queries: root.missing-tracks-row-queries;
 
         stop => { root.missing-tracks-stop(); }
         close => { root.missing-tracks-close(); }
+        next-edition => { root.missing-tracks-next-edition(); }
+        search-row(idx) => { root.missing-tracks-search-row(idx); }
     }
 
     if root.playlist-import-open: ActionListDialog {
