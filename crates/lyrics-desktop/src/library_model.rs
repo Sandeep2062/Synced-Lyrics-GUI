@@ -1969,6 +1969,147 @@ pub(crate) fn wire_search_and_filters(
     }
 }
 
+/// Local album data used to pick the right MusicBrainz release: the files
+/// themselves, the album year when tagged, and the release id embedded in the
+/// tags (Picard writes one) when the files carry it.
+struct ReleaseLookupContext {
+    locals: Vec<lyrics_core::MusicBrainzReleaseLocalTrack>,
+    year: Option<u32>,
+    release_id: Option<String>,
+}
+
+fn release_lookup_context(tracks: &[Track]) -> ReleaseLookupContext {
+    let mut year: Option<u32> = None;
+    let mut release_ids: BTreeMap<String, usize> = BTreeMap::new();
+    let locals = tracks
+        .iter()
+        .map(|track| {
+            let tags = lyrics_core::read_tags(&track.audio_path).unwrap_or_default();
+            if year.is_none() {
+                year = tags.year.filter(|y| *y > 0);
+            }
+            let release_id = tags.musicbrainz_release_id.trim();
+            if !release_id.is_empty() {
+                *release_ids.entry(release_id.to_string()).or_insert(0) += 1;
+            }
+            lyrics_core::MusicBrainzReleaseLocalTrack {
+                path: track.audio_path.clone(),
+                title: if tags.title.trim().is_empty() {
+                    track.title.clone()
+                } else {
+                    tags.title.clone()
+                },
+                artist: if tags.artist.trim().is_empty() {
+                    track.artist.clone()
+                } else {
+                    tags.artist.clone()
+                },
+                album: if tags.album.trim().is_empty() {
+                    track.album.clone()
+                } else {
+                    tags.album.clone()
+                },
+                duration_secs: track.duration_seconds,
+                track_number: tags.track_number,
+                disc_number: tags.disc_number,
+            }
+        })
+        .collect();
+    let release_id = release_ids
+        .into_iter()
+        .max_by_key(|(_, count)| *count)
+        .map(|(id, _)| id);
+    ReleaseLookupContext {
+        locals,
+        year,
+        release_id,
+    }
+}
+
+fn matched_local_count(
+    release: &lyrics_core::MusicBrainzRelease,
+    locals: &[lyrics_core::MusicBrainzReleaseLocalTrack],
+) -> usize {
+    lyrics_core::plan_musicbrainz_release(release, locals)
+        .iter()
+        .filter(|entry| entry.release_track_index.is_some())
+        .count()
+}
+
+/// Fetch the MusicBrainz release that best fits a local album.
+///
+/// The release id embedded in the files' tags wins when present; otherwise the
+/// search hits are ranked by title, artist, track count, official status and
+/// year, and the best one is fetched. If that release matches none of the
+/// local tracks, the next-ranked hit is tried before falling back to it.
+/// `throttle` runs before every fetch and returns `true` when the caller
+/// cancelled (MusicBrainz allows one request per second).
+fn fetch_best_album_release(
+    artist: &str,
+    album: &str,
+    context: &ReleaseLookupContext,
+    throttle: &mut dyn FnMut() -> bool,
+) -> Result<lyrics_core::MusicBrainzRelease, String> {
+    if let Some(id) = context.release_id.as_deref() {
+        if let Ok(release) = lyrics_core::fetch_musicbrainz_release(id) {
+            return Ok(release);
+        }
+    }
+    let summaries = lyrics_core::search_musicbrainz_releases(artist, album)?;
+    if summaries.is_empty() {
+        return Err(format!(
+            "No MusicBrainz release found for “{artist} — {album}”."
+        ));
+    }
+    let ranked = lyrics_core::rank_musicbrainz_releases(
+        &summaries,
+        artist,
+        album,
+        context.locals.len(),
+        context.year,
+    );
+    let mut fallback: Option<lyrics_core::MusicBrainzRelease> = None;
+    let mut last_error: Option<String> = None;
+    for index in ranked.iter().take(2) {
+        if throttle() {
+            break;
+        }
+        let Some(summary) = summaries.get(*index) else {
+            continue;
+        };
+        match lyrics_core::fetch_musicbrainz_release(&summary.id) {
+            Ok(release) => {
+                if matched_local_count(&release, &context.locals) > 0 {
+                    return Ok(release);
+                }
+                if fallback.is_none() {
+                    fallback = Some(release);
+                }
+            }
+            Err(error) => last_error = Some(error),
+        }
+    }
+    fallback.ok_or_else(|| {
+        last_error
+            .unwrap_or_else(|| format!("No MusicBrainz release found for “{artist} — {album}”."))
+    })
+}
+
+fn most_common_artist(tracks: &[Track]) -> String {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for track in tracks {
+        let artist = track.artist.trim();
+        if !artist.is_empty() {
+            *counts.entry(artist).or_insert(0) += 1;
+        }
+    }
+    counts
+        .into_iter()
+        .max_by_key(|(_, count)| *count)
+        .map(|(artist, _)| artist.to_string())
+        .unwrap_or_default()
+}
+
 pub(crate) fn wire_album_and_artist_views(
     window: &MainWindow,
     app_state: &Arc<Mutex<AppState>>,
@@ -2159,41 +2300,17 @@ pub(crate) fn wire_album_and_artist_views(
             let weak_bg = weak.clone();
             std::thread::spawn(move || {
                 let result = (|| -> Result<(String, String, Vec<lyrics_core::MissingReleaseTrack>), String> {
-                    let summaries = lyrics_core::search_musicbrainz_releases(&artist_name, &album_name)?;
-                    let Some(first) = summaries.first() else {
-                        return Err(format!(
-                            "No MusicBrainz release found for “{artist_name} — {album_name}”."
-                        ));
-                    };
-                    let release = lyrics_core::fetch_musicbrainz_release(&first.id)?;
-                    let locals: Vec<lyrics_core::MusicBrainzReleaseLocalTrack> = local_tracks
-                        .iter()
-                        .map(|track| {
-                            let tags = lyrics_core::read_tags(&track.audio_path).unwrap_or_default();
-                            lyrics_core::MusicBrainzReleaseLocalTrack {
-                                path: track.audio_path.clone(),
-                                title: if tags.title.trim().is_empty() {
-                                    track.title.clone()
-                                } else {
-                                    tags.title.clone()
-                                },
-                                artist: if tags.artist.trim().is_empty() {
-                                    track.artist.clone()
-                                } else {
-                                    tags.artist.clone()
-                                },
-                                album: if tags.album.trim().is_empty() {
-                                    track.album.clone()
-                                } else {
-                                    tags.album.clone()
-                                },
-                                duration_secs: track.duration_seconds,
-                                track_number: tags.track_number,
-                                disc_number: tags.disc_number,
-                            }
-                        })
-                        .collect();
-                    let missing = lyrics_core::missing_release_tracks(&release, &locals);
+                    let context = release_lookup_context(&local_tracks);
+                    let release = fetch_best_album_release(
+                        &artist_name,
+                        &album_name,
+                        &context,
+                        &mut || {
+                            std::thread::sleep(std::time::Duration::from_millis(1100));
+                            false
+                        },
+                    )?;
+                    let missing = lyrics_core::missing_release_tracks(&release, &context.locals);
                     let subtitle = format!(
                         "{} · {} local track(s) · {} missing of {} on the release",
                         release.summary.display_text(),
@@ -2286,17 +2403,22 @@ pub(crate) fn wire_album_and_artist_views(
             let Some(w) = weak.upgrade() else { return };
             let mut groups: Vec<(String, String, Vec<Track>)> = Vec::new();
             if let Ok(guard) = state.lock() {
-                let mut by_album: BTreeMap<String, (String, Vec<Track>)> = BTreeMap::new();
+                let mut by_album: BTreeMap<String, Vec<Track>> = BTreeMap::new();
                 for track in &guard.all_tracks {
-                    let entry = by_album
+                    if track.album.trim().is_empty() {
+                        continue;
+                    }
+                    by_album
                         .entry(track.album.clone())
-                        .or_insert_with(|| (track.artist.clone(), Vec::new()));
-                    entry.1.push(track.clone());
+                        .or_default()
+                        .push(track.clone());
                 }
                 groups = by_album
                     .into_iter()
-                    .filter(|(album, _)| !album.trim().is_empty())
-                    .map(|(album, (artist, tracks))| (album, artist, tracks))
+                    .map(|(album, tracks)| {
+                        let artist = most_common_artist(&tracks);
+                        (album, artist, tracks)
+                    })
                     .collect();
             }
             if groups.is_empty() {
@@ -2376,80 +2498,44 @@ pub(crate) fn wire_album_and_artist_views(
                             }
                         }
                     });
-                    let summaries =
-                        match lyrics_core::search_musicbrainz_releases(artist, album) {
-                            Ok(list) => list,
-                            Err(_) => {
-                                albums_not_found += 1;
-                                logs.push(crate::BatchLogEntry {
-                                    timestamp: current_timestamp().into(),
-                                    track_title: album.clone().into(),
-                                    track_artist: artist.clone().into(),
-                                    details: "MusicBrainz search failed".into(),
-                                    action_text: "".into(),
-                                    badge_text: "ERROR".into(),
-                                    badge_type: "error".into(),
-                                    audio_path: "".into(),
-                                });
-                                let _ = slint::invoke_from_event_loop({
-                                    let weak = weak_bg.clone();
-                                    let logs = logs.clone();
-                                    move || {
-                                        if let Some(w) = weak.upgrade() {
-                                            w.set_missing_tracks_logs(ModelRc::new(VecModel::from(logs)));
-                                        }
-                                    }
-                                });
-                                continue;
-                            }
-                        };
-                    let Some(first) = summaries.first() else {
-                        albums_not_found += 1;
-                        logs.push(crate::BatchLogEntry {
-                            timestamp: current_timestamp().into(),
-                            track_title: album.clone().into(),
-                            track_artist: artist.clone().into(),
-                            details: "No MusicBrainz release found".into(),
-                            action_text: "".into(),
-                            badge_text: "NOT FOUND".into(),
-                            badge_type: "missing".into(),
-                            audio_path: "".into(),
-                        });
-                        let _ = slint::invoke_from_event_loop({
-                            let weak = weak_bg.clone();
-                            let logs = logs.clone();
-                            move || {
-                                if let Some(w) = weak.upgrade() {
-                                    w.set_missing_tracks_logs(ModelRc::new(VecModel::from(logs)));
+                    let context = release_lookup_context(tracks);
+                    let release = match fetch_best_album_release(
+                        artist,
+                        album,
+                        &context,
+                        &mut || {
+                            let mut waited = 0u64;
+                            while waited < 1100 {
+                                if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                                    return true;
                                 }
+                                std::thread::sleep(std::time::Duration::from_millis(50));
+                                waited += 50;
                             }
-                        });
-                        continue;
-                    };
-                    let mut waited = 0u64;
-                    while waited < 1100 {
-                        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-                            stopped = true;
-                            break;
-                        }
-                        std::thread::sleep(std::time::Duration::from_millis(50));
-                        waited += 50;
-                    }
-                    if stopped {
-                        break;
-                    }
-                    let release = match lyrics_core::fetch_musicbrainz_release(&first.id) {
+                            false
+                        },
+                    ) {
                         Ok(release) => release,
-                        Err(_) => {
+                        Err(error) => {
+                            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                                stopped = true;
+                                break;
+                            }
                             albums_not_found += 1;
+                            let (badge_text, badge_type) =
+                                if error.starts_with("No MusicBrainz release found") {
+                                    ("NOT FOUND", "missing")
+                                } else {
+                                    ("ERROR", "error")
+                                };
                             logs.push(crate::BatchLogEntry {
                                 timestamp: current_timestamp().into(),
                                 track_title: album.clone().into(),
                                 track_artist: artist.clone().into(),
-                                details: "MusicBrainz release fetch failed".into(),
+                                details: error.into(),
                                 action_text: "".into(),
-                                badge_text: "ERROR".into(),
-                                badge_type: "error".into(),
+                                badge_text: badge_text.into(),
+                                badge_type: badge_type.into(),
                                 audio_path: "".into(),
                             });
                             let _ = slint::invoke_from_event_loop({
@@ -2464,35 +2550,8 @@ pub(crate) fn wire_album_and_artist_views(
                             continue;
                         }
                     };
-                    let locals: Vec<lyrics_core::MusicBrainzReleaseLocalTrack> = tracks
-                        .iter()
-                        .map(|track| {
-                            let tags = lyrics_core::read_tags(&track.audio_path).unwrap_or_default();
-                            lyrics_core::MusicBrainzReleaseLocalTrack {
-                                path: track.audio_path.clone(),
-                                title: if tags.title.trim().is_empty() {
-                                    track.title.clone()
-                                } else {
-                                    tags.title.clone()
-                                },
-                                artist: if tags.artist.trim().is_empty() {
-                                    track.artist.clone()
-                                } else {
-                                    tags.artist.clone()
-                                },
-                                album: if tags.album.trim().is_empty() {
-                                    track.album.clone()
-                                } else {
-                                    tags.album.clone()
-                                },
-                                duration_secs: track.duration_seconds,
-                                track_number: tags.track_number,
-                                disc_number: tags.disc_number,
-                            }
-                        })
-                        .collect();
                     albums_checked += 1;
-                    let missing = lyrics_core::missing_release_tracks(&release, &locals);
+                    let missing = lyrics_core::missing_release_tracks(&release, &context.locals);
                     if missing.is_empty() {
                         logs.push(crate::BatchLogEntry {
                             timestamp: current_timestamp().into(),

@@ -1940,6 +1940,79 @@ impl MissingReleaseTrack {
     }
 }
 
+/// Score how well a MusicBrainz release summary fits a local album.
+///
+/// MusicBrainz returns search hits in its own relevance order, which often
+/// puts deluxe, compilation or single editions first. Scoring the title,
+/// artist, track count, official status and year picks the edition that
+/// actually matches the local files.
+pub fn score_musicbrainz_release(
+    summary: &MusicBrainzReleaseSummary,
+    artist: &str,
+    album: &str,
+    local_track_count: usize,
+    local_year: Option<u32>,
+) -> f64 {
+    let mut score = crate::matching::similarity(album, &summary.title) * 0.35;
+    if !artist.trim().is_empty() && !summary.artist.trim().is_empty() {
+        score += crate::matching::similarity(artist, &summary.artist) * 0.15;
+    } else {
+        score += 0.075;
+    }
+    score += match summary.track_count {
+        Some(count) if local_track_count > 0 => {
+            match (count as i64 - local_track_count as i64).unsigned_abs() {
+                0 => 0.30,
+                1 => 0.18,
+                2 => 0.09,
+                _ => 0.0,
+            }
+        }
+        _ => 0.15,
+    };
+    let status = summary.status.trim();
+    score += if status.is_empty() {
+        0.05
+    } else if status.eq_ignore_ascii_case("official") {
+        0.10
+    } else {
+        0.0
+    };
+    score += match (local_year, summary.year) {
+        (Some(local), Some(release)) if local == release => 0.10,
+        (Some(_), Some(_)) => 0.0,
+        _ => 0.05,
+    };
+    score
+}
+
+/// Rank MusicBrainz release summaries best-first for a local album.
+/// Ties keep MusicBrainz's own order.
+pub fn rank_musicbrainz_releases(
+    summaries: &[MusicBrainzReleaseSummary],
+    artist: &str,
+    album: &str,
+    local_track_count: usize,
+    local_year: Option<u32>,
+) -> Vec<usize> {
+    let mut scored: Vec<(usize, f64)> = summaries
+        .iter()
+        .enumerate()
+        .map(|(index, summary)| {
+            (
+                index,
+                score_musicbrainz_release(summary, artist, album, local_track_count, local_year),
+            )
+        })
+        .collect();
+    scored.sort_by(|a, b| {
+        b.1.partial_cmp(&a.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.0.cmp(&b.0))
+    });
+    scored.into_iter().map(|(index, _)| index).collect()
+}
+
 /// Release tracks that no local file confidently matched, in release order.
 /// Uses the same greedy pairing as [`plan_musicbrainz_release`], so a track
 /// only counts as missing when nothing in `locals` claimed it.
@@ -3573,5 +3646,136 @@ mod tests {
             locals[1].clone(),
         ];
         assert!(missing_release_tracks(&release, &complete_locals).is_empty());
+    }
+
+    fn release_summary(
+        id: &str,
+        title: &str,
+        artist: &str,
+        track_count: u32,
+        status: &str,
+        year: u32,
+    ) -> MusicBrainzReleaseSummary {
+        MusicBrainzReleaseSummary {
+            id: id.to_string(),
+            title: title.to_string(),
+            artist: artist.to_string(),
+            track_count: Some(track_count),
+            status: status.to_string(),
+            year: Some(year),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn rank_musicbrainz_releases_prefers_the_matching_edition() {
+        let summaries = vec![
+            release_summary(
+                "deluxe",
+                "Example Album (Deluxe Edition)",
+                "Example Artist",
+                20,
+                "Official",
+                2020,
+            ),
+            release_summary(
+                "standard",
+                "Example Album",
+                "Example Artist",
+                12,
+                "Official",
+                2020,
+            ),
+            release_summary(
+                "single",
+                "Example Album",
+                "Example Artist",
+                2,
+                "Official",
+                2020,
+            ),
+        ];
+        let ranked = rank_musicbrainz_releases(
+            &summaries,
+            "Example Artist",
+            "Example Album",
+            12,
+            Some(2020),
+        );
+        assert_eq!(
+            ranked.first(),
+            Some(&1),
+            "the 12-track official album beats the deluxe and single editions"
+        );
+        assert_eq!(ranked.last(), Some(&2), "the 2-track single ranks last");
+    }
+
+    #[test]
+    fn rank_musicbrainz_releases_prefers_official_and_matching_year() {
+        let summaries = vec![
+            release_summary(
+                "bootleg",
+                "Example Album",
+                "Example Artist",
+                12,
+                "Bootleg",
+                2015,
+            ),
+            release_summary(
+                "official",
+                "Example Album",
+                "Example Artist",
+                12,
+                "Official",
+                2020,
+            ),
+        ];
+        let ranked = rank_musicbrainz_releases(
+            &summaries,
+            "Example Artist",
+            "Example Album",
+            12,
+            Some(2020),
+        );
+        assert_eq!(ranked, vec![1, 0]);
+    }
+
+    #[test]
+    fn rank_musicbrainz_releases_prefers_matching_artist_and_title() {
+        let summaries = vec![
+            release_summary(
+                "tribute",
+                "Example Album",
+                "Tribute Band",
+                12,
+                "Official",
+                2020,
+            ),
+            release_summary(
+                "right",
+                "Example Album",
+                "Example Artist",
+                12,
+                "Official",
+                2020,
+            ),
+            release_summary(
+                "other",
+                "Different Album",
+                "Example Artist",
+                5,
+                "Official",
+                1999,
+            ),
+        ];
+        let ranked = rank_musicbrainz_releases(
+            &summaries,
+            "Example Artist",
+            "Example Album",
+            12,
+            Some(2020),
+        );
+        assert_eq!(ranked.first(), Some(&1));
+        assert_eq!(ranked.last(), Some(&2));
     }
 }
