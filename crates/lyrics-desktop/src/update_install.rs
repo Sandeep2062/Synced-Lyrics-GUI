@@ -422,7 +422,9 @@ fn replace_executable(archive: &Path, exe: &Path) -> Result<(), String> {
 fn cleanup_old_versions(exe: &Path) {
     let Some(dir) = exe.parent() else { return };
     let _ = fs::remove_file(exe.with_extension("old"));
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_file() {
@@ -431,11 +433,8 @@ fn cleanup_old_versions(exe: &Path) {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let is_old = name.ends_with(".old")
-            || name.contains(".bak-")
-            || name.ends_with(".bak");
-        let is_ours = name.starts_with("synced-lyrics")
-            || name.starts_with("lyrics-desktop");
+        let is_old = name.ends_with(".old") || name.contains(".bak-") || name.ends_with(".bak");
+        let is_ours = name.starts_with("synced-lyrics") || name.starts_with("lyrics-desktop");
         if is_old && is_ours {
             let _ = fs::remove_file(&path);
         }
@@ -636,10 +635,8 @@ mod tests {
 
     #[test]
     fn cleanup_old_versions_removes_stale_copies_only() {
-        let dir = std::env::temp_dir().join(format!(
-            "synced-lyrics-cleanup-test-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("synced-lyrics-cleanup-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("synced-lyrics");
