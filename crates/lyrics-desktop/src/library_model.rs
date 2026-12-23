@@ -2053,39 +2053,23 @@ struct ChosenRelease {
     release: lyrics_core::MusicBrainzRelease,
     candidates: Vec<lyrics_core::MusicBrainzReleaseSummary>,
     candidate_index: usize,
+    musicbrainz_failed: bool,
 }
 
-/// Fetch the MusicBrainz release that best fits a local album.
-///
-/// The release id embedded in the files' tags wins when present; otherwise the
-/// search hits are ranked by title, artist, track count, official status and
-/// year, and the best one is fetched. If that release matches none of the
-/// local tracks, the next-ranked hit is tried before falling back to it.
-/// `throttle` runs before every fetch and returns `true` when the caller
-/// cancelled (MusicBrainz allows one request per second).
-fn fetch_best_album_release(
+/// Try one fallback catalog (Deezer or iTunes): rank its album hits, fetch
+/// the best one, and return it when it matches at least one local track.
+fn fetch_fallback_album_release(
+    summaries: &[lyrics_core::MusicBrainzReleaseSummary],
     artist: &str,
     album: &str,
     context: &ReleaseLookupContext,
-    throttle: &mut dyn FnMut() -> bool,
-) -> Result<ChosenRelease, String> {
-    if let Some(id) = context.release_id.as_deref() {
-        if let Ok(release) = lyrics_core::fetch_musicbrainz_release(id) {
-            return Ok(ChosenRelease {
-                release,
-                candidates: Vec::new(),
-                candidate_index: 0,
-            });
-        }
-    }
-    let summaries = lyrics_core::search_musicbrainz_releases(artist, album)?;
+    throttle: &mut dyn FnMut(u64) -> bool,
+) -> Option<ChosenRelease> {
     if summaries.is_empty() {
-        return Err(format!(
-            "No MusicBrainz release found for “{artist} — {album}”."
-        ));
+        return None;
     }
     let ranked = lyrics_core::rank_musicbrainz_releases(
-        &summaries,
+        summaries,
         artist,
         album,
         context.locals.len(),
@@ -2095,40 +2079,163 @@ fn fetch_best_album_release(
         .iter()
         .filter_map(|index| summaries.get(*index).cloned())
         .collect();
-    let mut fallback: Option<(usize, lyrics_core::MusicBrainzRelease)> = None;
-    let mut last_error: Option<String> = None;
+    let mut fallback: Option<ChosenRelease> = None;
     for (attempt, index) in ranked.iter().take(2).enumerate() {
-        if throttle() {
+        if throttle(150) {
             break;
         }
         let Some(summary) = summaries.get(*index) else {
             continue;
         };
-        match lyrics_core::fetch_musicbrainz_release(&summary.id) {
-            Ok(release) => {
-                if matched_local_count(&release, &context.locals) > 0 {
-                    return Ok(ChosenRelease {
-                        release,
-                        candidates,
-                        candidate_index: attempt,
-                    });
-                }
-                if fallback.is_none() {
-                    fallback = Some((attempt, release));
-                }
-            }
-            Err(error) => last_error = Some(error),
+        let Ok(release) = lyrics_core::fetch_album_release(&summary.id) else {
+            continue;
+        };
+        if matched_local_count(&release, &context.locals) > 0 {
+            return Some(ChosenRelease {
+                release,
+                candidates,
+                candidate_index: attempt,
+                musicbrainz_failed: false,
+            });
+        }
+        if fallback.is_none() {
+            fallback = Some(ChosenRelease {
+                release,
+                candidates: candidates.clone(),
+                candidate_index: attempt,
+                musicbrainz_failed: false,
+            });
         }
     }
-    match fallback {
-        Some((candidate_index, release)) => Ok(ChosenRelease {
-            release,
-            candidates,
-            candidate_index,
-        }),
-        None => Err(last_error
-            .unwrap_or_else(|| format!("No MusicBrainz release found for “{artist} — {album}”."))),
+    fallback
+}
+
+/// Fetch the release that best fits a local album.
+///
+/// The release id embedded in the files' tags wins when present; otherwise
+/// MusicBrainz search hits are ranked by title, artist, track count, official
+/// status and year, and the best one is fetched. If that release matches none
+/// of the local tracks, the next-ranked hit is tried. When MusicBrainz is
+/// unavailable or has no release, Deezer and then iTunes are tried as
+/// fallbacks. `throttle` waits the requested milliseconds before each request
+/// and returns `true` when the caller cancelled.
+fn fetch_best_album_release(
+    artist: &str,
+    album: &str,
+    context: &ReleaseLookupContext,
+    allow_musicbrainz: bool,
+    throttle: &mut dyn FnMut(u64) -> bool,
+) -> Result<ChosenRelease, String> {
+    let mut musicbrainz_failed = !allow_musicbrainz;
+    let mut musicbrainz_error: Option<String> = None;
+    let mut musicbrainz_fallback: Option<ChosenRelease> = None;
+    if allow_musicbrainz {
+        if let Some(id) = context.release_id.as_deref() {
+            match lyrics_core::fetch_musicbrainz_release(id) {
+                Ok(release) => {
+                    return Ok(ChosenRelease {
+                        release,
+                        candidates: Vec::new(),
+                        candidate_index: 0,
+                        musicbrainz_failed: false,
+                    });
+                }
+                Err(error) => {
+                    musicbrainz_failed = true;
+                    musicbrainz_error = Some(error);
+                }
+            }
+        }
+        if !musicbrainz_failed {
+            match lyrics_core::search_musicbrainz_releases(artist, album) {
+                Ok(summaries) if !summaries.is_empty() => {
+                    let ranked = lyrics_core::rank_musicbrainz_releases(
+                        &summaries,
+                        artist,
+                        album,
+                        context.locals.len(),
+                        context.year,
+                    );
+                    let candidates: Vec<lyrics_core::MusicBrainzReleaseSummary> = ranked
+                        .iter()
+                        .filter_map(|index| summaries.get(*index).cloned())
+                        .collect();
+                    let mut fallback: Option<(usize, lyrics_core::MusicBrainzRelease)> = None;
+                    let mut last_error: Option<String> = None;
+                    for (attempt, index) in ranked.iter().take(2).enumerate() {
+                        if throttle(1100) {
+                            break;
+                        }
+                        let Some(summary) = summaries.get(*index) else {
+                            continue;
+                        };
+                        match lyrics_core::fetch_musicbrainz_release(&summary.id) {
+                            Ok(release) => {
+                                if matched_local_count(&release, &context.locals) > 0 {
+                                    return Ok(ChosenRelease {
+                                        release,
+                                        candidates,
+                                        candidate_index: attempt,
+                                        musicbrainz_failed: false,
+                                    });
+                                }
+                                if fallback.is_none() {
+                                    fallback = Some((attempt, release));
+                                }
+                            }
+                            Err(error) => last_error = Some(error),
+                        }
+                    }
+                    if let Some((candidate_index, release)) = fallback {
+                        musicbrainz_fallback = Some(ChosenRelease {
+                            release,
+                            candidates,
+                            candidate_index,
+                            musicbrainz_failed: false,
+                        });
+                    } else if let Some(error) = last_error {
+                        musicbrainz_failed = true;
+                        musicbrainz_error = Some(error);
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    musicbrainz_failed = true;
+                    musicbrainz_error = Some(error);
+                }
+            }
+        }
     }
+    let mut fallback_release: Option<ChosenRelease> = None;
+    for search in [
+        lyrics_core::search_deezer_albums
+            as fn(&str, &str) -> Result<Vec<lyrics_core::MusicBrainzReleaseSummary>, String>,
+        lyrics_core::search_itunes_albums,
+    ] {
+        let Ok(summaries) = search(artist, album) else {
+            continue;
+        };
+        if let Some(mut chosen) =
+            fetch_fallback_album_release(&summaries, artist, album, context, &mut *throttle)
+        {
+            chosen.musicbrainz_failed = musicbrainz_failed;
+            if matched_local_count(&chosen.release, &context.locals) > 0 {
+                return Ok(chosen);
+            }
+            if fallback_release.is_none() {
+                fallback_release = Some(chosen);
+            }
+        }
+    }
+    if let Some(chosen) = fallback_release {
+        return Ok(chosen);
+    }
+    if let Some(chosen) = musicbrainz_fallback {
+        return Ok(chosen);
+    }
+    Err(musicbrainz_error.unwrap_or_else(|| {
+        format!("No release found for “{artist} — {album}” on MusicBrainz, Deezer or iTunes.")
+    }))
 }
 
 fn most_common_artist(tracks: &[Track]) -> String {
@@ -2153,6 +2260,7 @@ struct AlbumMissingResult {
     rows: Vec<crate::ActionListRow>,
     row_queries: Vec<String>,
     missing_count: usize,
+    source: &'static str,
     candidates: Vec<lyrics_core::MusicBrainzReleaseSummary>,
     candidate_index: usize,
 }
@@ -2231,6 +2339,7 @@ fn album_missing_result(
         rows,
         row_queries,
         missing_count,
+        source: lyrics_core::release_source_label(release),
         candidates,
         candidate_index,
     }
@@ -2276,7 +2385,7 @@ fn publish_album_missing_result(
     w.set_missing_tracks_can_cycle(can_cycle);
     w.set_missing_tracks_phase_text(
         if result.missing_count == 0 {
-            "Album is complete on MusicBrainz.".to_string()
+            format!("Album is complete on {}.", result.source)
         } else {
             format!(
                 "{} track(s) missing from the release.",
@@ -2504,17 +2613,24 @@ pub(crate) fn wire_album_and_artist_views(
             w.set_lyrics_action_is_busy(true);
             w.set_lyrics_action_is_error(false);
             w.set_lyrics_action_sticky(false);
-            w.set_lyrics_action_status(format!("Checking MusicBrainz for “{album_name}”…").into());
+            w.set_lyrics_action_status(
+                format!("Checking online catalogs for “{album_name}”…").into(),
+            );
             let weak_bg = weak.clone();
             let state_bg = Arc::clone(&state);
             std::thread::spawn(move || {
                 let result = (|| -> Result<AlbumMissingResult, String> {
                     let context = release_lookup_context(&local_tracks);
-                    let chosen =
-                        fetch_best_album_release(&artist_name, &album_name, &context, &mut || {
-                            std::thread::sleep(std::time::Duration::from_millis(1100));
+                    let chosen = fetch_best_album_release(
+                        &artist_name,
+                        &album_name,
+                        &context,
+                        true,
+                        &mut |ms| {
+                            std::thread::sleep(std::time::Duration::from_millis(ms));
                             false
-                        })?;
+                        },
+                    )?;
                     Ok(album_missing_result(
                         &album_name,
                         &chosen.release,
@@ -2605,7 +2721,7 @@ pub(crate) fn wire_album_and_artist_views(
             std::thread::spawn(move || {
                 let result = (|| -> Result<AlbumMissingResult, String> {
                     let context = release_lookup_context(&local_tracks);
-                    let release = lyrics_core::fetch_musicbrainz_release(&summary.id)?;
+                    let release = lyrics_core::fetch_album_release(&summary.id)?;
                     Ok(album_missing_result(
                         &album_name,
                         &release,
@@ -2682,7 +2798,8 @@ pub(crate) fn wire_album_and_artist_views(
     }
     {
         // Whole-library completeness scan: every album in the library is
-        // checked against its MusicBrainz release, and the dialog lists the
+        // checked against its MusicBrainz release (with Deezer/iTunes fallback
+        // when MusicBrainz is down or has no release), and the dialog lists the
         // missing songs grouped by album. Read-only, throttled to MusicBrainz's
         // 1 request/second limit, and cancelable through the dialog's Stop.
         let weak = window.as_weak();
@@ -2726,11 +2843,11 @@ pub(crate) fn wire_album_and_artist_views(
             let total = groups.len();
             w.set_missing_tracks_title("Missing tracks — whole library".into());
             w.set_missing_tracks_subtitle(format!(
-                "Checking {total} album(s) against MusicBrainz…"
+                "Checking {total} album(s) against online catalogs…"
             ).into());
             w.set_missing_tracks_progress(0.0);
             w.set_missing_tracks_progress_text(format!("0 / {total} albums").into());
-            w.set_missing_tracks_phase_text("Starting MusicBrainz lookup…".into());
+            w.set_missing_tracks_phase_text("Starting catalog lookup…".into());
             w.set_missing_tracks_current_album("".into());
             w.set_missing_tracks_edition_label("".into());
             w.set_missing_tracks_can_cycle(false);
@@ -2756,6 +2873,8 @@ pub(crate) fn wire_album_and_artist_views(
                 let mut albums_not_found = 0usize;
                 let mut missing_total = 0usize;
                 let mut stopped = false;
+                let mut allow_musicbrainz = true;
+                let mut musicbrainz_failures = 0usize;
 
                 for (index, (album, artist, tracks)) in groups.iter().enumerate() {
                     if cancel.load(std::sync::atomic::Ordering::Relaxed) {
@@ -2764,9 +2883,12 @@ pub(crate) fn wire_album_and_artist_views(
                     }
                     if index > 0 {
                         // Throttle to MusicBrainz's 1 req/s limit, but wake
-                        // early when Stop is pressed.
+                        // early when Stop is pressed. Fallback catalogs allow
+                        // much faster requests, so skip the long wait once
+                        // MusicBrainz is skipped.
+                        let gap = if allow_musicbrainz { 1100 } else { 200 };
                         let mut waited = 0u64;
-                        while waited < 1100 {
+                        while waited < gap {
                             if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                                 stopped = true;
                                 break;
@@ -2794,13 +2916,14 @@ pub(crate) fn wire_album_and_artist_views(
                         }
                     });
                     let context = release_lookup_context(tracks);
-                    let release = match fetch_best_album_release(
+                    let chosen = match fetch_best_album_release(
                         artist,
                         album,
                         &context,
-                        &mut || {
+                        allow_musicbrainz,
+                        &mut |ms| {
                             let mut waited = 0u64;
-                            while waited < 1100 {
+                            while waited < ms {
                                 if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                                     return true;
                                 }
@@ -2810,19 +2933,20 @@ pub(crate) fn wire_album_and_artist_views(
                             false
                         },
                     ) {
-                        Ok(chosen) => chosen.release,
+                        Ok(chosen) => chosen,
                         Err(error) => {
                             if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                                 stopped = true;
                                 break;
                             }
                             albums_not_found += 1;
-                            let (badge_text, badge_type) =
-                                if error.starts_with("No MusicBrainz release found") {
-                                    ("NOT FOUND", "missing")
-                                } else {
-                                    ("ERROR", "error")
-                                };
+                            let (badge_text, badge_type) = if error.starts_with("No release found")
+                                || error.starts_with("No MusicBrainz release found")
+                            {
+                                ("NOT FOUND", "missing")
+                            } else {
+                                ("ERROR", "error")
+                            };
                             logs.push(crate::BatchLogEntry {
                                 timestamp: current_timestamp().into(),
                                 track_title: album.clone().into(),
@@ -2845,6 +2969,27 @@ pub(crate) fn wire_album_and_artist_views(
                             continue;
                         }
                     };
+                    if chosen.musicbrainz_failed {
+                        musicbrainz_failures += 1;
+                        if musicbrainz_failures >= 3 && allow_musicbrainz {
+                            allow_musicbrainz = false;
+                            logs.push(crate::BatchLogEntry {
+                                timestamp: current_timestamp().into(),
+                                track_title: "MusicBrainz unavailable".into(),
+                                track_artist: "".into(),
+                                details: "Switching to Deezer/iTunes for the rest of the scan"
+                                    .into(),
+                                action_text: "".into(),
+                                badge_text: "FALLBACK".into(),
+                                badge_type: "scan".into(),
+                                audio_path: "".into(),
+                            });
+                        }
+                    } else {
+                        musicbrainz_failures = 0;
+                    }
+                    let release = chosen.release;
+                    let source = lyrics_core::release_source_label(&release);
                     albums_checked += 1;
                     let missing = lyrics_core::missing_release_tracks(&release, &context.locals);
                     if missing.is_empty() {
@@ -2852,7 +2997,12 @@ pub(crate) fn wire_album_and_artist_views(
                             timestamp: current_timestamp().into(),
                             track_title: album.clone().into(),
                             track_artist: artist.clone().into(),
-                            details: format!("Complete — {} track(s) on the release", release.tracks.len()).into(),
+                            details: format!(
+                                "Complete — {} track(s) on {}",
+                                release.tracks.len(),
+                                source
+                            )
+                            .into(),
                             action_text: "".into(),
                             badge_text: "COMPLETE".into(),
                             badge_type: "synced".into(),
@@ -2865,7 +3015,13 @@ pub(crate) fn wire_album_and_artist_views(
                             timestamp: current_timestamp().into(),
                             track_title: album.clone().into(),
                             track_artist: artist.clone().into(),
-                            details: format!("{} missing of {} on the release", missing.len(), release.tracks.len()).into(),
+                            details: format!(
+                                "{} missing of {} on {}",
+                                missing.len(),
+                                release.tracks.len(),
+                                source
+                            )
+                            .into(),
                             action_text: "".into(),
                             badge_text: "MISSING".into(),
                             badge_type: "missing".into(),
@@ -2874,9 +3030,10 @@ pub(crate) fn wire_album_and_artist_views(
                         rows.push(crate::ActionListRow {
                             title: format!("{album} — {artist}").into(),
                             subtitle: format!(
-                                "{} missing of {} on the release",
+                                "{} missing of {} on {}",
                                 missing.len(),
-                                release.tracks.len()
+                                release.tracks.len(),
+                                source
                             )
                             .into(),
                         });
@@ -2913,11 +3070,11 @@ pub(crate) fn wire_album_and_artist_views(
                     let Some(w) = weak_bg.upgrade() else { return };
                     let subtitle = if stopped {
                         format!(
-                            "Stopped — {checked} of {total} album(s) checked · {albums_with_missing} with missing tracks · {missing_total} missing song(s) · {albums_not_found} not found on MusicBrainz"
+                            "Stopped — {checked} of {total} album(s) checked · {albums_with_missing} with missing tracks · {missing_total} missing song(s) · {albums_not_found} not found on MusicBrainz/Deezer/iTunes"
                         )
                     } else {
                         format!(
-                            "{checked} of {total} album(s) checked · {albums_with_missing} with missing tracks · {missing_total} missing song(s) · {albums_not_found} not found on MusicBrainz"
+                            "{checked} of {total} album(s) checked · {albums_with_missing} with missing tracks · {missing_total} missing song(s) · {albums_not_found} not found on MusicBrainz/Deezer/iTunes"
                         )
                     };
                     w.set_missing_tracks_subtitle(subtitle.into());
