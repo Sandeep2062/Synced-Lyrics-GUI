@@ -5254,6 +5254,8 @@ fn run_release_tag(cli: &Cli, db: &LibraryDb) -> Result<ExitCode, String> {
             duration_secs: track.duration_seconds,
             track_number: tags.track_number,
             disc_number: tags.disc_number,
+            recording_id: tags.musicbrainz_track_id.trim().to_string(),
+            isrc: tags.isrc.trim().to_string(),
         });
         tracks.push(track);
     }

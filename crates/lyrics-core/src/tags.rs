@@ -1508,6 +1508,9 @@ pub struct MusicBrainzReleaseTrack {
     pub length_ms: Option<u64>,
     pub artist: String,
     pub artist_id: String,
+    /// ISRCs MusicBrainz lists on the recording (empty when the lookup did
+    /// not include them).
+    pub isrcs: Vec<String>,
 }
 
 /// A whole MusicBrainz release with its tracklist – the album-level
@@ -1536,8 +1539,89 @@ fn artist_credit_summary(value: &serde_json::Value) -> (String, String) {
     (names.join(", "), first_id)
 }
 
+const MUSICBRAINZ_CACHE_TTL_SECS: u64 = 7 * 24 * 60 * 60;
+const MUSICBRAINZ_CACHE_MAX_ENTRIES: usize = 400;
+
+fn musicbrainz_cache_path() -> Option<PathBuf> {
+    crate::config::app_data_dir()
+        .ok()
+        .map(|dir| dir.join("musicbrainz_cache.json"))
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+fn musicbrainz_cache_read(path: &Path) -> serde_json::Map<String, serde_json::Value> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| value.get("entries").and_then(|e| e.as_object()).cloned())
+        .unwrap_or_default()
+}
+
+fn musicbrainz_cache_get_at(path: &Path, key: &str, now: u64) -> Option<serde_json::Value> {
+    let entries = musicbrainz_cache_read(path);
+    let entry = entries.get(key)?;
+    let fetched_at = entry
+        .get("fetched_at")
+        .and_then(|value| value.as_u64())
+        .unwrap_or(0);
+    if now.saturating_sub(fetched_at) > MUSICBRAINZ_CACHE_TTL_SECS {
+        return None;
+    }
+    entry.get("value").cloned()
+}
+
+fn musicbrainz_cache_put_at(path: &Path, key: &str, value: &serde_json::Value, now: u64) {
+    let mut entries = musicbrainz_cache_read(path);
+    entries.insert(
+        key.to_string(),
+        serde_json::json!({ "fetched_at": now, "value": value }),
+    );
+    if entries.len() > MUSICBRAINZ_CACHE_MAX_ENTRIES {
+        let mut by_age: Vec<(String, u64)> = entries
+            .iter()
+            .map(|(key, entry)| {
+                (
+                    key.clone(),
+                    entry
+                        .get("fetched_at")
+                        .and_then(|value| value.as_u64())
+                        .unwrap_or(0),
+                )
+            })
+            .collect();
+        by_age.sort_by_key(|(_, fetched_at)| *fetched_at);
+        let remove = entries.len() - MUSICBRAINZ_CACHE_MAX_ENTRIES;
+        for (key, _) in by_age.into_iter().take(remove) {
+            entries.remove(&key);
+        }
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let body = serde_json::json!({ "entries": entries });
+    if let Ok(text) = serde_json::to_string(&body) {
+        let _ = std::fs::write(path, text);
+    }
+}
+
+/// Drop the cached MusicBrainz search/release replies (Settings → Clean Cache).
+/// Returns true when a cache file existed and was removed.
+pub fn clear_musicbrainz_cache() -> bool {
+    match musicbrainz_cache_path() {
+        Some(path) if path.is_file() => std::fs::remove_file(path).is_ok(),
+        _ => false,
+    }
+}
+
 /// Search MusicBrainz releases by artist + album (for the album-level
-/// tagger's release picker).
+/// tagger's release picker). Replies are cached for a week so repeat
+/// missing-track scans do not spend the 1 req/s budget again.
 pub fn search_musicbrainz_releases(
     artist: &str,
     album: &str,
@@ -1553,6 +1637,14 @@ pub fn search_musicbrainz_releases(
     } else {
         format!("artist:{} AND release:{}", clean(artist), clean(album))
     };
+    let cache_key = format!("search:{}|{}", artist.to_lowercase(), album.to_lowercase());
+    let cache_path = musicbrainz_cache_path();
+    let now = unix_now();
+    if let Some(path) = cache_path.as_deref() {
+        if let Some(body) = musicbrainz_cache_get_at(path, &cache_key, now) {
+            return Ok(parse_musicbrainz_release_summaries(&body));
+        }
+    }
     let client = musicbrainz_client()?;
     let response = client
         .get("https://musicbrainz.org/ws/2/release/")
@@ -1568,6 +1660,13 @@ pub fn search_musicbrainz_releases(
     let body: serde_json::Value = response
         .json()
         .map_err(|error| format!("MusicBrainz reply was not JSON: {error}"))?;
+    if let Some(path) = cache_path.as_deref() {
+        musicbrainz_cache_put_at(path, &cache_key, &body, now);
+    }
+    Ok(parse_musicbrainz_release_summaries(&body))
+}
+
+fn parse_musicbrainz_release_summaries(body: &serde_json::Value) -> Vec<MusicBrainzReleaseSummary> {
     let mut summaries: Vec<MusicBrainzReleaseSummary> = Vec::new();
     for release in body
         .get("releases")
@@ -1609,7 +1708,7 @@ pub fn search_musicbrainz_releases(
             label: release_label_info(&release),
         });
     }
-    Ok(summaries)
+    summaries
 }
 
 fn release_label_info(release: &serde_json::Value) -> String {
@@ -1631,16 +1730,25 @@ fn release_label_info(release: &serde_json::Value) -> String {
         .unwrap_or_default()
 }
 
-/// Fetch one MusicBrainz release with its full tracklist.
+/// Fetch one MusicBrainz release with its full tracklist. Replies are cached
+/// for a week so repeat missing-track scans are instant.
 pub fn fetch_musicbrainz_release(release_id: &str) -> Result<MusicBrainzRelease, String> {
     let release_id = release_id.trim();
     if release_id.is_empty() {
         return Err("No MusicBrainz release id to fetch.".to_string());
     }
+    let cache_key = format!("release:{}", release_id.to_lowercase());
+    let cache_path = musicbrainz_cache_path();
+    let now = unix_now();
+    if let Some(path) = cache_path.as_deref() {
+        if let Some(body) = musicbrainz_cache_get_at(path, &cache_key, now) {
+            return Ok(parse_musicbrainz_release(&body));
+        }
+    }
     let client = musicbrainz_client()?;
     let response = client
         .get(format!("https://musicbrainz.org/ws/2/release/{release_id}"))
-        .query(&[("inc", "recordings+artists+labels"), ("fmt", "json")])
+        .query(&[("inc", "recordings+artists+labels+isrcs"), ("fmt", "json")])
         .send()
         .map_err(|error| format!("MusicBrainz release fetch failed: {error}"))?;
     if !response.status().is_success() {
@@ -1652,22 +1760,29 @@ pub fn fetch_musicbrainz_release(release_id: &str) -> Result<MusicBrainzRelease,
     let body: serde_json::Value = response
         .json()
         .map_err(|error| format!("MusicBrainz reply was not JSON: {error}"))?;
-    let (artist_name, artist_id) = artist_credit_summary(&body);
+    if let Some(path) = cache_path.as_deref() {
+        musicbrainz_cache_put_at(path, &cache_key, &body, now);
+    }
+    Ok(parse_musicbrainz_release(&body))
+}
+
+fn parse_musicbrainz_release(body: &serde_json::Value) -> MusicBrainzRelease {
+    let (artist_name, artist_id) = artist_credit_summary(body);
     let summary = MusicBrainzReleaseSummary {
-        id: json_text(&body, "id"),
-        title: json_text(&body, "title"),
+        id: json_text(body, "id"),
+        title: json_text(body, "title"),
         artist: artist_name,
         artist_id: artist_id.clone(),
         album_artist_id: artist_id,
-        year: parse_year(&json_text(&body, "first-release-date"))
+        year: parse_year(&json_text(body, "first-release-date"))
             .ok()
             .flatten()
-            .or_else(|| parse_year(&json_text(&body, "date")).ok().flatten()),
+            .or_else(|| parse_year(&json_text(body, "date")).ok().flatten()),
         track_count: None,
-        status: json_text(&body, "status"),
-        country: json_text(&body, "country"),
-        barcode: json_text(&body, "barcode"),
-        label: release_label_info(&body),
+        status: json_text(body, "status"),
+        country: json_text(body, "country"),
+        barcode: json_text(body, "barcode"),
+        label: release_label_info(body),
     };
     let media: Vec<serde_json::Value> = body
         .get("media")
@@ -1709,6 +1824,18 @@ pub fn fetch_musicbrainz_release(release_id: &str) -> Result<MusicBrainzRelease,
                         .and_then(|n| n.trim().parse::<u32>().ok())
                 })
                 .unwrap_or(0);
+            let isrcs = recording
+                .get("isrcs")
+                .and_then(|v| v.as_array())
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(|value| value.as_str())
+                        .map(|value| value.trim().to_string())
+                        .filter(|value| !value.is_empty())
+                        .collect()
+                })
+                .unwrap_or_default();
             tracks.push(MusicBrainzReleaseTrack {
                 disc_number,
                 disc_total,
@@ -1723,12 +1850,13 @@ pub fn fetch_musicbrainz_release(release_id: &str) -> Result<MusicBrainzRelease,
                     .or_else(|| recording.get("length").and_then(|l| l.as_u64())),
                 artist: track_artist,
                 artist_id: track_artist_id,
+                isrcs,
             });
         }
     }
     let mut summary = summary;
     summary.track_count = Some(tracks.len() as u32);
-    Ok(MusicBrainzRelease { summary, tracks })
+    MusicBrainzRelease { summary, tracks }
 }
 
 /// A local file taking part in release-level matching.
@@ -1741,6 +1869,10 @@ pub struct MusicBrainzReleaseLocalTrack {
     pub duration_secs: Option<f64>,
     pub track_number: Option<u32>,
     pub disc_number: Option<u32>,
+    /// MusicBrainz recording MBID from the file's tags, when present.
+    pub recording_id: String,
+    /// ISRC from the file's tags, when present.
+    pub isrc: String,
 }
 
 /// One planned pairing between a local file and a release track.
@@ -1810,16 +1942,31 @@ fn track_count_on_disc(release: &MusicBrainzRelease, disc_number: u32) -> u32 {
         .count() as u32
 }
 
-/// Greedily match local files to release tracks: disc/track position is the
-/// strongest signal, then title, artist, and duration. Each release track
-/// is claimed at most once; weak pairings stay unmatched for review.
+/// Greedily match local files to release tracks: an exact MusicBrainz
+/// recording MBID or ISRC from the file's tags wins outright; otherwise
+/// disc/track position is the strongest signal, then title, artist, and
+/// duration. Each release track is claimed at most once; weak pairings stay
+/// unmatched for review.
 pub fn plan_musicbrainz_release(
     release: &MusicBrainzRelease,
     locals: &[MusicBrainzReleaseLocalTrack],
 ) -> Vec<MusicBrainzReleaseMatch> {
     let mut scored: Vec<(f64, usize, usize)> = Vec::new();
     for (local_index, local) in locals.iter().enumerate() {
+        let local_recording_id = local.recording_id.trim();
+        let local_isrc = local.isrc.trim();
         for (track_index, track) in release.tracks.iter().enumerate() {
+            let recording_match = !local_recording_id.is_empty()
+                && local_recording_id.eq_ignore_ascii_case(track.recording_id.trim());
+            let isrc_match = !local_isrc.is_empty()
+                && track
+                    .isrcs
+                    .iter()
+                    .any(|isrc| isrc.trim().eq_ignore_ascii_case(local_isrc));
+            if recording_match || isrc_match {
+                scored.push((1.0, local_index, track_index));
+                continue;
+            }
             let mut score = 0.0f64;
             let title_score = crate::matching::similarity(&local.title, &track.title);
             score += title_score * 0.40;
@@ -3608,6 +3755,8 @@ mod tests {
                 duration_secs: Some(200.0),
                 track_number: Some(1),
                 disc_number: Some(1),
+                recording_id: String::new(),
+                isrc: String::new(),
             },
             MusicBrainzReleaseLocalTrack {
                 path: "/music/03 - Third Song.mp3".to_string(),
@@ -3617,6 +3766,8 @@ mod tests {
                 duration_secs: Some(210.0),
                 track_number: Some(3),
                 disc_number: Some(1),
+                recording_id: String::new(),
+                isrc: String::new(),
             },
         ];
         let missing = missing_release_tracks(&release, &locals);
@@ -3642,10 +3793,137 @@ mod tests {
                 duration_secs: Some(185.0),
                 track_number: Some(2),
                 disc_number: Some(1),
+                recording_id: String::new(),
+                isrc: String::new(),
             },
             locals[1].clone(),
         ];
         assert!(missing_release_tracks(&release, &complete_locals).is_empty());
+    }
+
+    #[test]
+    fn plan_musicbrainz_release_prefers_exact_recording_id_and_isrc() {
+        let release = MusicBrainzRelease {
+            summary: MusicBrainzReleaseSummary {
+                id: "rel-1".to_string(),
+                title: "Example Album".to_string(),
+                artist: "Example Artist".to_string(),
+                ..Default::default()
+            },
+            tracks: vec![
+                MusicBrainzReleaseTrack {
+                    disc_number: 1,
+                    disc_total: 1,
+                    position: 1,
+                    number: "1".to_string(),
+                    title: "Intro".to_string(),
+                    recording_id: "rec-1".to_string(),
+                    isrcs: vec!["US-AAA-00-00001".to_string()],
+                    artist: "Example Artist".to_string(),
+                    ..Default::default()
+                },
+                MusicBrainzReleaseTrack {
+                    disc_number: 1,
+                    disc_total: 1,
+                    position: 2,
+                    number: "2".to_string(),
+                    title: "Main Song".to_string(),
+                    recording_id: "rec-2".to_string(),
+                    isrcs: vec!["US-AAA-00-00002".to_string()],
+                    artist: "Example Artist".to_string(),
+                    ..Default::default()
+                },
+            ],
+        };
+        let locals = vec![
+            MusicBrainzReleaseLocalTrack {
+                path: "/music/remix.mp3".to_string(),
+                title: "Some Remix Title".to_string(),
+                artist: "Example Artist".to_string(),
+                album: "Example Album".to_string(),
+                recording_id: "rec-2".to_string(),
+                ..Default::default()
+            },
+            MusicBrainzReleaseLocalTrack {
+                path: "/music/untitled.mp3".to_string(),
+                title: "Untitled".to_string(),
+                artist: "Example Artist".to_string(),
+                album: "Example Album".to_string(),
+                isrc: "us-aaa-00-00001".to_string(),
+                ..Default::default()
+            },
+        ];
+        let plan = plan_musicbrainz_release(&release, &locals);
+        assert_eq!(plan[0].release_track_index, Some(1));
+        assert_eq!(plan[0].score, 1.0);
+        assert_eq!(plan[1].release_track_index, Some(0));
+        assert_eq!(plan[1].score, 1.0);
+        assert!(missing_release_tracks(&release, &locals).is_empty());
+    }
+
+    #[test]
+    fn parse_musicbrainz_release_reads_isrcs() {
+        let body = serde_json::json!({
+            "id": "rel-1",
+            "title": "Example Album",
+            "status": "Official",
+            "artist-credit": [{"name": "Example Artist", "artist": {"id": "art-1", "name": "Example Artist"}}],
+            "media": [{
+                "position": 1,
+                "tracks": [{
+                    "position": 1,
+                    "number": "1",
+                    "id": "track-1",
+                    "length": 200000,
+                    "recording": {
+                        "id": "rec-1",
+                        "title": "First Song",
+                        "length": 200000,
+                        "isrcs": ["GBAQT9400060", "US-AAA-00-00001"]
+                    }
+                }]
+            }]
+        });
+        let release = parse_musicbrainz_release(&body);
+        assert_eq!(release.summary.title, "Example Album");
+        assert_eq!(release.summary.track_count, Some(1));
+        assert_eq!(release.tracks.len(), 1);
+        assert_eq!(release.tracks[0].recording_id, "rec-1");
+        assert_eq!(
+            release.tracks[0].isrcs,
+            vec!["GBAQT9400060".to_string(), "US-AAA-00-00001".to_string()]
+        );
+    }
+
+    #[test]
+    fn musicbrainz_cache_round_trips_and_expires() {
+        let dir = std::env::temp_dir().join(format!(
+            "synced-lyrics-mb-cache-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("musicbrainz_cache.json");
+        let value = serde_json::json!({"releases": [{"id": "abc"}]});
+        musicbrainz_cache_put_at(&path, "search:artist|album", &value, 1_000);
+        assert_eq!(
+            musicbrainz_cache_get_at(&path, "search:artist|album", 1_500),
+            Some(value.clone())
+        );
+        assert_eq!(
+            musicbrainz_cache_get_at(
+                &path,
+                "search:artist|album",
+                1_000 + MUSICBRAINZ_CACHE_TTL_SECS + 1
+            ),
+            None,
+            "entries older than the TTL are ignored"
+        );
+        assert_eq!(musicbrainz_cache_get_at(&path, "missing", 1_500), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn release_summary(

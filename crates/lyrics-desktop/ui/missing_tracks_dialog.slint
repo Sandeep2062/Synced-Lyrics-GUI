@@ -15,11 +15,16 @@ export component MissingTracksDialog inherits Rectangle {
     in-out property <string> current-album: "";
     in-out property <string> title: "Missing tracks";
     in-out property <string> subtitle: "";
+    in-out property <string> edition-label: "";
+    in-out property <bool> can-cycle: false;
     in-out property <[BatchLogEntry]> logs: [];
     in-out property <[ActionListRow]> rows: [];
+    in-out property <[string]> row-queries: [];
 
     callback stop();
     callback close();
+    callback next-edition();
+    callback search-row(int);
 
     background: Theme.scrim-dialog;
 
@@ -199,7 +204,7 @@ export component MissingTracksDialog inherits Rectangle {
                 HorizontalLayout {
                     alignment: space-between;
                     Text {
-                        text: root.is-running ? "MusicBrainz lookup" : "Missing tracks";
+                        text: root.is-running ? "MusicBrainz lookup" : "Results";
                         color: Theme.text-primary;
                         font-size: 12px;
                         font-weight: 700;
@@ -304,8 +309,10 @@ export component MissingTracksDialog inherits Rectangle {
                     }
 
                     if !root.is-running: ListView {
-                        for row in root.rows: Rectangle {
+                        for row[i] in root.rows: Rectangle {
                             height: 44px;
+                            background: (i < root.row-queries.length && root.row-queries[i] != "" && row_ta.has-hover)
+                                ? Theme.bg-hover : transparent;
 
                             Rectangle {
                                 y: parent.height - 1px;
@@ -313,26 +320,50 @@ export component MissingTracksDialog inherits Rectangle {
                                 background: Theme.divider;
                             }
 
-                            VerticalLayout {
+                            HorizontalLayout {
                                 padding-left: 10px;
                                 padding-right: 10px;
-                                spacing: 1px;
+                                spacing: 8px;
                                 alignment: center;
 
-                                Text {
-                                    text: row.title;
-                                    color: Theme.text-primary;
-                                    font-size: 12px;
-                                    font-weight: 600;
-                                    overflow: elide;
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
                                     min-width: 0px;
+                                    spacing: 1px;
+                                    alignment: center;
+
+                                    Text {
+                                        text: row.title;
+                                        color: Theme.text-primary;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                        min-width: 0px;
+                                    }
+                                    if row.subtitle != "": Text {
+                                        text: row.subtitle;
+                                        color: Theme.text-dim;
+                                        font-size: 11px;
+                                        overflow: elide;
+                                        min-width: 0px;
+                                    }
                                 }
-                                if row.subtitle != "": Text {
-                                    text: row.subtitle;
-                                    color: Theme.text-dim;
+
+                                if i < root.row-queries.length && root.row-queries[i] != "": Text {
+                                    text: "Search ↗";
+                                    color: Theme.accent-violet;
                                     font-size: 11px;
-                                    overflow: elide;
-                                    min-width: 0px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            row_ta := TouchArea {
+                                mouse-cursor: (i < root.row-queries.length && root.row-queries[i] != "") ? pointer : default;
+                                clicked => {
+                                    if (i < root.row-queries.length && root.row-queries[i] != "") {
+                                        root.search-row(i);
+                                    }
                                 }
                             }
                         }
@@ -365,11 +396,38 @@ export component MissingTracksDialog inherits Rectangle {
                     horizontal-stretch: 1;
                     text: root.is-running
                         ? "Checking albums against MusicBrainz (1 request/second)…"
-                        : root.phase-text;
+                        : (root.edition-label != ""
+                            ? (root.edition-label + " · " + root.phase-text)
+                            : root.phase-text);
                     color: root.is-running ? Theme.status-plain : Theme.text-dim;
                     font-size: 11px;
                     vertical-alignment: center;
                     overflow: elide;
+                }
+
+                if !root.is-running && root.can-cycle: Rectangle {
+                    width: 116px;
+                    height: 32px;
+                    border-radius: Theme.radius-sm;
+                    background: next_ta.pressed
+                        ? Theme.bg-active
+                        : (next_ta.has-hover ? Theme.bg-hover : Theme.bg-card);
+                    border-width: 1px;
+                    border-color: Theme.stroke-strong;
+
+                    next_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.next-edition(); }
+                    }
+
+                    Text {
+                        text: "Next edition";
+                        color: Theme.text-primary;
+                        font-size: 12px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
                 }
 
                 if root.is-running: Rectangle {
