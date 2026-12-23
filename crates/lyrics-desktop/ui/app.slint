@@ -21,14 +21,14 @@ import { OrganizeDialog } from "organize_dialog.slint";
 import { PreviewDialog } from "preview_dialog.slint";
 import { BatchDownloadDialog, BatchLogEntry, BatchStats } from "batch_download_dialog.slint";
 import { BatchDownloadPill } from "batch_download_pill.slint";
-import { MissingTracksDialog } from "missing_tracks_dialog.slint";
+import { MissingTracksDialog, MissingTracksLogEntry } from "missing_tracks_dialog.slint";
 
 import { LogsView, LogEntry } from "logs_view.slint";
 import { BrowseView, BrowseGroupData } from "browse_view.slint";
 import { SmartPlaylistDialog, SmartPlaylistRow } from "smart_playlist_dialog.slint";
 import { MiniPlayerWindow } from "mini_player.slint";
 
-export { TrackData, PlaylistData, AlbumData, ArtistData, LyricLine, LyricWord, BatchLogEntry, BatchStats, HealthTrackRow, HealthResultLog, PreviewDiffItem, LogEntry, ProviderCandidate, ProviderSearchState, EditorSyncedLine, EditorPlainLine, BrowseGroupData, SmartPlaylistRow, MiniPlayerWindow, CoverManagerRow, ActionListRow }
+export { TrackData, PlaylistData, AlbumData, ArtistData, LyricLine, LyricWord, BatchLogEntry, BatchStats, HealthTrackRow, HealthResultLog, PreviewDiffItem, LogEntry, ProviderCandidate, ProviderSearchState, EditorSyncedLine, EditorPlainLine, BrowseGroupData, SmartPlaylistRow, MiniPlayerWindow, CoverManagerRow, ActionListRow, MissingTracksLogEntry }
 
 export component MainWindow inherits Window {
     title: "Synced Lyrics";
@@ -69,7 +69,7 @@ export component MainWindow inherits Window {
     private property <bool> tracks-focus-pending: false;
     in-out property <bool> shortcuts-help-open: false;
 
-    private property <bool> batch-pill-visible: (root.batch-is-running || (root.batch-is-finished && root.batch-download-stage == 1 && !root.batch-pill-dismissed)) && !root.batch-download-open && !root.chooser-open && !root.editor-open && !root.tag-editor-open && !root.cover-manager-open && !root.restore-center-open && !root.insights-open && !root.playlist-import-open && !root.organize-open && !root.directories-open && !root.health-preview-modal-open && !root.preview-open;
+    private property <bool> batch-pill-visible: (root.batch-is-running || (root.batch-is-finished && root.batch-download-stage == 1 && !root.batch-pill-dismissed)) && !root.batch-download-open && !root.chooser-open && !root.editor-open && !root.tag-editor-open && !root.cover-manager-open && !root.restore-center-open && !root.insights-open && !root.playlist-import-open && !root.organize-open && !root.directories-open && !root.health-preview-modal-open && !root.preview-open && !root.missing-tracks-open;
 
     private property <bool> tab-content-ready: true;
     changed active-tab => {
@@ -1083,7 +1083,7 @@ export component MainWindow inherits Window {
     in-out property <string> missing-tracks-subtitle: "";
     in-out property <string> missing-tracks-edition-label: "";
     in-out property <bool> missing-tracks-can-cycle: false;
-    in-out property <[BatchLogEntry]> missing-tracks-logs: [];
+    in-out property <[MissingTracksLogEntry]> missing-tracks-logs: [];
     in-out property <[ActionListRow]> missing-tracks-rows: [];
     in-out property <[string]> missing-tracks-row-queries: [];
     callback missing-tracks-stop();

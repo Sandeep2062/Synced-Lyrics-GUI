@@ -2238,6 +2238,14 @@ fn fetch_best_album_release(
     }))
 }
 
+fn track_count_label(count: usize) -> String {
+    if count == 1 {
+        "1 track".to_string()
+    } else {
+        format!("{count} tracks")
+    }
+}
+
 fn most_common_artist(tracks: &[Track]) -> String {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
     for track in tracks {
@@ -2374,7 +2382,7 @@ fn publish_album_missing_result(
         .map(SharedString::from)
         .collect();
     w.set_missing_tracks_row_queries(ModelRc::new(VecModel::from(row_queries)));
-    let empty_logs: Vec<crate::BatchLogEntry> = Vec::new();
+    let empty_logs: Vec<crate::MissingTracksLogEntry> = Vec::new();
     w.set_missing_tracks_logs(ModelRc::new(VecModel::from(empty_logs)));
     w.set_missing_tracks_running(false);
     w.set_missing_tracks_finished(true);
@@ -2705,17 +2713,17 @@ pub(crate) fn wire_album_and_artist_views(
             );
             w.set_missing_tracks_phase_text("Loading edition…".into());
             w.set_missing_tracks_current_album(summary.display_text().into());
-            w.set_missing_tracks_logs(ModelRc::new(VecModel::from(vec![crate::BatchLogEntry {
-                timestamp: current_timestamp().into(),
-                track_title: album_name.clone().into(),
-                track_artist: summary.artist.clone().into(),
-                details: format!("Fetching edition {} of {}", next_index + 1, editions.len())
-                    .into(),
-                action_text: "".into(),
-                badge_text: "SCAN".into(),
-                badge_type: "scan".into(),
-                audio_path: "".into(),
-            }])));
+            w.set_missing_tracks_logs(ModelRc::new(VecModel::from(vec![
+                crate::MissingTracksLogEntry {
+                    timestamp: current_timestamp().into(),
+                    album: format!("{} — {}", summary.artist, album_name).into(),
+                    result: format!("Fetching edition {} of {}", next_index + 1, editions.len())
+                        .into(),
+                    catalog: "—".into(),
+                    badge_text: "SCAN".into(),
+                    badge_type: "scan".into(),
+                },
+            ])));
             let weak_bg = weak.clone();
             let state_bg = Arc::clone(&state);
             std::thread::spawn(move || {
@@ -2742,7 +2750,7 @@ pub(crate) fn wire_album_and_artist_views(
                             let Some(w) = weak_bg.upgrade() else { return };
                             w.set_missing_tracks_running(false);
                             w.set_missing_tracks_finished(true);
-                            let empty_logs: Vec<crate::BatchLogEntry> = Vec::new();
+                            let empty_logs: Vec<crate::MissingTracksLogEntry> = Vec::new();
                             w.set_missing_tracks_logs(ModelRc::new(VecModel::from(empty_logs)));
                             w.set_missing_tracks_phase_text(
                                 format!("Could not load edition: {error}").into(),
@@ -2851,7 +2859,7 @@ pub(crate) fn wire_album_and_artist_views(
             w.set_missing_tracks_current_album("".into());
             w.set_missing_tracks_edition_label("".into());
             w.set_missing_tracks_can_cycle(false);
-            w.set_missing_tracks_logs(ModelRc::new(VecModel::from(Vec::<crate::BatchLogEntry>::new())));
+            w.set_missing_tracks_logs(ModelRc::new(VecModel::from(Vec::<crate::MissingTracksLogEntry>::new())));
             w.set_missing_tracks_rows(ModelRc::new(VecModel::from(Vec::<crate::ActionListRow>::new())));
             w.set_missing_tracks_row_queries(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
             w.set_missing_tracks_running(true);
@@ -2867,7 +2875,7 @@ pub(crate) fn wire_album_and_artist_views(
             std::thread::spawn(move || {
                 let mut rows: Vec<crate::ActionListRow> = Vec::new();
                 let mut row_queries: Vec<String> = Vec::new();
-                let mut logs: Vec<crate::BatchLogEntry> = Vec::new();
+                let mut logs: Vec<crate::MissingTracksLogEntry> = Vec::new();
                 let mut albums_with_missing = 0usize;
                 let mut albums_checked = 0usize;
                 let mut albums_not_found = 0usize;
@@ -2940,22 +2948,21 @@ pub(crate) fn wire_album_and_artist_views(
                                 break;
                             }
                             albums_not_found += 1;
-                            let (badge_text, badge_type) = if error.starts_with("No release found")
-                                || error.starts_with("No MusicBrainz release found")
-                            {
-                                ("NOT FOUND", "missing")
-                            } else {
-                                ("ERROR", "error")
-                            };
-                            logs.push(crate::BatchLogEntry {
+                            let (badge_text, badge_type, result) =
+                                if error.starts_with("No release found")
+                                    || error.starts_with("No MusicBrainz release found")
+                                {
+                                    ("NOT FOUND", "missing", "No release on any catalog".to_string())
+                                } else {
+                                    ("ERROR", "error", error)
+                                };
+                            logs.push(crate::MissingTracksLogEntry {
                                 timestamp: current_timestamp().into(),
-                                track_title: album.clone().into(),
-                                track_artist: artist.clone().into(),
-                                details: error.into(),
-                                action_text: "".into(),
+                                album: format!("{artist} — {album}").into(),
+                                result: result.into(),
+                                catalog: "—".into(),
                                 badge_text: badge_text.into(),
                                 badge_type: badge_type.into(),
-                                audio_path: "".into(),
                             });
                             let _ = slint::invoke_from_event_loop({
                                 let weak = weak_bg.clone();
@@ -2973,16 +2980,13 @@ pub(crate) fn wire_album_and_artist_views(
                         musicbrainz_failures += 1;
                         if musicbrainz_failures >= 3 && allow_musicbrainz {
                             allow_musicbrainz = false;
-                            logs.push(crate::BatchLogEntry {
+                            logs.push(crate::MissingTracksLogEntry {
                                 timestamp: current_timestamp().into(),
-                                track_title: "MusicBrainz unavailable".into(),
-                                track_artist: "".into(),
-                                details: "Switching to Deezer/iTunes for the rest of the scan"
-                                    .into(),
-                                action_text: "".into(),
+                                album: "MusicBrainz unavailable".into(),
+                                result: "Switching to Deezer/iTunes".into(),
+                                catalog: "—".into(),
                                 badge_text: "FALLBACK".into(),
                                 badge_type: "scan".into(),
-                                audio_path: "".into(),
                             });
                         }
                     } else {
@@ -2993,39 +2997,25 @@ pub(crate) fn wire_album_and_artist_views(
                     albums_checked += 1;
                     let missing = lyrics_core::missing_release_tracks(&release, &context.locals);
                     if missing.is_empty() {
-                        logs.push(crate::BatchLogEntry {
+                        logs.push(crate::MissingTracksLogEntry {
                             timestamp: current_timestamp().into(),
-                            track_title: album.clone().into(),
-                            track_artist: artist.clone().into(),
-                            details: format!(
-                                "Complete — {} track(s) on {}",
-                                release.tracks.len(),
-                                source
-                            )
-                            .into(),
-                            action_text: "".into(),
+                            album: format!("{artist} — {album}").into(),
+                            result: track_count_label(release.tracks.len()).into(),
+                            catalog: source.into(),
                             badge_text: "COMPLETE".into(),
                             badge_type: "synced".into(),
-                            audio_path: "".into(),
                         });
                     } else {
                         albums_with_missing += 1;
                         missing_total += missing.len();
-                        logs.push(crate::BatchLogEntry {
+                        logs.push(crate::MissingTracksLogEntry {
                             timestamp: current_timestamp().into(),
-                            track_title: album.clone().into(),
-                            track_artist: artist.clone().into(),
-                            details: format!(
-                                "{} missing of {} on {}",
-                                missing.len(),
-                                release.tracks.len(),
-                                source
-                            )
-                            .into(),
-                            action_text: "".into(),
+                            album: format!("{artist} — {album}").into(),
+                            result: format!("{} missing of {}", missing.len(), release.tracks.len())
+                                .into(),
+                            catalog: source.into(),
                             badge_text: "MISSING".into(),
                             badge_type: "missing".into(),
-                            audio_path: "".into(),
                         });
                         rows.push(crate::ActionListRow {
                             title: format!("{album} — {artist}").into(),

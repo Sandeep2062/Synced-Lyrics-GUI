@@ -19,9 +19,9 @@
 
 use crate::ui_audit::{Frame, Island, Rect, Report, FAINT_LUMA};
 use crate::{
-    AlbumData, ArtistData, BatchLogEntry, BatchStats, EditorSyncedLine, HealthResultLog,
-    HealthTrackRow, LogEntry, LyricLine, MainWindow, PreviewDiffItem, ProviderCandidate,
-    ProviderSearchState, TrackData,
+    ActionListRow, AlbumData, ArtistData, BatchLogEntry, BatchStats, EditorSyncedLine,
+    HealthResultLog, HealthTrackRow, LogEntry, LyricLine, MainWindow, MissingTracksLogEntry,
+    PreviewDiffItem, ProviderCandidate, ProviderSearchState, TrackData,
 };
 use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
@@ -765,6 +765,80 @@ fn worst_case_batch_logs() -> Vec<BatchLogEntry> {
             badge_text: SharedString::from("PLAIN"),
             badge_type: SharedString::from("plain"),
             audio_path: SharedString::from("/music/narayan-gopal-resham-firiri.mp3"),
+        },
+    ]
+}
+
+fn sample_missing_tracks_logs() -> Vec<MissingTracksLogEntry> {
+    vec![
+        MissingTracksLogEntry {
+            timestamp: SharedString::from("11:00:43"),
+            album: SharedString::from("Killstation — Broken"),
+            result: SharedString::from("1 track"),
+            catalog: SharedString::from("Deezer"),
+            badge_text: SharedString::from("COMPLETE"),
+            badge_type: SharedString::from("synced"),
+        },
+        MissingTracksLogEntry {
+            timestamp: SharedString::from("11:00:45"),
+            album: SharedString::from("Cigarettes After Sex — Bubblegum"),
+            result: SharedString::from("2 tracks"),
+            catalog: SharedString::from("Deezer"),
+            badge_text: SharedString::from("COMPLETE"),
+            badge_type: SharedString::from("synced"),
+        },
+        MissingTracksLogEntry {
+            timestamp: SharedString::from("11:00:48"),
+            album: SharedString::from("LIL NORZZA — Bye Bhannu La"),
+            result: SharedString::from("No release on any catalog"),
+            catalog: SharedString::from("—"),
+            badge_text: SharedString::from("NOT FOUND"),
+            badge_type: SharedString::from("missing"),
+        },
+        MissingTracksLogEntry {
+            timestamp: SharedString::from("11:00:50"),
+            album: SharedString::from("Lil Peep — CALIFORNIA GIRLS"),
+            result: SharedString::from("3 missing of 6"),
+            catalog: SharedString::from("MusicBrainz"),
+            badge_text: SharedString::from("MISSING"),
+            badge_type: SharedString::from("missing"),
+        },
+        MissingTracksLogEntry {
+            timestamp: SharedString::from("11:00:52"),
+            album: SharedString::from("MusicBrainz unavailable"),
+            result: SharedString::from("Switching to Deezer/iTunes"),
+            catalog: SharedString::from("—"),
+            badge_text: SharedString::from("FALLBACK"),
+            badge_type: SharedString::from("scan"),
+        },
+        MissingTracksLogEntry {
+            timestamp: SharedString::from("11:00:55"),
+            album: SharedString::from("🎵🔥 殘響散歌 / 鬼滅の刃 遊郭編 音楽鑑賞用超長尺曲名テスト 90-Character Multilingual Extreme Stress Test Title 123456789"),
+            result: SharedString::from("12 tracks"),
+            catalog: SharedString::from("MusicBrainz"),
+            badge_text: SharedString::from("COMPLETE"),
+            badge_type: SharedString::from("synced"),
+        },
+    ]
+}
+
+fn sample_missing_tracks_rows() -> Vec<ActionListRow> {
+    vec![
+        ActionListRow {
+            title: SharedString::from("2 · Second Song"),
+            subtitle: SharedString::from("Disc 1 · 3:45 · Example Artist"),
+        },
+        ActionListRow {
+            title: SharedString::from("3 · Third Song"),
+            subtitle: SharedString::from("Disc 1 · 4:12 · Example Artist"),
+        },
+        ActionListRow {
+            title: SharedString::from("Matched local tracks (1)"),
+            subtitle: SharedString::from("Local files matched to this release"),
+        },
+        ActionListRow {
+            title: SharedString::from("✓ First Song"),
+            subtitle: SharedString::from("→ First Song · disc 1 track 1"),
         },
     ]
 }
@@ -1539,6 +1613,63 @@ pub(crate) fn run_snapshot_gate() {
                 &mut report,
             );
             ui.set_batch_download_open(false);
+
+            // ---------------------------------------------------------------
+            // View 13: Missing Tracks Dialog (catalog lookup table & results)
+            // ---------------------------------------------------------------
+            ui.set_missing_tracks_open(true);
+            ui.set_missing_tracks_running(true);
+            ui.set_missing_tracks_finished(false);
+            ui.set_missing_tracks_progress(0.23);
+            ui.set_missing_tracks_progress_text("95 / 416 albums".into());
+            ui.set_missing_tracks_phase_text("Checking albums…".into());
+            ui.set_missing_tracks_current_album("Ghostemane — DÆMON EP".into());
+            ui.set_missing_tracks_title("Missing tracks — whole library".into());
+            ui.set_missing_tracks_subtitle("Checking 416 album(s) against online catalogs…".into());
+            ui.set_missing_tracks_logs(ModelRc::new(VecModel::from(sample_missing_tracks_logs())));
+            let name_missing_log = format!("view-13-missing-tracks-log-{width}");
+            let f_missing_log = capture_sized(&name_missing_log, width, height, &mut report);
+            audit_frame(&f_missing_log, &name_missing_log, &mut report);
+            let missing_card_w = 720.min(w.saturating_sub(32));
+            let missing_cx0 = (w.saturating_sub(missing_card_w)) / 2;
+            let missing_cx1 = missing_cx0 + missing_card_w;
+            let missing_card_h = 640.min(h.saturating_sub(32));
+            let missing_cy0 = (h.saturating_sub(missing_card_h)) / 2;
+            let missing_cy1 = missing_cy0 + missing_card_h;
+            f_missing_log.check_text_outside_container(
+                Rect::new(missing_cx0, missing_cx1, missing_cy0, missing_cy1),
+                20,
+                &format!("[{name_missing_log}] missing tracks dialog card"),
+                &mut report,
+            );
+
+            ui.set_missing_tracks_running(false);
+            ui.set_missing_tracks_finished(true);
+            ui.set_missing_tracks_progress(1.0);
+            ui.set_missing_tracks_progress_text("416 / 416 albums".into());
+            ui.set_missing_tracks_phase_text(
+                "Done — 2 album(s) incomplete, 5 song(s) missing.".into(),
+            );
+            ui.set_missing_tracks_current_album("".into());
+            ui.set_missing_tracks_subtitle("416 of 416 album(s) checked · 2 with missing tracks · 5 missing song(s) · 1 not found on MusicBrainz/Deezer/iTunes".into());
+            ui.set_missing_tracks_rows(ModelRc::new(VecModel::from(sample_missing_tracks_rows())));
+            ui.set_missing_tracks_row_queries(ModelRc::new(VecModel::from(vec![
+                SharedString::from("Second Song Example Artist"),
+                SharedString::from("Third Song Example Artist"),
+                SharedString::from(""),
+                SharedString::from(""),
+            ])));
+            let name_missing_results = format!("view-13b-missing-tracks-results-{width}");
+            let f_missing_results =
+                capture_sized(&name_missing_results, width, height, &mut report);
+            audit_frame(&f_missing_results, &name_missing_results, &mut report);
+            f_missing_results.check_text_outside_container(
+                Rect::new(missing_cx0, missing_cx1, missing_cy0, missing_cy1),
+                20,
+                &format!("[{name_missing_results}] missing tracks dialog card"),
+                &mut report,
+            );
+            ui.set_missing_tracks_open(false);
         }
     });
 
