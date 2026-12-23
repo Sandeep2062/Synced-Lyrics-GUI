@@ -1,11 +1,21 @@
 import { Theme } from "theme.slint";
 import { IconButton } from "components.slint";
 import { ListView } from "std-widgets.slint";
-import { BatchLogEntry } from "batch_download_dialog.slint";
 import { ActionListRow } from "action_list_dialog.slint";
 
-// Album-completeness scan: live MusicBrainz progress (one album per row of the
-// log) with a working Stop, then the missing-track list in the same dialog.
+// One row of the live catalog-lookup table. Structured so every album lands in
+// aligned columns instead of a free-form log line.
+export struct MissingTracksLogEntry {
+    timestamp: string,
+    album: string,
+    result: string,
+    catalog: string,
+    badge-text: string,
+    badge-type: string, // "synced", "missing", "error", "scan"
+}
+
+// Album-completeness scan: live catalog progress (one album per row of the
+// table) with a working Stop, then the missing-track list in the same dialog.
 export component MissingTracksDialog inherits Rectangle {
     in-out property <bool> is-running: false;
     in-out property <bool> is-finished: false;
@@ -17,7 +27,7 @@ export component MissingTracksDialog inherits Rectangle {
     in-out property <string> subtitle: "";
     in-out property <string> edition-label: "";
     in-out property <bool> can-cycle: false;
-    in-out property <[BatchLogEntry]> logs: [];
+    in-out property <[MissingTracksLogEntry]> logs: [];
     in-out property <[ActionListRow]> rows: [];
     in-out property <[string]> row-queries: [];
 
@@ -25,6 +35,18 @@ export component MissingTracksDialog inherits Rectangle {
     callback close();
     callback next-edition();
     callback search-row(int);
+
+    // Shared table geometry: the header and every row use the same widths and
+    // gaps so the columns line up exactly. Only one column per table stretches;
+    // the rest are fixed so content width never shifts a column boundary.
+    property <length> status-col: 78px;
+    property <length> result-col: 180px;
+    property <length> catalog-col: 74px;
+    property <length> time-col: 50px;
+    property <length> detail-col: 240px;
+    property <length> action-col: 64px;
+    property <length> col-gap: 8px;
+    property <length> row-pad: 12px;
 
     background: Theme.scrim-dialog;
 
@@ -227,163 +249,288 @@ export component MissingTracksDialog inherits Rectangle {
                     border-color: Theme.stroke-soft;
                     clip: true;
 
-                    if root.is-running: ListView {
-                        for entry in root.logs: Rectangle {
-                            height: 46px;
-
-                            Rectangle {
-                                y: parent.height - 1px;
-                                height: 1px;
-                                background: Theme.divider;
-                            }
+                    VerticalLayout {
+                        // Table header: one column set per state.
+                        if root.is-running: Rectangle {
+                            height: 28px;
+                            background: Theme.bg-surface;
 
                             HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 10px;
-                                spacing: 8px;
-                                alignment: center;
-
-                                Rectangle {
-                                    width: 68px;
-                                    height: 18px;
-                                    border-radius: 9px;
-                                    y: (parent.height - self.height) / 2;
-                                    background:
-                                        entry.badge-type == "synced" ? Theme.status-synced-bg :
-                                        entry.badge-type == "missing" ? Theme.status-missing-bg :
-                                        entry.badge-type == "error" ? Theme.status-missing-bg :
-                                        entry.badge-type == "scan" ? Theme.badge-violet-bg : Theme.badge-neutral-bg;
-                                    border-width: 1px;
-                                    border-color:
-                                        entry.badge-type == "synced" ? Theme.status-synced :
-                                        entry.badge-type == "missing" ? Theme.status-missing :
-                                        entry.badge-type == "error" ? Theme.status-missing :
-                                        entry.badge-type == "scan" ? Theme.accent-violet : Theme.text-dim;
-
-                                    Text {
-                                        text: entry.badge-text;
-                                        color:
-                                            entry.badge-type == "synced" ? Theme.status-synced :
-                                            entry.badge-type == "missing" ? Theme.status-missing :
-                                            entry.badge-type == "error" ? Theme.status-missing :
-                                            entry.badge-type == "scan" ? Theme.accent-violet : Theme.text-muted;
-                                        font-size: 10px;
-                                        font-weight: 700;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                    }
-                                }
-
-                                VerticalLayout {
-                                    horizontal-stretch: 1;
-                                    min-width: 0px;
-                                    alignment: center;
-                                    spacing: 1px;
-
-                                    Text {
-                                        text: entry.track-artist != ""
-                                            ? (entry.track-artist + " — " + entry.track-title)
-                                            : entry.track-title;
-                                        color: Theme.text-primary;
-                                        font-size: 12px;
-                                        font-weight: 600;
-                                        overflow: elide;
-                                        min-width: 0px;
-                                    }
-                                    Text {
-                                        text: entry.details;
-                                        color: Theme.text-muted;
-                                        font-size: 11px;
-                                        overflow: elide;
-                                        min-width: 0px;
-                                    }
-                                }
+                                padding-left: root.row-pad;
+                                padding-right: root.row-pad;
+                                spacing: root.col-gap;
 
                                 Text {
-                                    text: entry.timestamp;
+                                    width: root.status-col;
+                                    text: "STATUS";
                                     color: Theme.text-dim;
                                     font-size: 10px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.6px;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: "ALBUM";
+                                    color: Theme.text-dim;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.6px;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    width: root.result-col;
+                                    text: "RESULT";
+                                    color: Theme.text-dim;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.6px;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    width: root.catalog-col;
+                                    text: "CATALOG";
+                                    color: Theme.text-dim;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.6px;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    width: root.time-col;
+                                    text: "TIME";
+                                    color: Theme.text-dim;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.6px;
+                                    horizontal-alignment: right;
                                     vertical-alignment: center;
                                 }
                             }
-                        }
-                    }
-
-                    if !root.is-running: ListView {
-                        for row[i] in root.rows: Rectangle {
-                            height: 44px;
-                            background: (i < root.row-queries.length && root.row-queries[i] != "" && row_ta.has-hover)
-                                ? Theme.bg-hover : transparent;
 
                             Rectangle {
                                 y: parent.height - 1px;
                                 height: 1px;
                                 background: Theme.divider;
                             }
+                        }
+
+                        if !root.is-running: Rectangle {
+                            height: 28px;
+                            background: Theme.bg-surface;
 
                             HorizontalLayout {
-                                padding-left: 10px;
-                                padding-right: 10px;
-                                spacing: 8px;
-                                alignment: center;
+                                padding-left: root.row-pad;
+                                padding-right: root.row-pad;
+                                spacing: root.col-gap;
 
-                                VerticalLayout {
+                                Text {
                                     horizontal-stretch: 1;
-                                    min-width: 0px;
-                                    spacing: 1px;
-                                    alignment: center;
+                                    text: "TRACK";
+                                    color: Theme.text-dim;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.6px;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    width: root.detail-col;
+                                    text: "DETAIL";
+                                    color: Theme.text-dim;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.6px;
+                                    vertical-alignment: center;
+                                }
+                                Text {
+                                    width: root.action-col;
+                                    text: "SEARCH";
+                                    color: Theme.text-dim;
+                                    font-size: 10px;
+                                    font-weight: 700;
+                                    letter-spacing: 0.6px;
+                                    horizontal-alignment: right;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            Rectangle {
+                                y: parent.height - 1px;
+                                height: 1px;
+                                background: Theme.divider;
+                            }
+                        }
+
+                        if root.is-running: ListView {
+                            vertical-stretch: 1;
+
+                            for entry[idx] in root.logs: Rectangle {
+                                height: 34px;
+                                background: Math.mod(idx, 2) == 0 ? Theme.bg-sunken-hover : transparent;
+
+                                Rectangle {
+                                    y: parent.height - 1px;
+                                    height: 1px;
+                                    background: Theme.divider;
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: root.row-pad;
+                                    padding-right: root.row-pad;
+                                    spacing: root.col-gap;
+
+                                    Rectangle {
+                                        width: root.status-col;
+                                        height: 20px;
+                                        border-radius: 10px;
+                                        y: (parent.height - self.height) / 2;
+                                        background:
+                                            entry.badge-type == "synced" ? Theme.status-synced-bg :
+                                            entry.badge-type == "missing" ? Theme.status-missing-bg :
+                                            entry.badge-type == "error" ? Theme.status-missing-bg :
+                                            entry.badge-type == "scan" ? Theme.badge-violet-bg : Theme.badge-neutral-bg;
+                                        border-width: 1px;
+                                        border-color:
+                                            entry.badge-type == "synced" ? Theme.status-synced :
+                                            entry.badge-type == "missing" ? Theme.status-missing :
+                                            entry.badge-type == "error" ? Theme.status-missing :
+                                            entry.badge-type == "scan" ? Theme.accent-violet : Theme.text-dim;
+
+                                        Text {
+                                            text: entry.badge-text;
+                                            color:
+                                                entry.badge-type == "synced" ? Theme.status-synced :
+                                                entry.badge-type == "missing" ? Theme.status-missing :
+                                                entry.badge-type == "error" ? Theme.status-missing :
+                                                entry.badge-type == "scan" ? Theme.accent-violet : Theme.text-muted;
+                                            font-size: 9px;
+                                            font-weight: 700;
+                                            letter-spacing: 0.4px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
 
                                     Text {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        text: entry.album;
+                                        color: Theme.text-primary;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    Text {
+                                        width: root.result-col;
+                                        text: entry.result;
+                                        color: Theme.text-muted;
+                                        font-size: 11px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    Text {
+                                        width: root.catalog-col;
+                                        text: entry.catalog;
+                                        color: Theme.text-muted;
+                                        font-size: 11px;
+                                        vertical-alignment: center;
+                                        overflow: elide;
+                                    }
+
+                                    Text {
+                                        width: root.time-col;
+                                        text: entry.timestamp;
+                                        color: Theme.text-dim;
+                                        font-size: 10px;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        if !root.is-running: ListView {
+                            vertical-stretch: 1;
+
+                            for row[i] in root.rows: Rectangle {
+                                height: 34px;
+                                background: (i < root.row-queries.length && root.row-queries[i] != "" && row_ta.has-hover)
+                                    ? Theme.bg-hover
+                                    : (Math.mod(i, 2) == 0 ? Theme.bg-sunken-hover : transparent);
+
+                                Rectangle {
+                                    y: parent.height - 1px;
+                                    height: 1px;
+                                    background: Theme.divider;
+                                }
+
+                                HorizontalLayout {
+                                    padding-left: root.row-pad;
+                                    padding-right: root.row-pad;
+                                    spacing: root.col-gap;
+
+                                    Text {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
                                         text: row.title;
                                         color: Theme.text-primary;
                                         font-size: 12px;
                                         font-weight: 600;
+                                        vertical-alignment: center;
                                         overflow: elide;
-                                        min-width: 0px;
                                     }
-                                    if row.subtitle != "": Text {
+
+                                    Text {
+                                        width: root.detail-col;
                                         text: row.subtitle;
-                                        color: Theme.text-dim;
+                                        color: Theme.text-muted;
                                         font-size: 11px;
+                                        vertical-alignment: center;
                                         overflow: elide;
-                                        min-width: 0px;
+                                    }
+
+                                    Text {
+                                        width: root.action-col;
+                                        text: (i < root.row-queries.length && root.row-queries[i] != "") ? "Search ↗" : "";
+                                        color: Theme.accent-violet;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        horizontal-alignment: right;
+                                        vertical-alignment: center;
                                     }
                                 }
 
-                                if i < root.row-queries.length && root.row-queries[i] != "": Text {
-                                    text: "Search ↗";
-                                    color: Theme.accent-violet;
-                                    font-size: 11px;
-                                    font-weight: 600;
-                                    vertical-alignment: center;
-                                }
-                            }
-
-                            row_ta := TouchArea {
-                                mouse-cursor: (i < root.row-queries.length && root.row-queries[i] != "") ? pointer : default;
-                                clicked => {
-                                    if (i < root.row-queries.length && root.row-queries[i] != "") {
-                                        root.search-row(i);
+                                row_ta := TouchArea {
+                                    mouse-cursor: (i < root.row-queries.length && root.row-queries[i] != "") ? pointer : default;
+                                    clicked => {
+                                        if (i < root.row-queries.length && root.row-queries[i] != "") {
+                                            root.search-row(i);
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    if root.is-running && root.logs.length == 0: Text {
-                        text: "Starting catalog lookup…";
-                        color: Theme.text-muted;
-                        font-size: 12px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                    }
+                        if root.is-running && root.logs.length == 0: Text {
+                            vertical-stretch: 1;
+                            text: "Starting catalog lookup…";
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
 
-                    if !root.is-running && root.rows.length == 0: Text {
-                        text: "Nothing missing — every checked album is complete.";
-                        color: Theme.text-muted;
-                        font-size: 12px;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
+                        if !root.is-running && root.rows.length == 0: Text {
+                            vertical-stretch: 1;
+                            text: "Nothing missing — every checked album is complete.";
+                            color: Theme.text-muted;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
                     }
                 }
             }
