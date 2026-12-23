@@ -1,3 +1,4 @@
+pub mod album_sources;
 pub mod art;
 pub mod audio;
 pub mod autosync;
@@ -28,6 +29,10 @@ pub mod tag_health;
 pub mod tags;
 pub mod translation;
 
+pub use album_sources::{
+    fetch_album_release, fetch_deezer_album, fetch_itunes_album, release_source_label,
+    search_deezer_albums, search_itunes_albums,
+};
 pub use art::{
     artwork_stamp, clear_folder_art_cache, extract_cover_art, extract_cover_art_with_fallback,
     folder_art_fingerprint, folder_cover_art, folder_cover_thumbnail, thumbnail_jpeg, ArtCache,

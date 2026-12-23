@@ -1542,13 +1542,13 @@ fn artist_credit_summary(value: &serde_json::Value) -> (String, String) {
 const MUSICBRAINZ_CACHE_TTL_SECS: u64 = 7 * 24 * 60 * 60;
 const MUSICBRAINZ_CACHE_MAX_ENTRIES: usize = 400;
 
-fn musicbrainz_cache_path() -> Option<PathBuf> {
+pub(crate) fn musicbrainz_cache_path() -> Option<PathBuf> {
     crate::config::app_data_dir()
         .ok()
         .map(|dir| dir.join("musicbrainz_cache.json"))
 }
 
-fn unix_now() -> u64 {
+pub(crate) fn unix_now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_secs())
@@ -1563,7 +1563,11 @@ fn musicbrainz_cache_read(path: &Path) -> serde_json::Map<String, serde_json::Va
         .unwrap_or_default()
 }
 
-fn musicbrainz_cache_get_at(path: &Path, key: &str, now: u64) -> Option<serde_json::Value> {
+pub(crate) fn musicbrainz_cache_get_at(
+    path: &Path,
+    key: &str,
+    now: u64,
+) -> Option<serde_json::Value> {
     let entries = musicbrainz_cache_read(path);
     let entry = entries.get(key)?;
     let fetched_at = entry
@@ -1576,7 +1580,12 @@ fn musicbrainz_cache_get_at(path: &Path, key: &str, now: u64) -> Option<serde_js
     entry.get("value").cloned()
 }
 
-fn musicbrainz_cache_put_at(path: &Path, key: &str, value: &serde_json::Value, now: u64) {
+pub(crate) fn musicbrainz_cache_put_at(
+    path: &Path,
+    key: &str,
+    value: &serde_json::Value,
+    now: u64,
+) {
     let mut entries = musicbrainz_cache_read(path);
     entries.insert(
         key.to_string(),
@@ -1619,9 +1628,94 @@ pub fn clear_musicbrainz_cache() -> bool {
     }
 }
 
+/// Strip symbols MusicBrainz's search parser chokes on (`☆`, `†`, `/`, `;`,
+/// ...) so a second query can still find the album when the literal title
+/// returns nothing.
+fn sanitize_musicbrainz_term(text: &str) -> String {
+    let mut cleaned = String::with_capacity(text.len());
+    let mut last_space = false;
+    for ch in text.chars() {
+        if ch.is_alphanumeric() || ch == '\'' {
+            cleaned.push(ch);
+            last_space = false;
+        } else if !last_space && !cleaned.is_empty() {
+            cleaned.push(' ');
+            last_space = true;
+        }
+    }
+    cleaned.trim().to_string()
+}
+
+fn musicbrainz_query(artist: &str, album: &str) -> String {
+    let clean = |text: &str| text.replace('"', "'");
+    if artist.is_empty() {
+        format!("release:\"{}\"", clean(album))
+    } else {
+        format!(
+            "artist:\"{}\" AND release:\"{}\"",
+            clean(artist),
+            clean(album)
+        )
+    }
+}
+
+fn musicbrainz_get_with_retry(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    query: &[(&str, &str)],
+    label: &str,
+) -> Result<serde_json::Value, String> {
+    const ATTEMPTS: usize = 3;
+    let mut last_error = String::new();
+    for attempt in 0..ATTEMPTS {
+        if attempt > 0 {
+            let delay = if attempt == 1 { 2 } else { 5 };
+            std::thread::sleep(Duration::from_secs(delay));
+        }
+        let response = match client.get(url).query(query).send() {
+            Ok(response) => response,
+            Err(error) => {
+                last_error = format!("{label}: {error}");
+                continue;
+            }
+        };
+        let status = response.status();
+        if status.is_success() {
+            match response.json::<serde_json::Value>() {
+                Ok(body) => {
+                    if let Some(error) = body.get("error").and_then(|value| value.as_str()) {
+                        last_error = format!("{label}: {error}");
+                        continue;
+                    }
+                    return Ok(body);
+                }
+                Err(error) => {
+                    last_error = format!("MusicBrainz reply was not JSON: {error}");
+                    continue;
+                }
+            }
+        }
+        last_error = format!("{label}: HTTP {status}");
+        if !matches!(status.as_u16(), 429 | 500 | 502 | 503 | 504) {
+            return Err(last_error);
+        }
+        if let Some(retry_after) = response
+            .headers()
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<u64>().ok())
+        {
+            std::thread::sleep(Duration::from_secs(retry_after.min(10)));
+        }
+    }
+    Err(last_error)
+}
+
 /// Search MusicBrainz releases by artist + album (for the album-level
 /// tagger's release picker). Replies are cached for a week so repeat
-/// missing-track scans do not spend the 1 req/s budget again.
+/// missing-track scans do not spend the 1 req/s budget again. Busy replies
+/// (429/503/504) are retried with backoff, and a symbol-stripped query is
+/// tried when the literal title finds nothing.
 pub fn search_musicbrainz_releases(
     artist: &str,
     album: &str,
@@ -1631,39 +1725,64 @@ pub fn search_musicbrainz_releases(
     if album.is_empty() {
         return Err("Enter an album name first, then search releases.".to_string());
     }
-    let clean = |text: &str| text.replace('"', "'");
-    let query = if artist.is_empty() {
-        format!("release:{}", clean(album))
-    } else {
-        format!("artist:{} AND release:{}", clean(artist), clean(album))
-    };
-    let cache_key = format!("search:{}|{}", artist.to_lowercase(), album.to_lowercase());
-    let cache_path = musicbrainz_cache_path();
-    let now = unix_now();
-    if let Some(path) = cache_path.as_deref() {
-        if let Some(body) = musicbrainz_cache_get_at(path, &cache_key, now) {
-            return Ok(parse_musicbrainz_release_summaries(&body));
+    let client = musicbrainz_client()?;
+    let mut terms = vec![(artist.to_string(), album.to_string())];
+    let clean_artist = sanitize_musicbrainz_term(artist);
+    let clean_album = sanitize_musicbrainz_term(album);
+    if clean_album != album || clean_artist != artist {
+        terms.push((clean_artist, clean_album));
+    }
+    let mut last_error: Option<String> = None;
+    let mut any_success = false;
+    for (query_artist, query_album) in terms {
+        if query_album.trim().is_empty() {
+            continue;
+        }
+        let query = musicbrainz_query(&query_artist, &query_album);
+        let cache_key = format!(
+            "search:{}|{}",
+            query_artist.to_lowercase(),
+            query_album.to_lowercase()
+        );
+        let cache_path = musicbrainz_cache_path();
+        let now = unix_now();
+        if let Some(path) = cache_path.as_deref() {
+            if let Some(body) = musicbrainz_cache_get_at(path, &cache_key, now) {
+                any_success = true;
+                let summaries = parse_musicbrainz_release_summaries(&body);
+                if !summaries.is_empty() {
+                    return Ok(summaries);
+                }
+                continue;
+            }
+        }
+        match musicbrainz_get_with_retry(
+            &client,
+            "https://musicbrainz.org/ws/2/release/",
+            &[("query", query.as_str()), ("fmt", "json"), ("limit", "10")],
+            "MusicBrainz search failed",
+        ) {
+            Ok(body) => {
+                any_success = true;
+                if let Some(path) = cache_path.as_deref() {
+                    musicbrainz_cache_put_at(path, &cache_key, &body, now);
+                }
+                let summaries = parse_musicbrainz_release_summaries(&body);
+                if !summaries.is_empty() {
+                    return Ok(summaries);
+                }
+            }
+            Err(error) => {
+                last_error = Some(error);
+                break;
+            }
         }
     }
-    let client = musicbrainz_client()?;
-    let response = client
-        .get("https://musicbrainz.org/ws/2/release/")
-        .query(&[("query", query.as_str()), ("fmt", "json"), ("limit", "10")])
-        .send()
-        .map_err(|error| format!("MusicBrainz search failed: {error}"))?;
-    if !response.status().is_success() {
-        return Err(format!(
-            "MusicBrainz search failed: HTTP {}",
-            response.status()
-        ));
+    if any_success {
+        Ok(Vec::new())
+    } else {
+        Err(last_error.unwrap_or_else(|| "MusicBrainz search failed.".to_string()))
     }
-    let body: serde_json::Value = response
-        .json()
-        .map_err(|error| format!("MusicBrainz reply was not JSON: {error}"))?;
-    if let Some(path) = cache_path.as_deref() {
-        musicbrainz_cache_put_at(path, &cache_key, &body, now);
-    }
-    Ok(parse_musicbrainz_release_summaries(&body))
 }
 
 fn parse_musicbrainz_release_summaries(body: &serde_json::Value) -> Vec<MusicBrainzReleaseSummary> {
@@ -1746,20 +1865,12 @@ pub fn fetch_musicbrainz_release(release_id: &str) -> Result<MusicBrainzRelease,
         }
     }
     let client = musicbrainz_client()?;
-    let response = client
-        .get(format!("https://musicbrainz.org/ws/2/release/{release_id}"))
-        .query(&[("inc", "recordings+artists+labels+isrcs"), ("fmt", "json")])
-        .send()
-        .map_err(|error| format!("MusicBrainz release fetch failed: {error}"))?;
-    if !response.status().is_success() {
-        return Err(format!(
-            "MusicBrainz release fetch failed: HTTP {}",
-            response.status()
-        ));
-    }
-    let body: serde_json::Value = response
-        .json()
-        .map_err(|error| format!("MusicBrainz reply was not JSON: {error}"))?;
+    let body = musicbrainz_get_with_retry(
+        &client,
+        &format!("https://musicbrainz.org/ws/2/release/{release_id}"),
+        &[("inc", "recordings+artists+labels+isrcs"), ("fmt", "json")],
+        "MusicBrainz release fetch failed",
+    )?;
     if let Some(path) = cache_path.as_deref() {
         musicbrainz_cache_put_at(path, &cache_key, &body, now);
     }
@@ -2365,7 +2476,7 @@ pub fn plan_batch_rename(
 
 fn musicbrainz_client() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(30))
         .user_agent(concat!("SyncedLyricsGUI/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|error| format!("MusicBrainz client setup failed: {error}"))
@@ -3924,6 +4035,31 @@ mod tests {
         );
         assert_eq!(musicbrainz_cache_get_at(&path, "missing", 1_500), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sanitize_musicbrainz_term_strips_symbols() {
+        assert_eq!(sanitize_musicbrainz_term("Yungogth☆"), "Yungogth");
+        assert_eq!(sanitize_musicbrainz_term("† /3 †"), "3");
+        assert_eq!(sanitize_musicbrainz_term("☆ DEADBROKE ☆"), "DEADBROKE");
+        assert_eq!(sanitize_musicbrainz_term("t.A.T.u."), "t A T u");
+        assert_eq!(
+            sanitize_musicbrainz_term("Lil Peep; ITSOKTOCRY; Yungogth☆"),
+            "Lil Peep ITSOKTOCRY Yungogth"
+        );
+    }
+
+    #[test]
+    fn musicbrainz_query_quotes_terms() {
+        assert_eq!(
+            musicbrainz_query("Cold Hart", "2 Am"),
+            "artist:\"Cold Hart\" AND release:\"2 Am\""
+        );
+        assert_eq!(musicbrainz_query("", "Album"), "release:\"Album\"");
+        assert_eq!(
+            musicbrainz_query("A\"B", "C"),
+            "artist:\"A'B\" AND release:\"C\""
+        );
     }
 
     fn release_summary(

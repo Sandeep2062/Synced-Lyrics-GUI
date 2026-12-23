@@ -148,6 +148,7 @@ export component MissingTracksDialog inherits Rectangle {
                 }
 
                 Rectangle {
+                    width: 104px;
                     height: 24px;
                     border-radius: 12px;
                     background: root.is-running ? Theme.status-plain-bg : Theme.status-synced-bg;
@@ -204,7 +205,7 @@ export component MissingTracksDialog inherits Rectangle {
                 HorizontalLayout {
                     alignment: space-between;
                     Text {
-                        text: root.is-running ? "MusicBrainz lookup" : "Results";
+                        text: root.is-running ? "Catalog lookup" : "Results";
                         color: Theme.text-primary;
                         font-size: 12px;
                         font-weight: 700;
@@ -370,7 +371,7 @@ export component MissingTracksDialog inherits Rectangle {
                     }
 
                     if root.is-running && root.logs.length == 0: Text {
-                        text: "Starting MusicBrainz lookup…";
+                        text: "Starting catalog lookup…";
                         color: Theme.text-muted;
                         font-size: 12px;
                         horizontal-alignment: center;
@@ -395,7 +396,7 @@ export component MissingTracksDialog inherits Rectangle {
                 Text {
                     horizontal-stretch: 1;
                     text: root.is-running
-                        ? "Checking albums against MusicBrainz (1 request/second)…"
+                        ? "Checking albums against MusicBrainz, Deezer and iTunes…"
                         : (root.edition-label != ""
                             ? (root.edition-label + " · " + root.phase-text)
                             : root.phase-text);
