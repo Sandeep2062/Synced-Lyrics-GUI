@@ -204,12 +204,15 @@ component ProviderCard inherits Rectangle {
     }
 }
 
-// One optional credential row: label with a "How to get it" link that opens
-// the provider's signup page, a "Copy link" button for the same URL, the
-// password-style input, and a step-by-step hint.
+// One optional credential row: label with an optional warning badge (e.g.
+// "Paid account required") and a "How to get it" link that opens the
+// provider's signup page, a "Copy link" button for the same URL, the
+// password-style input, an always-visible note, and a step-by-step hint.
 export component KeyField inherits VerticalLayout {
     in-out property <string> label: "";
     in-out property <string> hint: "";
+    in-out property <string> badge: "";
+    in-out property <string> note: "";
     in-out property <string> placeholder: "";
     in-out property <string> link-label: "How to get it ↗";
     in-out property <string> link-url: "";
@@ -232,14 +235,42 @@ export component KeyField inherits VerticalLayout {
         spacing: 8px;
         alignment: space-between;
 
-        Text {
-            text: root.label;
-            color: Theme.text-muted;
-            font-size: 12px;
-            vertical-alignment: center;
+        HorizontalLayout {
+            spacing: 8px;
+            alignment: start;
             horizontal-stretch: 1;
-            overflow: elide;
             min-width: 0px;
+
+            Text {
+                text: root.label;
+                color: Theme.text-muted;
+                font-size: 12px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+                min-width: 0px;
+            }
+
+            if root.badge != "": Rectangle {
+                height: 18px;
+                border-radius: 9px;
+                background: Theme.badge-amber-bg;
+                border-width: 1px;
+                border-color: Theme.badge-amber-border;
+
+                HorizontalLayout {
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    alignment: center;
+                    Text {
+                        text: root.badge;
+                        color: Theme.accent-amber;
+                        font-size: 10px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
         }
 
         HorizontalLayout {
@@ -296,6 +327,13 @@ export component KeyField inherits VerticalLayout {
     field := TextField {
         password: root.password;
         placeholder: root.placeholder;
+    }
+
+    if root.note != "": Text {
+        text: root.note;
+        color: Theme.accent-amber;
+        font-size: 11px;
+        wrap: word-wrap;
     }
 
     if root.show-hint && root.hint != "": Text {
@@ -947,9 +985,11 @@ export component SettingsView inherits Rectangle {
                     }
 
                     KeyField {
-                        label: "Spotify Client ID (album catalog, optional — needs Spotify Premium)";
+                        label: "Spotify Client ID (album catalog, optional)";
+                        badge: "Paid account required";
+                        note: "Spotify's Web API needs Spotify Premium on the app owner's account — free accounts are blocked. Skip Spotify if you don't have Premium; the other catalogs still work.";
                         placeholder: "Client ID from developer.spotify.com/dashboard";
-                        hint: "How to get it:\n1. Open developer.spotify.com/dashboard and log in with a Spotify account.\n2. Click Create app (any name; Web API).\n3. Open the app → Settings → copy the Client ID.\nNeeds the Client Secret below too.\nNote: Spotify's Web API requires the app owner to have Spotify Premium — free accounts get \"blocked from accessing the Web API\". If you don't have Premium, skip Spotify; the other catalogs still work.";
+                        hint: "How to get it:\n1. Open developer.spotify.com/dashboard and log in with a Spotify account that has an active Premium subscription.\n2. Click Create app (any name; Web API).\n3. Open the app → Settings → copy the Client ID.\nNeeds the Client Secret below too.\nNote: Spotify's Web API requires the app owner to have Spotify Premium — free accounts get \"blocked from accessing the Web API\". If you don't have Premium, skip Spotify; the other catalogs still work.";
                         link-url: "https://developer.spotify.com/dashboard";
                         password: false;
                         text <=> root.spotify-client-id;
@@ -959,7 +999,9 @@ export component SettingsView inherits Rectangle {
                     }
 
                     KeyField {
-                        label: "Spotify Client Secret (album catalog, optional — needs Spotify Premium)";
+                        label: "Spotify Client Secret (album catalog, optional)";
+                        badge: "Paid account required";
+                        note: "Same Spotify app as the Client ID — requires Spotify Premium on the app owner's account.";
                         placeholder: "Client Secret from the same Spotify app";
                         hint: "How to get it:\n1. Open the same app at developer.spotify.com/dashboard.\n2. Click Settings → View client secret and copy it.\nUsed only to request a read-only catalog token; never stored in logs or diagnostics.\nNote: requires Spotify Premium on the app owner's account — free accounts are blocked from the Web API.";
                         link-url: "https://developer.spotify.com/dashboard";
