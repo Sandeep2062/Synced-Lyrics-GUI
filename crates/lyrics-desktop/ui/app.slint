@@ -746,6 +746,9 @@ export component MainWindow inherits Window {
     in-out property <string> settings-genius-token: "";
     in-out property <string> settings-acoustid-key: "";
     in-out property <string> settings-discogs-token: "";
+    in-out property <string> settings-lastfm-key: "";
+    in-out property <string> settings-spotify-client-id: "";
+    in-out property <string> settings-spotify-client-secret: "";
     in-out property <bool> settings-enable-lrclib: true;
     in-out property <bool> settings-enable-musixmatch: true;
     in-out property <bool> settings-enable-netease: true;
@@ -771,6 +774,7 @@ export component MainWindow inherits Window {
     in-out property <string> settings-inbox-dir: "";
     in-out property <string> settings-translation-lang: "es";
     in-out property <string> settings-data-status: "";
+    in-out property <string> settings-album-catalog-status: "Missing-track catalogs: MusicBrainz, Deezer, iTunes, QQ Music, JioSaavn";
     // Live per-provider quota text, refreshed from the core rate limiters.
     in-out property <string> quota-lrclib-limit: "Limit: 120/min · Unlimited/day";
     in-out property <string> quota-lrclib-remaining: "Remaining: 120/min";
@@ -824,6 +828,7 @@ export component MainWindow inherits Window {
     callback install-update();
     callback open-github();
     callback open-data-folder();
+    callback open-url(string);
     callback copy-diagnostics();
     callback backup-library();
     callback prune-cover-cache();
@@ -1082,6 +1087,7 @@ export component MainWindow inherits Window {
     in-out property <string> missing-tracks-title: "Missing tracks";
     in-out property <string> missing-tracks-subtitle: "";
     in-out property <string> missing-tracks-edition-label: "";
+    in-out property <string> missing-tracks-sources-label: "MusicBrainz, Deezer, iTunes, QQ Music and JioSaavn";
     in-out property <bool> missing-tracks-can-cycle: false;
     in-out property <[MissingTracksLogEntry]> missing-tracks-logs: [];
     in-out property <[ActionListRow]> missing-tracks-rows: [];
@@ -1370,6 +1376,9 @@ export component MainWindow inherits Window {
                     genius-token <=> root.settings-genius-token;
                     acoustid-key <=> root.settings-acoustid-key;
                     discogs-token <=> root.settings-discogs-token;
+                    lastfm-key <=> root.settings-lastfm-key;
+                    spotify-client-id <=> root.settings-spotify-client-id;
+                    spotify-client-secret <=> root.settings-spotify-client-secret;
                     enable-lrclib <=> root.settings-enable-lrclib;
                     enable-musixmatch <=> root.settings-enable-musixmatch;
                     enable-netease <=> root.settings-enable-netease;
@@ -1399,6 +1408,7 @@ export component MainWindow inherits Window {
                     show-translation <=> root.show-translation;
                     translation-lang <=> root.settings-translation-lang;
                     data-status: root.settings-data-status;
+                    album-catalog-status: root.settings-album-catalog-status;
                     quota-lrclib-limit: root.quota-lrclib-limit;
                     quota-lrclib-remaining: root.quota-lrclib-remaining;
                     quota-lrclib-exhausted: root.quota-lrclib-exhausted;
@@ -1450,6 +1460,7 @@ export component MainWindow inherits Window {
                     install-update => { root.install-update(); }
                     open-github => { root.open-github(); }
                     open-data-folder => { root.open-data-folder(); }
+                    open-url(url) => { root.open-url(url); }
                     copy-diagnostics => { root.copy-diagnostics(); }
                     backup-library => { root.backup-library(); }
                     prune-cover-cache => { root.prune-cover-cache(); }
@@ -2138,6 +2149,7 @@ export component MainWindow inherits Window {
         title: root.missing-tracks-title;
         subtitle: root.missing-tracks-subtitle;
         edition-label: root.missing-tracks-edition-label;
+        sources-label: root.missing-tracks-sources-label;
         can-cycle: root.missing-tracks-can-cycle;
         logs: root.missing-tracks-logs;
         rows: root.missing-tracks-rows;

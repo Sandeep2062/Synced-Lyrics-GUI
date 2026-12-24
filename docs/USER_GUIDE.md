@@ -336,6 +336,27 @@ cover art (and parsed artist/album/year) from Discogs — add a free token
 in Settings first. Headless: `synced-lyrics-cli tags <file>
 --fetch-discogs-cover`.
 
+**Album completeness (missing-track search):** *Find missing tracks* on an
+album card (or *Scan missing tracks* for the whole library) looks up the
+album's tracklist and lists the release tracks no local file matched, with
+one-click YouTube search per missing song. It tries MusicBrainz first and
+falls back to Deezer, iTunes, QQ Music and JioSaavn automatically — no API
+keys required. Optional free keys in Settings unlock extra fallback catalogs,
+each used only when its field is filled in:
+
+| Catalog | Where to get the key (Settings → Custom API Keys) |
+| --- | --- |
+| Discogs | discogs.com → Settings → Developers → Generate new token |
+| Last.fm | last.fm/api/account/create |
+| Genius | genius.com/api-clients → Create an API client → Generate Access Token |
+| Musixmatch | developer.musixmatch.com → Apps → Create an app |
+| Spotify | developer.spotify.com/dashboard → Create app → Client ID + Client Secret |
+
+Keys are stored in the OS credential store (or the settings file when no
+store is available), never appear in logs, diagnostics, cache keys or error
+messages, and are only sent over HTTPS to their own API host. The dialog
+footer lists the catalogs active for the current scan.
+
 **BPM, key, ISRC, label:** the editor also carries BPM, Musical Key,
 ISRC, and Label fields (ID3 `TBPM`/`TKEY`/`TSRC`/`TPUB`, Vorbis
 `BPM`/`INITIALKEY`/`ISRC`/`LABEL`, MP4 equivalents). They work in batch

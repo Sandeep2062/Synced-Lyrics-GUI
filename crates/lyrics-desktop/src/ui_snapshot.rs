@@ -1642,6 +1642,9 @@ pub(crate) fn run_snapshot_gate() {
             ui.set_missing_tracks_current_album("Ghostemane — DÆMON EP".into());
             ui.set_missing_tracks_title("Missing tracks — whole library".into());
             ui.set_missing_tracks_subtitle("Checking 416 album(s) against online catalogs…".into());
+            ui.set_missing_tracks_sources_label(
+                "MusicBrainz, Deezer, iTunes, QQ Music, JioSaavn, Discogs and Last.fm".into(),
+            );
             ui.set_missing_tracks_logs(ModelRc::new(VecModel::from(sample_missing_tracks_logs())));
             let name_missing_log = format!("view-13-missing-tracks-log-{width}");
             let f_missing_log = capture_sized(&name_missing_log, width, height, &mut report);

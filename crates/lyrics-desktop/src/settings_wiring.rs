@@ -197,10 +197,14 @@ pub(crate) fn build_diagnostics_report() -> String {
     .collect();
     out.push_str(&format!("Providers enabled: {}\n", enabled.join(", ")));
     out.push_str(&format!(
-        "Musixmatch key configured: {} · Genius token configured: {} · AcoustID key configured: {}\n",
+        "Musixmatch key configured: {} · Genius token configured: {} · AcoustID key configured: {} · Discogs token configured: {} · Last.fm key configured: {} · Spotify credentials configured: {}\n",
         !settings.musixmatch_api_key.trim().is_empty(),
         !settings.genius_api_token.trim().is_empty(),
         !settings.acoustid_api_key.trim().is_empty(),
+        !settings.discogs_token.trim().is_empty(),
+        !settings.lastfm_api_key.trim().is_empty(),
+        !settings.spotify_client_id.trim().is_empty()
+            && !settings.spotify_client_secret.trim().is_empty(),
     ));
     out.push_str(&format!(
         "Prefer word-sync: {} · Lyrics cache period (retry_days): {} · Backup before overwrite: {} · Embed in tags: {} · Scan on startup: {}\n",
@@ -405,13 +409,27 @@ pub(crate) fn backup_library_now() -> Result<std::path::PathBuf, String> {
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// One-line summary of the catalogs the missing-track search will try with
+/// the current settings (keyless sources plus any configured token-gated one).
+pub(crate) fn album_catalog_status_text(settings: &AppSettings) -> String {
+    let credentials = lyrics_core::AlbumSourceCredentials::from_settings(settings);
+    format!(
+        "Missing-track catalogs: {}",
+        lyrics_core::active_album_source_labels(&credentials).join(", ")
+    )
+}
+
 pub(crate) fn apply_settings_to_ui(window: &MainWindow, settings: &AppSettings) {
     window.set_app_version(env!("CARGO_PKG_VERSION").into());
+    window.set_settings_album_catalog_status(album_catalog_status_text(settings).into());
     window.set_settings_enable_lrclib(settings.lrclib_enabled);
     window.set_settings_enable_musixmatch(settings.musixmatch_enabled);
     window.set_settings_musixmatch_key(settings.musixmatch_api_key.clone().into());
     window.set_settings_acoustid_key(settings.acoustid_api_key.clone().into());
     window.set_settings_discogs_token(settings.discogs_token.clone().into());
+    window.set_settings_lastfm_key(settings.lastfm_api_key.clone().into());
+    window.set_settings_spotify_client_id(settings.spotify_client_id.clone().into());
+    window.set_settings_spotify_client_secret(settings.spotify_client_secret.clone().into());
     window.set_settings_enable_netease(settings.netease_enabled);
     window.set_settings_enable_megalobiz(settings.megalobiz_enabled);
     window.set_settings_enable_genius(settings.genius_enabled);
@@ -709,6 +727,9 @@ pub(crate) fn wire_settings_and_updates(window: &MainWindow) {
                 genius_api_token: w.get_settings_genius_token().to_string(),
                 acoustid_api_key: w.get_settings_acoustid_key().to_string(),
                 discogs_token: w.get_settings_discogs_token().to_string(),
+                lastfm_api_key: w.get_settings_lastfm_key().to_string(),
+                spotify_client_id: w.get_settings_spotify_client_id().to_string(),
+                spotify_client_secret: w.get_settings_spotify_client_secret().to_string(),
                 lrclib_base_url: w.get_settings_lrclib_url().to_string(),
                 request_interval_secs: w.get_settings_request_interval() as f64,
                 retry_days: match w.get_settings_cache_period_idx() {
@@ -754,6 +775,9 @@ pub(crate) fn wire_settings_and_updates(window: &MainWindow) {
                 Ok(()) => "Saved".to_string(),
                 Err(e) => format!("Could not save: {e}"),
             };
+            if status == "Saved" {
+                w.set_settings_album_catalog_status(album_catalog_status_text(&settings).into());
+            }
             // A platform the user just turned off (or whose key was
             // cleared) must not stay selected: fall back to All Enabled
             // instead of erroring on the next targeted search.
@@ -791,6 +815,20 @@ pub(crate) fn wire_settings_and_updates(window: &MainWindow) {
                 }
             }
             Err(e) => crate::applog_warn!("Could not locate data folder: {e}"),
+        });
+    }
+    {
+        // "How to get it" links in Settings: only web URLs are ever handed to
+        // the browser, never local paths or other schemes.
+        window.on_open_url(move |url| {
+            let url = url.to_string();
+            if !(url.starts_with("https://") || url.starts_with("http://")) {
+                crate::applog_warn!("Refusing to open non-web URL: {url}");
+                return;
+            }
+            if let Err(e) = open_in_browser(&url) {
+                crate::applog_warn!("Could not open {url}: {e}");
+            }
         });
     }
     {
@@ -1085,5 +1123,25 @@ mod tests {
         let defaults = AppSettings::default();
         assert!(defaults.is_dark);
         assert!(!defaults.embed_lyrics_in_tags);
+    }
+
+    #[test]
+    fn album_catalog_status_lists_only_configured_sources() {
+        let defaults = AppSettings::default();
+        assert_eq!(
+            album_catalog_status_text(&defaults),
+            "Missing-track catalogs: MusicBrainz, Deezer, iTunes, QQ Music, JioSaavn"
+        );
+        let configured = AppSettings {
+            discogs_token: "d".to_string(),
+            lastfm_api_key: "l".to_string(),
+            spotify_client_id: "id".to_string(),
+            spotify_client_secret: "secret".to_string(),
+            ..AppSettings::default()
+        };
+        assert_eq!(
+            album_catalog_status_text(&configured),
+            "Missing-track catalogs: MusicBrainz, Deezer, iTunes, QQ Music, JioSaavn, Discogs, Last.fm, Spotify"
+        );
     }
 }

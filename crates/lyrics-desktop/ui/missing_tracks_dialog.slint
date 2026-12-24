@@ -26,6 +26,7 @@ export component MissingTracksDialog inherits Rectangle {
     in-out property <string> title: "Missing tracks";
     in-out property <string> subtitle: "";
     in-out property <string> edition-label: "";
+    in-out property <string> sources-label: "MusicBrainz, Deezer, iTunes, QQ Music and JioSaavn";
     in-out property <bool> can-cycle: false;
     in-out property <[MissingTracksLogEntry]> logs: [];
     in-out property <[ActionListRow]> rows: [];
@@ -543,7 +544,7 @@ export component MissingTracksDialog inherits Rectangle {
                 Text {
                     horizontal-stretch: 1;
                     text: root.is-running
-                        ? "Checking albums against MusicBrainz, Deezer, iTunes, QQ Music and JioSaavn…"
+                        ? ("Checking albums against " + root.sources-label + "…")
                         : (root.edition-label != ""
                             ? (root.edition-label + " · " + root.phase-text)
                             : root.phase-text);

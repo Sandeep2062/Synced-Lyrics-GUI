@@ -40,10 +40,21 @@ pub struct AppSettings {
     /// acoustid.org). Stored in the OS credential store like other keys.
     #[serde(default)]
     pub acoustid_api_key: String,
-    /// Discogs API token for cover/tag lookup (free at
-    /// discogs.com/settings/developers). Credential-store backed.
+    /// Discogs API token for cover/tag lookup and the Discogs album fallback
+    /// (free at discogs.com/settings/developers). Credential-store backed.
     #[serde(default)]
     pub discogs_token: String,
+    /// Last.fm API key for the Last.fm album fallback (free at
+    /// last.fm/api/account/create). Credential-store backed.
+    #[serde(default)]
+    pub lastfm_api_key: String,
+    /// Spotify developer app client id for the Spotify album fallback
+    /// (developer.spotify.com/dashboard). Credential-store backed.
+    #[serde(default)]
+    pub spotify_client_id: String,
+    /// Spotify developer app client secret. Credential-store backed.
+    #[serde(default)]
+    pub spotify_client_secret: String,
     pub lrclib_base_url: String,
     pub request_interval_secs: f64,
     pub retry_days: u32,
@@ -147,6 +158,9 @@ impl Default for AppSettings {
             genius_api_token: String::new(),
             acoustid_api_key: String::new(),
             discogs_token: String::new(),
+            lastfm_api_key: String::new(),
+            spotify_client_id: String::new(),
+            spotify_client_secret: String::new(),
             lrclib_base_url: "https://lrclib.net".to_string(),
             request_interval_secs: 0.8,
             retry_days: 14,
@@ -388,6 +402,10 @@ pub fn load_settings() -> Result<AppSettings, ConfigError> {
     settings.genius_api_token = pick_credential("genius-api-token", &settings.genius_api_token);
     settings.acoustid_api_key = pick_credential("acoustid-api-key", &settings.acoustid_api_key);
     settings.discogs_token = pick_credential("discogs-token", &settings.discogs_token);
+    settings.lastfm_api_key = pick_credential("lastfm-api-key", &settings.lastfm_api_key);
+    settings.spotify_client_id = pick_credential("spotify-client-id", &settings.spotify_client_id);
+    settings.spotify_client_secret =
+        pick_credential("spotify-client-secret", &settings.spotify_client_secret);
     Ok(settings)
 }
 
@@ -412,6 +430,15 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), ConfigError> {
     }
     if store_credential("discogs-token", &settings.discogs_token) {
         persisted.discogs_token.clear();
+    }
+    if store_credential("lastfm-api-key", &settings.lastfm_api_key) {
+        persisted.lastfm_api_key.clear();
+    }
+    if store_credential("spotify-client-id", &settings.spotify_client_id) {
+        persisted.spotify_client_id.clear();
+    }
+    if store_credential("spotify-client-secret", &settings.spotify_client_secret) {
+        persisted.spotify_client_secret.clear();
     }
     let contents = serde_json::to_string_pretty(&persisted).map_err(ConfigError::Serialize)?;
     fs::write(path, contents).map_err(ConfigError::Write)
