@@ -788,6 +788,233 @@ pub fn active_album_source_labels(credentials: &AlbumSourceCredentials) -> Vec<&
     labels
 }
 
+/// Result of checking one configured credential against its provider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlbumSourceCheck {
+    pub source: &'static str,
+    pub ok: bool,
+    pub message: String,
+}
+
+/// Check every configured token-gated catalog credential with a lightweight
+/// API call. Unconfigured sources are skipped (not included in the result).
+pub fn validate_album_source_credentials(
+    credentials: &AlbumSourceCredentials,
+) -> Vec<AlbumSourceCheck> {
+    let mut checks = Vec::new();
+    if credentials.discogs_configured() {
+        checks.push(check_result(
+            "Discogs",
+            validate_discogs_token(&credentials.discogs_token),
+        ));
+    }
+    if credentials.lastfm_configured() {
+        checks.push(check_result(
+            "Last.fm",
+            validate_lastfm_api_key(&credentials.lastfm_api_key),
+        ));
+    }
+    if credentials.genius_configured() {
+        checks.push(check_result(
+            "Genius",
+            validate_genius_token(&credentials.genius_token),
+        ));
+    }
+    if credentials.musixmatch_configured() {
+        checks.push(check_result(
+            "Musixmatch",
+            validate_musixmatch_api_key(&credentials.musixmatch_api_key),
+        ));
+    }
+    if credentials.spotify_configured() {
+        checks.push(check_result(
+            "Spotify",
+            validate_spotify_credentials(
+                &credentials.spotify_client_id,
+                &credentials.spotify_client_secret,
+            ),
+        ));
+    }
+    checks
+}
+
+fn check_result(source: &'static str, result: Result<(), String>) -> AlbumSourceCheck {
+    match result {
+        Ok(()) => AlbumSourceCheck {
+            source,
+            ok: true,
+            message: "verified".to_string(),
+        },
+        Err(message) => AlbumSourceCheck {
+            source,
+            ok: false,
+            message,
+        },
+    }
+}
+
+/// Uncached GET returning the HTTP status and parsed JSON body (or Null).
+/// Used only by credential validation so a bad key is reported immediately.
+fn probe_json(
+    url: &str,
+    query: &[(&str, &str)],
+    headers: &[(&str, &str)],
+) -> Result<(u16, Value), String> {
+    let client = http_client()?;
+    let mut request = client.get(url).query(query);
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let response = request
+        .send()
+        .map_err(|error| format!("Request failed: {}", error.without_url()))?;
+    let status = response.status().as_u16();
+    let body = response.json::<Value>().unwrap_or(Value::Null);
+    Ok((status, body))
+}
+
+fn validate_discogs_token(token: &str) -> Result<(), String> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Err("Discogs token is not configured.".to_string());
+    }
+    let (status, _) = probe_json(
+        "https://api.discogs.com/database/search",
+        &[
+            ("type", "release"),
+            ("q", "test"),
+            ("per_page", "1"),
+            ("token", token),
+        ],
+        &[],
+    )?;
+    match status {
+        200 => Ok(()),
+        401 | 403 => Err("Discogs rejected the token.".to_string()),
+        429 => Err("Discogs rate limit reached — try again in a minute.".to_string()),
+        other => Err(format!("Discogs returned HTTP {other}.")),
+    }
+}
+
+fn validate_lastfm_api_key(api_key: &str) -> Result<(), String> {
+    let api_key = api_key.trim();
+    if api_key.is_empty() {
+        return Err("Last.fm API key is not configured.".to_string());
+    }
+    let (status, body) = probe_json(
+        "https://ws.audioscrobbler.com/2.0/",
+        &[
+            ("method", "album.search"),
+            ("album", "test"),
+            ("api_key", api_key),
+            ("format", "json"),
+            ("limit", "1"),
+        ],
+        &[],
+    )?;
+    if let Some(error) = body.get("error").and_then(|v| v.as_u64()) {
+        return Err(match error {
+            10 => "Last.fm rejected the API key.".to_string(),
+            26 => "Last.fm suspended this API key.".to_string(),
+            29 => "Last.fm rate limit reached — try again later.".to_string(),
+            other => format!("Last.fm returned error {other}."),
+        });
+    }
+    match status {
+        200 => Ok(()),
+        403 => Err("Last.fm rejected the API key.".to_string()),
+        other => Err(format!("Last.fm returned HTTP {other}.")),
+    }
+}
+
+fn validate_genius_token(token: &str) -> Result<(), String> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Err("Genius token is not configured.".to_string());
+    }
+    let auth = format!("Bearer {token}");
+    let (status, _) = probe_json(
+        "https://api.genius.com/search",
+        &[("q", "test")],
+        &[("Authorization", auth.as_str())],
+    )?;
+    match status {
+        200 => Ok(()),
+        401 => Err("Genius rejected the access token.".to_string()),
+        403 => Err("Genius denied access for this token.".to_string()),
+        429 => Err("Genius rate limit reached — try again later.".to_string()),
+        other => Err(format!("Genius returned HTTP {other}.")),
+    }
+}
+
+fn validate_musixmatch_api_key(api_key: &str) -> Result<(), String> {
+    let api_key = api_key.trim();
+    if api_key.is_empty() {
+        return Err("Musixmatch API key is not configured.".to_string());
+    }
+    let (status, body) = probe_json(
+        "https://api.musixmatch.com/ws/1.1/artist.search",
+        &[
+            ("q_artist", "test"),
+            ("page_size", "1"),
+            ("apikey", api_key),
+            ("format", "json"),
+        ],
+        &[],
+    )?;
+    if status != 200 {
+        return Err(match status {
+            401 | 403 => "Musixmatch rejected the API key.".to_string(),
+            429 => "Musixmatch rate limit reached — try again later.".to_string(),
+            other => format!("Musixmatch returned HTTP {other}."),
+        });
+    }
+    match musixmatch_status(&body) {
+        200 | 404 => Ok(()),
+        other => Err(musixmatch_status_error(other)),
+    }
+}
+
+fn validate_spotify_credentials(client_id: &str, client_secret: &str) -> Result<(), String> {
+    let client_id = client_id.trim();
+    let client_secret = client_secret.trim();
+    if client_id.is_empty() || client_secret.is_empty() {
+        return Err("Spotify client credentials are not configured.".to_string());
+    }
+    clear_spotify_token();
+    let token = spotify_access_token(client_id, client_secret)?;
+    let auth = format!("Bearer {token}");
+    let (status, body) = probe_json(
+        "https://api.spotify.com/v1/search",
+        &[("q", "test"), ("type", "album"), ("limit", "1")],
+        &[("Authorization", auth.as_str())],
+    )?;
+    if status == 200 {
+        return Ok(());
+    }
+    let message = body
+        .get("error")
+        .and_then(|e| e.get("message"))
+        .and_then(|m| m.as_str())
+        .unwrap_or_default();
+    if status == 403 && message.to_lowercase().contains("premium") {
+        return Err(
+            "Spotify requires the app owner to have Spotify Premium — the Web API is blocked for free accounts."
+                .to_string(),
+        );
+    }
+    match status {
+        401 => Err("Spotify rejected the access token.".to_string()),
+        403 => Err(if message.trim().is_empty() {
+            "Spotify denied access for this app.".to_string()
+        } else {
+            format!("Spotify: {message}")
+        }),
+        429 => Err("Spotify rate limit reached — try again later.".to_string()),
+        other => Err(format!("Spotify returned HTTP {other}.")),
+    }
+}
+
 fn encode_component(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
@@ -1943,6 +2170,27 @@ fn spotify_access_token(client_id: &str, client_secret: &str) -> Result<String, 
         return Err("Spotify rejected the client credentials.".to_string());
     }
     if !status.is_success() {
+        let body: Value = response.json().unwrap_or(Value::Null);
+        let message = body
+            .get("error_description")
+            .and_then(|v| v.as_str())
+            .or_else(|| {
+                body.get("error").and_then(|e| {
+                    e.get("message")
+                        .and_then(|m| m.as_str())
+                        .or_else(|| e.as_str())
+                })
+            })
+            .unwrap_or_default();
+        if message.to_lowercase().contains("premium") {
+            return Err(
+                "Spotify requires the app owner to have Spotify Premium — the Web API is blocked for free accounts."
+                    .to_string(),
+            );
+        }
+        if !message.trim().is_empty() {
+            return Err(format!("Spotify token request failed: {message}"));
+        }
         return Err(format!("Spotify token request returned HTTP {status}"));
     }
     let body: Value = response
@@ -2760,6 +3008,27 @@ mod tests {
         )
         .unwrap_err()
         .contains("not configured"));
+    }
+
+    #[test]
+    fn validation_skips_unconfigured_sources_and_rejects_empty_credentials() {
+        let none = AlbumSourceCredentials::default();
+        assert!(validate_album_source_credentials(&none).is_empty());
+        assert!(validate_discogs_token("")
+            .unwrap_err()
+            .contains("not configured"));
+        assert!(validate_lastfm_api_key("")
+            .unwrap_err()
+            .contains("not configured"));
+        assert!(validate_genius_token("")
+            .unwrap_err()
+            .contains("not configured"));
+        assert!(validate_musixmatch_api_key("")
+            .unwrap_err()
+            .contains("not configured"));
+        assert!(validate_spotify_credentials("id", "")
+            .unwrap_err()
+            .contains("not configured"));
     }
 
     #[test]

@@ -357,6 +357,12 @@ store is available), never appear in logs, diagnostics, cache keys or error
 messages, and are only sent over HTTPS to their own API host. The dialog
 footer lists the catalogs active for the current scan.
 
+Saving Settings checks every configured key against its provider with a
+lightweight API call and shows ✓ verified or ✗ with the reason (invalid key,
+rate limit, etc.). Spotify's Web API requires the app owner to have Spotify
+Premium — free Spotify accounts are blocked from the Web API, so skip Spotify
+if you don't have Premium; the other catalogs still work.
+
 **BPM, key, ISRC, label:** the editor also carries BPM, Musical Key,
 ISRC, and Label fields (ID3 `TBPM`/`TKEY`/`TSRC`/`TPUB`, Vorbis
 `BPM`/`INITIALKEY`/`ISRC`/`LABEL`, MP4 equivalents). They work in batch
