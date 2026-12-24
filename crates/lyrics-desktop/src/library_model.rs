@@ -2056,8 +2056,28 @@ struct ChosenRelease {
     musicbrainz_failed: bool,
 }
 
-/// Try one fallback catalog (Deezer or iTunes): rank its album hits, fetch
-/// the best one, and return it when it matches at least one local track.
+/// A fallback search hit is only worth fetching when its title and artist are
+/// close to the local album. Fuzzy catalogs (JioSaavn, QQ Music) return loosely
+/// related albums for underground releases; without this gate a wrong release
+/// with a matching track title could be picked and the album would look
+/// complete.
+fn fallback_summary_is_relevant(
+    summary: &lyrics_core::MusicBrainzReleaseSummary,
+    artist: &str,
+    album: &str,
+) -> bool {
+    let title_score = lyrics_core::similarity(album, &summary.title);
+    let artist_score = if artist.trim().is_empty() || summary.artist.trim().is_empty() {
+        1.0
+    } else {
+        lyrics_core::similarity(artist, &summary.artist)
+    };
+    title_score >= 0.55 && artist_score >= 0.55
+}
+
+/// Try one fallback catalog (Deezer, iTunes, QQ Music or JioSaavn): rank its
+/// album hits, fetch the best one, and return it when it matches at least one
+/// local track.
 fn fetch_fallback_album_release(
     summaries: &[lyrics_core::MusicBrainzReleaseSummary],
     artist: &str,
@@ -2068,13 +2088,23 @@ fn fetch_fallback_album_release(
     if summaries.is_empty() {
         return None;
     }
-    let ranked = lyrics_core::rank_musicbrainz_releases(
+    let ranked: Vec<usize> = lyrics_core::rank_musicbrainz_releases(
         summaries,
         artist,
         album,
         context.locals.len(),
         context.year,
-    );
+    )
+    .into_iter()
+    .filter(|index| {
+        summaries
+            .get(*index)
+            .is_some_and(|summary| fallback_summary_is_relevant(summary, artist, album))
+    })
+    .collect();
+    if ranked.is_empty() {
+        return None;
+    }
     let candidates: Vec<lyrics_core::MusicBrainzReleaseSummary> = ranked
         .iter()
         .filter_map(|index| summaries.get(*index).cloned())
@@ -2116,9 +2146,9 @@ fn fetch_fallback_album_release(
 /// MusicBrainz search hits are ranked by title, artist, track count, official
 /// status and year, and the best one is fetched. If that release matches none
 /// of the local tracks, the next-ranked hit is tried. When MusicBrainz is
-/// unavailable or has no release, Deezer and then iTunes are tried as
-/// fallbacks. `throttle` waits the requested milliseconds before each request
-/// and returns `true` when the caller cancelled.
+/// unavailable or has no release, Deezer, iTunes, QQ Music and JioSaavn are
+/// tried as fallbacks. `throttle` waits the requested milliseconds before each
+/// request and returns `true` when the caller cancelled.
 fn fetch_best_album_release(
     artist: &str,
     album: &str,
@@ -2211,6 +2241,8 @@ fn fetch_best_album_release(
         lyrics_core::search_deezer_albums
             as fn(&str, &str) -> Result<Vec<lyrics_core::MusicBrainzReleaseSummary>, String>,
         lyrics_core::search_itunes_albums,
+        lyrics_core::search_qq_albums,
+        lyrics_core::search_jiosaavn_albums,
     ] {
         let Ok(summaries) = search(artist, album) else {
             continue;
@@ -2234,7 +2266,9 @@ fn fetch_best_album_release(
         return Ok(chosen);
     }
     Err(musicbrainz_error.unwrap_or_else(|| {
-        format!("No release found for “{artist} — {album}” on MusicBrainz, Deezer or iTunes.")
+        format!(
+            "No release found for “{artist} — {album}” on MusicBrainz, Deezer, iTunes, QQ Music or JioSaavn."
+        )
     }))
 }
 
@@ -3060,11 +3094,11 @@ pub(crate) fn wire_album_and_artist_views(
                     let Some(w) = weak_bg.upgrade() else { return };
                     let subtitle = if stopped {
                         format!(
-                            "Stopped — {checked} of {total} album(s) checked · {albums_with_missing} with missing tracks · {missing_total} missing song(s) · {albums_not_found} not found on MusicBrainz/Deezer/iTunes"
+                            "Stopped — {checked} of {total} album(s) checked · {albums_with_missing} with missing tracks · {missing_total} missing song(s) · {albums_not_found} not found on any catalog"
                         )
                     } else {
                         format!(
-                            "{checked} of {total} album(s) checked · {albums_with_missing} with missing tracks · {missing_total} missing song(s) · {albums_not_found} not found on MusicBrainz/Deezer/iTunes"
+                            "{checked} of {total} album(s) checked · {albums_with_missing} with missing tracks · {missing_total} missing song(s) · {albums_not_found} not found on any catalog"
                         )
                     };
                     w.set_missing_tracks_subtitle(subtitle.into());
@@ -3883,5 +3917,47 @@ pub(crate) mod tests {
         assert!(rows.iter().any(|row| row.title.as_str() == "✓ First Song"));
         assert_eq!(queries.len(), rows.len());
         assert_eq!(queries[1], "");
+    }
+
+    #[test]
+    fn fallback_summary_requires_matching_title_and_artist() {
+        let summary = |title: &str, artist: &str| lyrics_core::MusicBrainzReleaseSummary {
+            title: title.to_string(),
+            artist: artist.to_string(),
+            ..Default::default()
+        };
+        assert!(fallback_summary_is_relevant(
+            &summary(
+                "Boss Your Life Up Gang (Explicit)",
+                "Boss Your Life Up Gang"
+            ),
+            "boss your life up gang",
+            "boss your life up gang",
+        ));
+        assert!(fallback_summary_is_relevant(
+            &summary("Avoid (Explicit)", "Wicca Phase Springs Eternal"),
+            "lil peep, wicca phase springs eternal, døves",
+            "avoid",
+        ));
+        assert!(!fallback_summary_is_relevant(
+            &summary("anxious", "Kenobi"),
+            "cold hart",
+            "anxious",
+        ));
+        assert!(!fallback_summary_is_relevant(
+            &summary("Bhalu Lagadu Bhanuli", "Rawmats"),
+            "lil norzza",
+            "bye bhannu la",
+        ));
+        assert!(!fallback_summary_is_relevant(
+            &summary("What Makes A Man EP", "Westlife"),
+            "ghostemane",
+            "dæmon ep",
+        ));
+        assert!(!fallback_summary_is_relevant(
+            &summary("2 AM", "Karan Aujla"),
+            "cold hart",
+            "2 am",
+        ));
     }
 }
