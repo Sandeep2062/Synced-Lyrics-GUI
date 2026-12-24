@@ -419,6 +419,31 @@ pub(crate) fn album_catalog_status_text(settings: &AppSettings) -> String {
     )
 }
 
+/// Human summary of the credential checks, one line per configured key, plus
+/// whether any check failed.
+pub(crate) fn format_album_source_checks(
+    checks: &[lyrics_core::AlbumSourceCheck],
+) -> (String, bool) {
+    if checks.is_empty() {
+        return (
+            "Key check: no optional keys configured — keyless catalogs active.".to_string(),
+            false,
+        );
+    }
+    let mut lines = Vec::with_capacity(checks.len() + 1);
+    lines.push("Key check:".to_string());
+    let mut has_errors = false;
+    for check in checks {
+        if check.ok {
+            lines.push(format!("✓ {}: {}", check.source, check.message));
+        } else {
+            has_errors = true;
+            lines.push(format!("✗ {}: {}", check.source, check.message));
+        }
+    }
+    (lines.join("\n"), has_errors)
+}
+
 pub(crate) fn apply_settings_to_ui(window: &MainWindow, settings: &AppSettings) {
     window.set_app_version(env!("CARGO_PKG_VERSION").into());
     window.set_settings_album_catalog_status(album_catalog_status_text(settings).into());
@@ -777,6 +802,23 @@ pub(crate) fn wire_settings_and_updates(window: &MainWindow) {
             };
             if status == "Saved" {
                 w.set_settings_album_catalog_status(album_catalog_status_text(&settings).into());
+                // Validate every configured key with a lightweight API call so
+                // a wrong/expired key (or a Spotify account without Premium)
+                // is reported right away instead of failing silently later.
+                let credentials = lyrics_core::AlbumSourceCredentials::from_settings(&settings);
+                w.set_settings_key_check_has_errors(false);
+                w.set_settings_key_check_status("Checking API keys…".into());
+                let weak_check = w.as_weak();
+                thread::spawn(move || {
+                    let checks = lyrics_core::validate_album_source_credentials(&credentials);
+                    let (text, has_errors) = format_album_source_checks(&checks);
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(w) = weak_check.upgrade() {
+                            w.set_settings_key_check_status(text.into());
+                            w.set_settings_key_check_has_errors(has_errors);
+                        }
+                    });
+                });
             }
             // A platform the user just turned off (or whose key was
             // cleared) must not stay selected: fall back to All Enabled
@@ -828,6 +870,26 @@ pub(crate) fn wire_settings_and_updates(window: &MainWindow) {
             }
             if let Err(e) = open_in_browser(&url) {
                 crate::applog_warn!("Could not open {url}: {e}");
+            }
+        });
+    }
+    {
+        // "Copy link" in Settings: copies the provider URL so it can be
+        // pasted into a browser even when clicking the link is not possible.
+        let weak = window.as_weak();
+        window.on_copy_url(move |url| {
+            let url = url.to_string();
+            if !(url.starts_with("https://") || url.starts_with("http://")) {
+                crate::applog_warn!("Refusing to copy non-web URL: {url}");
+                return;
+            }
+            if let Err(error) =
+                arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_text(url))
+            {
+                crate::applog_warn!("Could not copy link: {error}");
+                if let Some(w) = weak.upgrade() {
+                    w.set_settings_status("Could not copy link (clipboard unavailable)".into());
+                }
             }
         });
     }
@@ -1143,5 +1205,29 @@ mod tests {
             album_catalog_status_text(&configured),
             "Missing-track catalogs: MusicBrainz, Deezer, iTunes, QQ Music, JioSaavn, Discogs, Last.fm, Spotify"
         );
+    }
+
+    #[test]
+    fn album_source_checks_format_ok_and_failed_lines() {
+        let (text, has_errors) = format_album_source_checks(&[]);
+        assert!(!has_errors);
+        assert!(text.contains("no optional keys configured"));
+
+        let checks = vec![
+            lyrics_core::AlbumSourceCheck {
+                source: "Genius",
+                ok: true,
+                message: "verified".to_string(),
+            },
+            lyrics_core::AlbumSourceCheck {
+                source: "Spotify",
+                ok: false,
+                message: "Spotify requires the app owner to have Spotify Premium — the Web API is blocked for free accounts.".to_string(),
+            },
+        ];
+        let (text, has_errors) = format_album_source_checks(&checks);
+        assert!(has_errors);
+        assert!(text.contains("✓ Genius: verified"));
+        assert!(text.contains("✗ Spotify: Spotify requires the app owner to have Spotify Premium"));
     }
 }

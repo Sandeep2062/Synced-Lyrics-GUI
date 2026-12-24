@@ -508,20 +508,47 @@ export component TextField inherits Rectangle {
         overflow: elide;
     }
 
-    input := TextInput {
-        x: root.left-inset;
-        width: max(1px, parent.width - root.left-inset - root.right-inset);
-        height: 100%;
-        single-line: true;
-        text <=> root.text;
-        color: Theme.text-primary;
-        font-size: 12px;
-        vertical-alignment: center;
-        input-type: root.password ? InputType.password : InputType.text;
-        selection-background-color: Theme.accent-violet;
-        selection-foreground-color: Theme.text-emphasis;
-        edited => { root.edited(input.text); }
-        accepted => { root.accepted(); }
+    // Right-click menu: Cut / Copy / Paste / Select All. Password fields keep
+    // Cut and Copy disabled so a secret can never be copied out by accident.
+    ContextMenuArea {
+        Menu {
+            MenuItem {
+                title: "Cut";
+                enabled: !root.password && input.text != "";
+                activated => { input.cut(); }
+            }
+            MenuItem {
+                title: "Copy";
+                enabled: !root.password && input.text != "";
+                activated => { input.copy(); }
+            }
+            MenuItem {
+                title: "Paste";
+                activated => { input.paste(); }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "Select All";
+                enabled: input.text != "";
+                activated => { input.select-all(); }
+            }
+        }
+
+        input := TextInput {
+            x: root.left-inset;
+            width: max(1px, parent.width - root.left-inset - root.right-inset);
+            height: 100%;
+            single-line: true;
+            text <=> root.text;
+            color: Theme.text-primary;
+            font-size: 12px;
+            vertical-alignment: center;
+            input-type: root.password ? InputType.password : InputType.text;
+            selection-background-color: Theme.accent-violet;
+            selection-foreground-color: Theme.text-emphasis;
+            edited => { root.edited(input.text); }
+            accepted => { root.accepted(); }
+        }
     }
 
     // Clear affordance

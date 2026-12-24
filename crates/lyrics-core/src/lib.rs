@@ -35,7 +35,8 @@ pub use album_sources::{
     fetch_jiosaavn_album, fetch_lastfm_album, fetch_musixmatch_album, fetch_qq_album,
     fetch_spotify_album, release_source_label, search_deezer_albums, search_discogs_albums,
     search_genius_albums, search_itunes_albums, search_jiosaavn_albums, search_lastfm_albums,
-    search_musixmatch_albums, search_qq_albums, search_spotify_albums, AlbumSourceCredentials,
+    search_musixmatch_albums, search_qq_albums, search_spotify_albums,
+    validate_album_source_credentials, AlbumSourceCheck, AlbumSourceCredentials,
 };
 pub use art::{
     artwork_stamp, clear_folder_art_cache, extract_cover_art, extract_cover_art_with_fallback,

@@ -205,7 +205,8 @@ component ProviderCard inherits Rectangle {
 }
 
 // One optional credential row: label with a "How to get it" link that opens
-// the provider's signup page, the password-style input, and a short hint.
+// the provider's signup page, a "Copy link" button for the same URL, the
+// password-style input, and a step-by-step hint.
 export component KeyField inherits VerticalLayout {
     in-out property <string> label: "";
     in-out property <string> hint: "";
@@ -213,10 +214,19 @@ export component KeyField inherits VerticalLayout {
     in-out property <string> link-label: "How to get it ↗";
     in-out property <string> link-url: "";
     in-out property <bool> password: true;
+    in-out property <bool> show-hint: true;
     in-out property <string> text <=> field.text;
+    in-out property <bool> copied: false;
     callback open-url(string);
+    callback copy-url(string);
 
     spacing: 6px;
+
+    Timer {
+        interval: 1.6s;
+        running: root.copied;
+        triggered => { root.copied = false; }
+    }
 
     HorizontalLayout {
         spacing: 8px;
@@ -232,24 +242,53 @@ export component KeyField inherits VerticalLayout {
             min-width: 0px;
         }
 
-        if root.link-url != "": Rectangle {
-            width: 112px;
-            height: 20px;
-            border-radius: Theme.radius-sm;
-            background: link_ta.has-hover ? Theme.bg-hover : transparent;
+        HorizontalLayout {
+            spacing: 4px;
+            alignment: center;
 
-            Text {
-                text: root.link-label;
-                color: Theme.accent-violet;
-                font-size: 11px;
-                font-weight: 600;
-                horizontal-alignment: center;
-                vertical-alignment: center;
+            if root.link-url != "": Rectangle {
+                width: 112px;
+                height: 20px;
+                border-radius: Theme.radius-sm;
+                background: link_ta.has-hover ? Theme.bg-hover : transparent;
+
+                Text {
+                    text: root.link-label;
+                    color: Theme.accent-violet;
+                    font-size: 11px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                link_ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.open-url(root.link-url); }
+                }
             }
 
-            link_ta := TouchArea {
-                mouse-cursor: pointer;
-                clicked => { root.open-url(root.link-url); }
+            if root.link-url != "": Rectangle {
+                width: 76px;
+                height: 20px;
+                border-radius: Theme.radius-sm;
+                background: copy_ta.has-hover ? Theme.bg-hover : transparent;
+
+                Text {
+                    text: root.copied ? "Copied ✓" : "Copy link";
+                    color: root.copied ? Theme.status-synced : Theme.text-muted;
+                    font-size: 11px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+
+                copy_ta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.copy-url(root.link-url);
+                        root.copied = true;
+                    }
+                }
             }
         }
     }
@@ -259,7 +298,7 @@ export component KeyField inherits VerticalLayout {
         placeholder: root.placeholder;
     }
 
-    if root.hint != "": Text {
+    if root.show-hint && root.hint != "": Text {
         text: root.hint;
         color: Theme.text-dim;
         font-size: 11px;
@@ -308,6 +347,9 @@ export component SettingsView inherits Rectangle {
     in-out property <string> translation-lang: "es";
     in-out property <string> data-status: "";
     in-out property <string> album-catalog-status: "Missing-track catalogs: MusicBrainz, Deezer, iTunes, QQ Music, JioSaavn";
+    in-out property <string> key-check-status: "";
+    in-out property <bool> key-check-has-errors: false;
+    in-out property <bool> show-key-guides: false;
 
     // Live per-provider quota, refreshed by the Rust side once a second. Each
     // provider has its own three properties (rather than one array) so an empty
@@ -370,6 +412,7 @@ export component SettingsView inherits Rectangle {
     callback open-github();
     callback open-data-folder();
     callback open-url(string);
+    callback copy-url(string);
     callback copy-diagnostics();
     callback backup-library();
     callback prune-cover-cache();
@@ -782,26 +825,60 @@ export component SettingsView inherits Rectangle {
                     padding: 16px;
                     spacing: 14px;
 
-                    VerticalLayout {
-                        spacing: 2px;
-                        Text {
-                            text: "Custom API Keys & Instances (Optional)";
-                            color: Theme.text-primary;
-                            font-size: 15px;
-                            font-weight: 700;
+                    HorizontalLayout {
+                        spacing: 12px;
+
+                        VerticalLayout {
+                            spacing: 2px;
+                            horizontal-stretch: 1;
+                            Text {
+                                text: "Custom API Keys & Instances (Optional)";
+                                color: Theme.text-primary;
+                                font-size: 15px;
+                                font-weight: 700;
+                            }
+                            Text {
+                                text: "Everything works out of the box without keys. Optional keys unlock extra catalogs for missing-track search and extra tag-editor tools — each one is only used when filled in.";
+                                color: Theme.text-dim;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+                            Text {
+                                text: root.album-catalog-status;
+                                color: Theme.accent-violet;
+                                font-size: 11px;
+                                font-weight: 600;
+                                wrap: word-wrap;
+                            }
+                            if root.key-check-status != "": Text {
+                                text: root.key-check-status;
+                                color: root.key-check-has-errors ? Theme.status-missing : Theme.text-muted;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
                         }
-                        Text {
-                            text: "Everything works out of the box without keys. Optional keys unlock extra catalogs for missing-track search and extra tag-editor tools — each one is only used when filled in.";
-                            color: Theme.text-dim;
-                            font-size: 11px;
-                            wrap: word-wrap;
-                        }
-                        Text {
-                            text: root.album-catalog-status;
-                            color: Theme.accent-violet;
-                            font-size: 11px;
-                            font-weight: 600;
-                            wrap: word-wrap;
+
+                        Rectangle {
+                            width: 104px;
+                            height: 26px;
+                            border-radius: Theme.radius-sm;
+                            background: guide_ta.has-hover ? Theme.bg-hover : Theme.bg-card;
+                            border-width: 1px;
+                            border-color: Theme.stroke-soft;
+
+                            Text {
+                                text: root.show-key-guides ? "Hide guide" : "Show guide";
+                                color: Theme.text-primary;
+                                font-size: 11px;
+                                font-weight: 600;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+
+                            guide_ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.show-key-guides = !root.show-key-guides; }
+                            }
                         }
                     }
 
@@ -816,66 +893,80 @@ export component SettingsView inherits Rectangle {
                     KeyField {
                         label: "Musixmatch API Key (Required to enable Musixmatch)";
                         placeholder: "Enter Musixmatch API key (anonymous desktop token retired upstream)";
-                        hint: "Free developer key at developer.musixmatch.com → Apps → Create an app. Also unlocks Musixmatch as a missing-track catalog.";
+                        hint: "How to get it:\n1. Open developer.musixmatch.com and sign in (create a free account if needed).\n2. Go to Apps → Create an app (any name; the free plan is enough).\n3. Open the app and copy its API key.\nUsed for the Musixmatch lyrics provider and as a missing-track catalog.";
                         link-url: "https://developer.musixmatch.com/";
                         text <=> root.musixmatch-key;
+                        show-hint: root.show-key-guides;
                         open-url(url) => { root.open-url(url); }
+                        copy-url(url) => { root.copy-url(url); }
                     }
 
                     KeyField {
                         label: "Genius Access Token (optional)";
                         placeholder: "Leave empty to use the public Genius web search";
-                        hint: "Free client token at genius.com/api-clients → Create an API client → Generate Access Token. Also unlocks Genius as a missing-track catalog.";
+                        hint: "How to get it:\n1. Open genius.com/api-clients and sign in.\n2. Click New API Client. App Name: Synced Lyrics. App Website URL: https://github.com/Sandeep2062/Synced-Lyrics-GUI (required — any valid URL works). Redirect URI can stay empty.\n3. Click Save, then click Generate Access Token and copy it.\nUsed for the Genius lyrics provider and as a missing-track catalog.";
                         link-url: "https://genius.com/api-clients";
                         password: false;
                         text <=> root.genius-token;
+                        show-hint: root.show-key-guides;
                         open-url(url) => { root.open-url(url); }
+                        copy-url(url) => { root.copy-url(url); }
                     }
 
                     KeyField {
                         label: "AcoustID API Key (fingerprint identification, optional)";
                         placeholder: "Free key from acoustid.org — enables Identify by fingerprint in the tag editor";
-                        hint: "Register a free application at acoustid.org/new-application to get an API key.";
+                        hint: "How to get it:\n1. Open acoustid.org/new-application and sign in.\n2. Register an application (any name) and copy the API key.\nEnables Identify by fingerprint (AcoustID) in the tag editor.";
                         link-url: "https://acoustid.org/new-application";
                         text <=> root.acoustid-key;
+                        show-hint: root.show-key-guides;
                         open-url(url) => { root.open-url(url); }
+                        copy-url(url) => { root.copy-url(url); }
                     }
 
                     KeyField {
                         label: "Discogs API Token (cover/tag lookup + album catalog, optional)";
                         placeholder: "Free token from discogs.com/settings/developers";
-                        hint: "Sign in at discogs.com → Settings → Developers → Generate new token. Enables Fetch cover from Discogs and Discogs as a missing-track catalog.";
+                        hint: "How to get it:\n1. Open discogs.com/settings/developers and sign in.\n2. Scroll down to Personal access token and click Generate new token.\n3. Copy the token it shows (not the Consumer Key/Secret — those are for OAuth apps and are not used here).\nEnables Fetch cover from Discogs and the Discogs missing-track catalog.";
                         link-url: "https://www.discogs.com/settings/developers";
                         text <=> root.discogs-token;
+                        show-hint: root.show-key-guides;
                         open-url(url) => { root.open-url(url); }
+                        copy-url(url) => { root.copy-url(url); }
                     }
 
                     KeyField {
                         label: "Last.fm API Key (album catalog, optional)";
                         placeholder: "Free API key from last.fm/api/account/create";
-                        hint: "Create an API account at last.fm/api/account/create — the API key is shown right after submitting the form. Enables Last.fm as a missing-track catalog.";
+                        hint: "How to get it:\n1. Open last.fm/api/account/create and sign in.\n2. Fill the form (any app name/description; Callback URL can stay empty) and submit.\n3. Copy the API key shown on the next page.\nEnables Last.fm as a missing-track catalog.";
                         link-url: "https://www.last.fm/api/account/create";
                         text <=> root.lastfm-key;
+                        show-hint: root.show-key-guides;
                         open-url(url) => { root.open-url(url); }
+                        copy-url(url) => { root.copy-url(url); }
                     }
 
                     KeyField {
-                        label: "Spotify Client ID (album catalog, optional)";
+                        label: "Spotify Client ID (album catalog, optional — needs Spotify Premium)";
                         placeholder: "Client ID from developer.spotify.com/dashboard";
-                        hint: "Create a free app at developer.spotify.com/dashboard (any name, Web API) and copy its Client ID. Needs the Client Secret below too.";
+                        hint: "How to get it:\n1. Open developer.spotify.com/dashboard and log in with a Spotify account.\n2. Click Create app (any name; Web API).\n3. Open the app → Settings → copy the Client ID.\nNeeds the Client Secret below too.\nNote: Spotify's Web API requires the app owner to have Spotify Premium — free accounts get \"blocked from accessing the Web API\". If you don't have Premium, skip Spotify; the other catalogs still work.";
                         link-url: "https://developer.spotify.com/dashboard";
                         password: false;
                         text <=> root.spotify-client-id;
+                        show-hint: root.show-key-guides;
                         open-url(url) => { root.open-url(url); }
+                        copy-url(url) => { root.copy-url(url); }
                     }
 
                     KeyField {
-                        label: "Spotify Client Secret (album catalog, optional)";
+                        label: "Spotify Client Secret (album catalog, optional — needs Spotify Premium)";
                         placeholder: "Client Secret from the same Spotify app";
-                        hint: "Shown in the Spotify app's Settings → View client secret. Used only to request a read-only catalog token; never stored in logs or diagnostics.";
+                        hint: "How to get it:\n1. Open the same app at developer.spotify.com/dashboard.\n2. Click Settings → View client secret and copy it.\nUsed only to request a read-only catalog token; never stored in logs or diagnostics.\nNote: requires Spotify Premium on the app owner's account — free accounts are blocked from the Web API.";
                         link-url: "https://developer.spotify.com/dashboard";
                         text <=> root.spotify-client-secret;
+                        show-hint: root.show-key-guides;
                         open-url(url) => { root.open-url(url); }
+                        copy-url(url) => { root.copy-url(url); }
                     }
 
                     HorizontalLayout {
