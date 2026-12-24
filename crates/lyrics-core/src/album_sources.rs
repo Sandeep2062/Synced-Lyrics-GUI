@@ -853,13 +853,14 @@ fn check_result(source: &'static str, result: Result<(), String>) -> AlbumSource
     }
 }
 
-/// Uncached GET returning the HTTP status and parsed JSON body (or Null).
-/// Used only by credential validation so a bad key is reported immediately.
+/// Uncached GET returning the HTTP status, parsed JSON body (or Null), and
+/// the raw response text. Used only by credential validation so a bad key is
+/// reported immediately; some providers (Spotify) send plain-text errors.
 fn probe_json(
     url: &str,
     query: &[(&str, &str)],
     headers: &[(&str, &str)],
-) -> Result<(u16, Value), String> {
+) -> Result<(u16, Value, String), String> {
     let client = http_client()?;
     let mut request = client.get(url).query(query);
     for (name, value) in headers {
@@ -869,8 +870,9 @@ fn probe_json(
         .send()
         .map_err(|error| format!("Request failed: {}", error.without_url()))?;
     let status = response.status().as_u16();
-    let body = response.json::<Value>().unwrap_or(Value::Null);
-    Ok((status, body))
+    let text = response.text().unwrap_or_default();
+    let body = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
+    Ok((status, body, text))
 }
 
 fn validate_discogs_token(token: &str) -> Result<(), String> {
@@ -878,7 +880,7 @@ fn validate_discogs_token(token: &str) -> Result<(), String> {
     if token.is_empty() {
         return Err("Discogs token is not configured.".to_string());
     }
-    let (status, _) = probe_json(
+    let (status, _, _) = probe_json(
         "https://api.discogs.com/database/search",
         &[
             ("type", "release"),
@@ -901,7 +903,7 @@ fn validate_lastfm_api_key(api_key: &str) -> Result<(), String> {
     if api_key.is_empty() {
         return Err("Last.fm API key is not configured.".to_string());
     }
-    let (status, body) = probe_json(
+    let (status, body, _) = probe_json(
         "https://ws.audioscrobbler.com/2.0/",
         &[
             ("method", "album.search"),
@@ -933,7 +935,7 @@ fn validate_genius_token(token: &str) -> Result<(), String> {
         return Err("Genius token is not configured.".to_string());
     }
     let auth = format!("Bearer {token}");
-    let (status, _) = probe_json(
+    let (status, _, _) = probe_json(
         "https://api.genius.com/search",
         &[("q", "test")],
         &[("Authorization", auth.as_str())],
@@ -952,7 +954,7 @@ fn validate_musixmatch_api_key(api_key: &str) -> Result<(), String> {
     if api_key.is_empty() {
         return Err("Musixmatch API key is not configured.".to_string());
     }
-    let (status, body) = probe_json(
+    let (status, body, _) = probe_json(
         "https://api.musixmatch.com/ws/1.1/artist.search",
         &[
             ("q_artist", "test"),
@@ -984,7 +986,7 @@ fn validate_spotify_credentials(client_id: &str, client_secret: &str) -> Result<
     clear_spotify_token();
     let token = spotify_access_token(client_id, client_secret)?;
     let auth = format!("Bearer {token}");
-    let (status, body) = probe_json(
+    let (status, body, raw_text) = probe_json(
         "https://api.spotify.com/v1/search",
         &[("q", "test"), ("type", "album"), ("limit", "1")],
         &[("Authorization", auth.as_str())],
@@ -992,26 +994,39 @@ fn validate_spotify_credentials(client_id: &str, client_secret: &str) -> Result<
     if status == 200 {
         return Ok(());
     }
-    let message = body
+    Err(spotify_error_from_response(status, &body, &raw_text))
+}
+
+/// Map a non-200 Spotify Web API reply to a user-facing error. Spotify sends
+/// JSON errors for most failures but plain text for the Premium block, so both
+/// the parsed body and the raw response text are inspected.
+fn spotify_error_from_response(status: u16, body: &Value, raw_text: &str) -> String {
+    let json_message = body
         .get("error")
         .and_then(|e| e.get("message"))
         .and_then(|m| m.as_str())
         .unwrap_or_default();
-    if status == 403 && message.to_lowercase().contains("premium") {
-        return Err(
-            "Spotify requires the app owner to have Spotify Premium — the Web API is blocked for free accounts."
-                .to_string(),
-        );
+    let message = if json_message.trim().is_empty() {
+        raw_text.trim()
+    } else {
+        json_message.trim()
+    };
+    if message.to_lowercase().contains("premium") {
+        return "Spotify requires the app owner to have Spotify Premium — the Web API is blocked for free accounts."
+            .to_string();
     }
     match status {
-        401 => Err("Spotify rejected the access token.".to_string()),
-        403 => Err(if message.trim().is_empty() {
-            "Spotify denied access for this app.".to_string()
-        } else {
-            format!("Spotify: {message}")
-        }),
-        429 => Err("Spotify rate limit reached — try again later.".to_string()),
-        other => Err(format!("Spotify returned HTTP {other}.")),
+        401 => "Spotify rejected the access token.".to_string(),
+        403 => {
+            if message.is_empty() {
+                "Spotify denied access for this app.".to_string()
+            } else {
+                let snippet: String = message.chars().take(200).collect();
+                format!("Spotify: {snippet}")
+            }
+        }
+        429 => "Spotify rate limit reached — try again later.".to_string(),
+        other => format!("Spotify returned HTTP {other}."),
     }
 }
 
@@ -2217,17 +2232,46 @@ fn spotify_get_json(
     client_id: &str,
     client_secret: &str,
 ) -> Result<Value, String> {
-    let token = spotify_access_token(client_id, client_secret)?;
-    let auth = format!("Bearer {token}");
-    match get_json(url, query, cache_key, &[("Authorization", auth.as_str())]) {
-        Err(error) if error.starts_with("HTTP 401") => {
-            clear_spotify_token();
-            let token = spotify_access_token(client_id, client_secret)?;
-            let auth = format!("Bearer {token}");
-            get_json(url, query, cache_key, &[("Authorization", auth.as_str())])
+    let cache_path = musicbrainz_cache_path();
+    let now = unix_now();
+    if let Some(path) = cache_path.as_deref() {
+        if let Some(body) = musicbrainz_cache_get_at(path, cache_key, now) {
+            return Ok(body);
         }
-        other => other,
     }
+    let mut token = spotify_access_token(client_id, client_secret)?;
+    for attempt in 0..2 {
+        let auth = format!("Bearer {token}");
+        let client = http_client()?;
+        let response = client
+            .get(url)
+            .query(query)
+            .header("Authorization", auth.as_str())
+            .send()
+            .map_err(|error| format!("Request failed: {}", error.without_url()))?;
+        let status = response.status().as_u16();
+        if status == 401 && attempt == 0 {
+            clear_spotify_token();
+            token = spotify_access_token(client_id, client_secret)?;
+            continue;
+        }
+        if status == 401 || status == 403 {
+            let text = response.text().unwrap_or_default();
+            let body = serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
+            return Err(spotify_error_from_response(status, &body, &text));
+        }
+        if !(200..300).contains(&status) {
+            return Err(format!("HTTP {status}"));
+        }
+        let body: Value = response
+            .json()
+            .map_err(|error| format!("Reply was not JSON: {}", error.without_url()))?;
+        if let Some(path) = cache_path.as_deref() {
+            musicbrainz_cache_put_at(path, cache_key, &body, now);
+        }
+        return Ok(body);
+    }
+    Err("Spotify rejected the access token.".to_string())
 }
 
 fn spotify_artists(value: &Value) -> String {
@@ -3029,6 +3073,27 @@ mod tests {
         assert!(validate_spotify_credentials("id", "")
             .unwrap_err()
             .contains("not configured"));
+    }
+
+    #[test]
+    fn spotify_error_maps_plain_text_premium_block() {
+        let plain = "Active premium subscription required for the owner of the app. When the subscription status changes, it can take a few hours before requests are allowed again.";
+        let message = spotify_error_from_response(403, &Value::Null, plain);
+        assert!(message.contains("Spotify Premium"));
+        let json = serde_json::json!({
+            "error": { "status": 403, "message": "Your application is blocked from accessing the Web API since you do not have a Spotify Premium subscription." }
+        });
+        let message = spotify_error_from_response(403, &json, "");
+        assert!(message.contains("Spotify Premium"));
+        let message = spotify_error_from_response(403, &Value::Null, "Access denied for this app.");
+        assert_eq!(message, "Spotify: Access denied for this app.");
+        let message = spotify_error_from_response(403, &Value::Null, "");
+        assert_eq!(message, "Spotify denied access for this app.");
+        assert_eq!(
+            spotify_error_from_response(401, &Value::Null, ""),
+            "Spotify rejected the access token."
+        );
+        assert!(spotify_error_from_response(429, &Value::Null, "").contains("rate limit"));
     }
 
     #[test]
