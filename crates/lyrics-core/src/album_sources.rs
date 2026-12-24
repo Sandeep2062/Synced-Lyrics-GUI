@@ -1,6 +1,8 @@
-//! Fallback album-tracklist sources (Deezer, iTunes Search API, QQ Music,
-//! JioSaavn) used when MusicBrainz is unavailable or has no release for an
-//! album. Results are mapped onto the same [`MusicBrainzRelease`] shape so the
+//! Fallback album-tracklist sources used when MusicBrainz is unavailable or
+//! has no release for an album. Keyless sources (Deezer, iTunes Search API,
+//! QQ Music, JioSaavn) always run; token-gated catalogs (Discogs, Last.fm,
+//! Genius, Musixmatch, Spotify) only run when their credential is configured.
+//! Results are mapped onto the same [`MusicBrainzRelease`] shape so the
 //! missing-track diff and tag matching work unchanged.
 
 use crate::tags::{
@@ -14,7 +16,11 @@ use std::time::Duration;
 fn http_client() -> Result<reqwest::blocking::Client, String> {
     reqwest::blocking::Client::builder()
         .timeout(Duration::from_secs(20))
-        .user_agent(concat!("SyncedLyricsGUI/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!(
+            "SyncedLyricsGUI/",
+            env!("CARGO_PKG_VERSION"),
+            " +https://github.com/Sandeep2062/Synced-Lyrics-GUI"
+        ))
         .build()
         .map_err(|error| format!("HTTP client setup failed: {error}"))
 }
@@ -25,11 +31,27 @@ fn get_json(
     cache_key: &str,
     headers: &[(&str, &str)],
 ) -> Result<Value, String> {
+    get_json_cacheable(url, query, cache_key, headers, |_| true)
+}
+
+/// Like [`get_json`], but only reads/writes the shared cache when `cacheable`
+/// accepts the body. Musixmatch reports auth/rate-limit errors as HTTP 200
+/// with a non-200 `status_code` inside the JSON, so those bodies must never
+/// be cached (a bad key would otherwise keep failing for the cache TTL).
+fn get_json_cacheable(
+    url: &str,
+    query: &[(&str, &str)],
+    cache_key: &str,
+    headers: &[(&str, &str)],
+    cacheable: fn(&Value) -> bool,
+) -> Result<Value, String> {
     let cache_path = musicbrainz_cache_path();
     let now = unix_now();
     if let Some(path) = cache_path.as_deref() {
         if let Some(body) = musicbrainz_cache_get_at(path, cache_key, now) {
-            return Ok(body);
+            if cacheable(&body) {
+                return Ok(body);
+            }
         }
     }
     let client = http_client()?;
@@ -39,15 +61,17 @@ fn get_json(
     }
     let response = request
         .send()
-        .map_err(|error| format!("Request failed: {error}"))?;
+        .map_err(|error| format!("Request failed: {}", error.without_url()))?;
     if !response.status().is_success() {
         return Err(format!("HTTP {}", response.status()));
     }
     let body: Value = response
         .json()
-        .map_err(|error| format!("Reply was not JSON: {error}"))?;
+        .map_err(|error| format!("Reply was not JSON: {}", error.without_url()))?;
     if let Some(path) = cache_path.as_deref() {
-        musicbrainz_cache_put_at(path, cache_key, &body, now);
+        if cacheable(&body) {
+            musicbrainz_cache_put_at(path, cache_key, &body, now);
+        }
     }
     Ok(body)
 }
@@ -694,10 +718,1476 @@ fn decode_html_entities(text: &str) -> String {
         .replace("&gt;", ">")
 }
 
+/// Optional API credentials for the token-gated album catalogs. Every field
+/// is empty by default; a catalog only runs when its credential is set, so
+/// the missing-track search keeps working with or without any of them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AlbumSourceCredentials {
+    pub discogs_token: String,
+    pub lastfm_api_key: String,
+    pub genius_token: String,
+    pub musixmatch_api_key: String,
+    pub spotify_client_id: String,
+    pub spotify_client_secret: String,
+}
+
+impl AlbumSourceCredentials {
+    /// Credentials from the saved app settings (empty fields stay empty).
+    pub fn from_settings(settings: &crate::config::AppSettings) -> Self {
+        Self {
+            discogs_token: settings.discogs_token.trim().to_string(),
+            lastfm_api_key: settings.lastfm_api_key.trim().to_string(),
+            genius_token: settings.genius_api_token.trim().to_string(),
+            musixmatch_api_key: settings.musixmatch_api_key.trim().to_string(),
+            spotify_client_id: settings.spotify_client_id.trim().to_string(),
+            spotify_client_secret: settings.spotify_client_secret.trim().to_string(),
+        }
+    }
+
+    pub fn discogs_configured(&self) -> bool {
+        !self.discogs_token.trim().is_empty()
+    }
+
+    pub fn lastfm_configured(&self) -> bool {
+        !self.lastfm_api_key.trim().is_empty()
+    }
+
+    pub fn genius_configured(&self) -> bool {
+        !self.genius_token.trim().is_empty()
+    }
+
+    pub fn musixmatch_configured(&self) -> bool {
+        !self.musixmatch_api_key.trim().is_empty()
+    }
+
+    pub fn spotify_configured(&self) -> bool {
+        !self.spotify_client_id.trim().is_empty() && !self.spotify_client_secret.trim().is_empty()
+    }
+}
+
+/// Labels of every catalog the missing-track search will try with these
+/// credentials: the keyless sources always, plus each token-gated catalog
+/// whose credential is configured.
+pub fn active_album_source_labels(credentials: &AlbumSourceCredentials) -> Vec<&'static str> {
+    let mut labels = vec!["MusicBrainz", "Deezer", "iTunes", "QQ Music", "JioSaavn"];
+    if credentials.discogs_configured() {
+        labels.push("Discogs");
+    }
+    if credentials.lastfm_configured() {
+        labels.push("Last.fm");
+    }
+    if credentials.genius_configured() {
+        labels.push("Genius");
+    }
+    if credentials.musixmatch_configured() {
+        labels.push("Musixmatch");
+    }
+    if credentials.spotify_configured() {
+        labels.push("Spotify");
+    }
+    labels
+}
+
+fn encode_component(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char);
+            }
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+fn decode_component(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).ok();
+            if let Some(byte) = hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+                out.push(byte);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn json_array_or_single(value: Option<&Value>) -> Vec<Value> {
+    match value {
+        Some(Value::Array(items)) => items.clone(),
+        Some(item @ Value::Object(_)) => vec![item.clone()],
+        _ => Vec::new(),
+    }
+}
+
+fn year_from_text(text: &str) -> Option<u32> {
+    text.split(|ch: char| !ch.is_ascii_digit())
+        .filter(|token| token.len() == 4)
+        .filter_map(|token| token.parse::<u32>().ok())
+        .find(|year| (1900..=2100).contains(year))
+}
+
+fn strip_trailing_number_suffix(name: &str) -> String {
+    let trimmed = name.trim();
+    if let Some(open) = trimmed.rfind(" (") {
+        if trimmed.ends_with(')') {
+            let inner = &trimmed[open + 2..trimmed.len() - 1];
+            if !inner.is_empty() && inner.chars().all(|ch| ch.is_ascii_digit()) {
+                return trimmed[..open].trim().to_string();
+            }
+        }
+    }
+    trimmed.to_string()
+}
+
+fn parse_duration_ms(duration: &str) -> Option<u64> {
+    let duration = duration.trim();
+    if duration.is_empty() {
+        return None;
+    }
+    let mut seconds = 0u64;
+    let mut parts = 0usize;
+    for part in duration.split(':') {
+        let value = part.trim().parse::<u64>().ok()?;
+        seconds = seconds.checked_mul(60)?.checked_add(value)?;
+        parts += 1;
+    }
+    if parts == 0 || seconds == 0 {
+        return None;
+    }
+    Some(seconds * 1000)
+}
+
+fn parse_discogs_position(position: &str) -> Option<(u32, u32)> {
+    let position = position.trim();
+    if position.is_empty() {
+        return None;
+    }
+    if let Some((disc, track)) = position.split_once('-') {
+        if let (Ok(disc), Ok(track)) = (disc.trim().parse::<u32>(), track.trim().parse::<u32>()) {
+            if disc > 0 && track > 0 {
+                return Some((disc, track));
+            }
+        }
+    }
+    let digits_start = position.find(|ch: char| ch.is_ascii_digit())?;
+    let (prefix, digits) = position.split_at(digits_start);
+    let track = digits.trim().parse::<u32>().ok().filter(|v| *v > 0)?;
+    if prefix.is_empty() {
+        return Some((1, track));
+    }
+    let mut disc = 0u32;
+    for ch in prefix.chars() {
+        let upper = ch.to_ascii_uppercase();
+        if !upper.is_ascii_uppercase() {
+            return Some((1, track));
+        }
+        disc = disc * 26 + (upper as u32 - 'A' as u32 + 1);
+    }
+    Some((disc.max(1), track))
+}
+
+/// Search Discogs releases by artist + album name. Requires a free Discogs
+/// API token; returns an error before any network call when it is empty.
+pub fn search_discogs_albums(
+    artist: &str,
+    album: &str,
+    token: &str,
+) -> Result<Vec<MusicBrainzReleaseSummary>, String> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Err("Discogs token is not configured.".to_string());
+    }
+    let artist = artist.trim();
+    let album = album.trim();
+    if artist.is_empty() && album.is_empty() {
+        return Err("Enter an album name first, then search releases.".to_string());
+    }
+    let cache_key = format!(
+        "discogs:search:{}|{}",
+        artist.to_lowercase(),
+        album.to_lowercase()
+    );
+    let mut query: Vec<(&str, &str)> = vec![("type", "release"), ("per_page", "10")];
+    if !artist.is_empty() {
+        query.push(("artist", artist));
+    }
+    if !album.is_empty() {
+        query.push(("release_title", album));
+    }
+    query.push(("token", token));
+    let body = get_json(
+        "https://api.discogs.com/database/search",
+        &query,
+        &cache_key,
+        &[],
+    )?;
+    Ok(parse_discogs_album_summaries(&body))
+}
+
+fn parse_discogs_album_summaries(body: &Value) -> Vec<MusicBrainzReleaseSummary> {
+    let mut summaries = Vec::new();
+    for item in body
+        .get("results")
+        .and_then(|r| r.as_array())
+        .cloned()
+        .unwrap_or_default()
+    {
+        let Some(id) = item.get("id").and_then(|v| v.as_u64()) else {
+            continue;
+        };
+        let raw_title = json_text(&item, "title");
+        let (artist, title) = match raw_title.split_once(" - ") {
+            Some((artist, title)) => (
+                strip_trailing_number_suffix(artist.trim()),
+                title.trim().to_string(),
+            ),
+            None => (String::new(), raw_title.trim().to_string()),
+        };
+        if title.is_empty() {
+            continue;
+        }
+        summaries.push(MusicBrainzReleaseSummary {
+            id: format!("discogs:{id}"),
+            title,
+            artist,
+            year: year_from_any(item.get("year")),
+            track_count: None,
+            status: "Discogs".to_string(),
+            ..Default::default()
+        });
+    }
+    summaries
+}
+
+/// Fetch one Discogs release with its full tracklist.
+pub fn fetch_discogs_album(id: &str, token: &str) -> Result<MusicBrainzRelease, String> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Err("Discogs token is not configured.".to_string());
+    }
+    let id = id.trim().trim_start_matches("discogs:");
+    if id.is_empty() {
+        return Err("No Discogs release id to fetch.".to_string());
+    }
+    let body = get_json(
+        &format!("https://api.discogs.com/releases/{id}"),
+        &[("token", token)],
+        &format!("discogs:release:{id}"),
+        &[],
+    )?;
+    parse_discogs_album(&body, id)
+}
+
+fn parse_discogs_album(body: &Value, id: &str) -> Result<MusicBrainzRelease, String> {
+    let title = json_text(body, "title");
+    let artist = {
+        let sort = json_text(body, "artists_sort");
+        if !sort.trim().is_empty() {
+            strip_trailing_number_suffix(sort.trim())
+        } else {
+            body.get("artists")
+                .and_then(|a| a.as_array())
+                .map(|artists| {
+                    artists
+                        .iter()
+                        .filter_map(|a| a.get("name").and_then(|n| n.as_str()))
+                        .map(|name| strip_trailing_number_suffix(name.trim()))
+                        .filter(|name| !name.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .unwrap_or_default()
+        }
+    };
+    let year = year_from_any(body.get("year"));
+    let items = body
+        .get("tracklist")
+        .and_then(|t| t.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut tracks = Vec::new();
+    let mut disc_total = 1u32;
+    for (index, item) in items.iter().enumerate() {
+        if item.get("type_").and_then(|v| v.as_str()) != Some("track") {
+            continue;
+        }
+        let track_title = json_text(item, "title");
+        if track_title.trim().is_empty() {
+            continue;
+        }
+        let (disc_number, position) =
+            parse_discogs_position(&json_text(item, "position")).unwrap_or((1, index as u32 + 1));
+        disc_total = disc_total.max(disc_number);
+        let track_artist = item
+            .get("artists")
+            .and_then(|a| a.as_array())
+            .map(|artists| {
+                artists
+                    .iter()
+                    .filter_map(|a| a.get("name").and_then(|n| n.as_str()))
+                    .map(|name| strip_trailing_number_suffix(name.trim()))
+                    .filter(|name| !name.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| artist.clone());
+        tracks.push(MusicBrainzReleaseTrack {
+            disc_number,
+            disc_total,
+            position,
+            number: position.to_string(),
+            title: track_title,
+            length_ms: parse_duration_ms(&json_text(item, "duration")),
+            artist: track_artist,
+            ..Default::default()
+        });
+    }
+    if tracks.is_empty() {
+        return Err("Discogs returned no tracks for this release.".to_string());
+    }
+    for track in &mut tracks {
+        track.disc_total = disc_total;
+    }
+    let summary = MusicBrainzReleaseSummary {
+        id: format!("discogs:{id}"),
+        title,
+        artist,
+        year,
+        track_count: Some(tracks.len() as u32),
+        status: "Discogs".to_string(),
+        ..Default::default()
+    };
+    Ok(MusicBrainzRelease { summary, tracks })
+}
+
+/// Search Last.fm albums by artist + album name. Requires a free Last.fm API
+/// key; returns an error before any network call when it is empty.
+pub fn search_lastfm_albums(
+    artist: &str,
+    album: &str,
+    api_key: &str,
+) -> Result<Vec<MusicBrainzReleaseSummary>, String> {
+    let api_key = api_key.trim();
+    if api_key.is_empty() {
+        return Err("Last.fm API key is not configured.".to_string());
+    }
+    let artist = artist.trim();
+    let album = album.trim();
+    if artist.is_empty() && album.is_empty() {
+        return Err("Enter an album name first, then search releases.".to_string());
+    }
+    let combined = format!("{artist} {album}").trim().to_string();
+    let mut summaries = lastfm_album_search(&combined, api_key)?;
+    if summaries.is_empty() && !artist.is_empty() && !album.is_empty() {
+        summaries = lastfm_album_search(album, api_key)?;
+    }
+    Ok(summaries)
+}
+
+fn lastfm_cacheable(body: &Value) -> bool {
+    body.get("error").is_none()
+}
+
+fn lastfm_album_search(
+    term: &str,
+    api_key: &str,
+) -> Result<Vec<MusicBrainzReleaseSummary>, String> {
+    let cache_key = format!("lastfm:search:{}", term.to_lowercase());
+    let body = get_json_cacheable(
+        "https://ws.audioscrobbler.com/2.0/",
+        &[
+            ("method", "album.search"),
+            ("album", term),
+            ("api_key", api_key),
+            ("format", "json"),
+            ("limit", "10"),
+        ],
+        &cache_key,
+        &[],
+        lastfm_cacheable,
+    )?;
+    if let Some(error) = body.get("error") {
+        let message = json_text(&body, "message");
+        return Err(if message.trim().is_empty() {
+            format!("Last.fm returned error {}.", error.as_u64().unwrap_or(0))
+        } else {
+            format!("Last.fm error: {message}")
+        });
+    }
+    Ok(parse_lastfm_album_summaries(&body))
+}
+
+fn parse_lastfm_album_summaries(body: &Value) -> Vec<MusicBrainzReleaseSummary> {
+    let mut summaries = Vec::new();
+    let mut seen: std::collections::HashSet<(String, String)> = std::collections::HashSet::new();
+    for item in json_array_or_single(
+        body.get("results")
+            .and_then(|r| r.get("albummatches"))
+            .and_then(|m| m.get("album")),
+    ) {
+        let title = json_text(&item, "name");
+        let artist = json_text(&item, "artist");
+        if title.trim().is_empty() || artist.trim().is_empty() {
+            continue;
+        }
+        if !seen.insert((artist.to_lowercase(), title.to_lowercase())) {
+            continue;
+        }
+        summaries.push(MusicBrainzReleaseSummary {
+            id: format!(
+                "lastfm:{}|{}",
+                encode_component(artist.trim()),
+                encode_component(title.trim())
+            ),
+            title,
+            artist,
+            year: None,
+            track_count: None,
+            status: "Last.fm".to_string(),
+            ..Default::default()
+        });
+    }
+    summaries
+}
+
+/// Fetch one Last.fm album with its full tracklist.
+pub fn fetch_lastfm_album(id: &str, api_key: &str) -> Result<MusicBrainzRelease, String> {
+    let api_key = api_key.trim();
+    if api_key.is_empty() {
+        return Err("Last.fm API key is not configured.".to_string());
+    }
+    let rest = id.trim().trim_start_matches("lastfm:");
+    let (artist, album) = rest
+        .split_once('|')
+        .map(|(artist, album)| (decode_component(artist), decode_component(album)))
+        .ok_or_else(|| "No Last.fm album to fetch.".to_string())?;
+    let artist = artist.trim().to_string();
+    let album = album.trim().to_string();
+    if artist.is_empty() || album.is_empty() {
+        return Err("No Last.fm album to fetch.".to_string());
+    }
+    let cache_key = format!(
+        "lastfm:album:{}|{}",
+        artist.to_lowercase(),
+        album.to_lowercase()
+    );
+    let body = get_json_cacheable(
+        "https://ws.audioscrobbler.com/2.0/",
+        &[
+            ("method", "album.getinfo"),
+            ("artist", artist.as_str()),
+            ("album", album.as_str()),
+            ("api_key", api_key),
+            ("format", "json"),
+        ],
+        &cache_key,
+        &[],
+        lastfm_cacheable,
+    )?;
+    if let Some(error) = body.get("error") {
+        let message = json_text(&body, "message");
+        return Err(if message.trim().is_empty() {
+            format!("Last.fm returned error {}.", error.as_u64().unwrap_or(0))
+        } else {
+            format!("Last.fm error: {message}")
+        });
+    }
+    parse_lastfm_album(&body, &artist, &album)
+}
+
+fn parse_lastfm_album(
+    body: &Value,
+    fallback_artist: &str,
+    fallback_title: &str,
+) -> Result<MusicBrainzRelease, String> {
+    let album = body
+        .get("album")
+        .filter(|a| a.is_object())
+        .ok_or_else(|| "Last.fm returned no album data.".to_string())?;
+    let title = {
+        let name = json_text(album, "name");
+        if name.trim().is_empty() {
+            fallback_title.to_string()
+        } else {
+            name
+        }
+    };
+    let artist = {
+        let name = json_text(album, "artist");
+        if name.trim().is_empty() {
+            fallback_artist.to_string()
+        } else {
+            name
+        }
+    };
+    let year = album
+        .get("releasedate")
+        .and_then(|v| v.as_str())
+        .and_then(year_from_text)
+        .or_else(|| {
+            album
+                .get("wiki")
+                .and_then(|w| w.get("published"))
+                .and_then(|v| v.as_str())
+                .and_then(year_from_text)
+        });
+    let items = json_array_or_single(album.get("tracks").and_then(|t| t.get("track")));
+    let mut tracks = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let track_title = json_text(item, "name");
+        if track_title.trim().is_empty() {
+            continue;
+        }
+        let position = item
+            .get("@attr")
+            .and_then(|a| a.get("rank"))
+            .and_then(|v| {
+                v.as_u64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+            })
+            .map(|v| v as u32)
+            .filter(|v| *v > 0)
+            .unwrap_or(index as u32 + 1);
+        let track_artist = item
+            .get("artist")
+            .map(|value| match value {
+                Value::String(name) => name.trim().to_string(),
+                Value::Object(_) => json_text(value, "name"),
+                _ => String::new(),
+            })
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| artist.clone());
+        let length_ms = item
+            .get("duration")
+            .and_then(|v| {
+                v.as_u64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+            })
+            .filter(|secs| *secs > 0)
+            .map(|secs| secs * 1000);
+        tracks.push(MusicBrainzReleaseTrack {
+            disc_number: 1,
+            disc_total: 1,
+            position,
+            number: position.to_string(),
+            title: track_title,
+            length_ms,
+            artist: track_artist,
+            ..Default::default()
+        });
+    }
+    if tracks.is_empty() {
+        return Err("Last.fm returned no tracks for this album.".to_string());
+    }
+    let summary = MusicBrainzReleaseSummary {
+        id: format!(
+            "lastfm:{}|{}",
+            encode_component(artist.trim()),
+            encode_component(title.trim())
+        ),
+        title,
+        artist,
+        year,
+        track_count: Some(tracks.len() as u32),
+        status: "Last.fm".to_string(),
+        ..Default::default()
+    };
+    Ok(MusicBrainzRelease { summary, tracks })
+}
+
+/// Search Genius albums through the official API. Requires a Genius client
+/// access token; returns an error before any network call when it is empty.
+pub fn search_genius_albums(
+    artist: &str,
+    album: &str,
+    token: &str,
+) -> Result<Vec<MusicBrainzReleaseSummary>, String> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Err("Genius token is not configured.".to_string());
+    }
+    let term = format!("{} {}", artist.trim(), album.trim())
+        .trim()
+        .to_string();
+    if term.is_empty() {
+        return Err("Enter an album name first, then search releases.".to_string());
+    }
+    let auth = format!("Bearer {token}");
+    let cache_key = format!("genius:search:{}", term.to_lowercase());
+    let body = get_json(
+        "https://api.genius.com/search",
+        &[("q", term.as_str())],
+        &cache_key,
+        &[("Authorization", auth.as_str())],
+    )?;
+    Ok(parse_genius_album_summaries(&body))
+}
+
+fn parse_genius_album_summaries(body: &Value) -> Vec<MusicBrainzReleaseSummary> {
+    let mut summaries = Vec::new();
+    let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
+    for hit in body
+        .get("response")
+        .and_then(|r| r.get("hits"))
+        .and_then(|h| h.as_array())
+        .cloned()
+        .unwrap_or_default()
+    {
+        let Some(result) = hit.get("result") else {
+            continue;
+        };
+        let Some(album) = result.get("album").filter(|a| a.is_object()) else {
+            continue;
+        };
+        let Some(album_id) = album.get("id").and_then(|v| v.as_u64()) else {
+            continue;
+        };
+        if !seen.insert(album_id) {
+            continue;
+        }
+        let title = json_text(album, "name");
+        if title.trim().is_empty() {
+            continue;
+        }
+        let artist = result
+            .get("primary_artist")
+            .map(|a| json_text(a, "name"))
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| json_text(result, "artist_names"));
+        summaries.push(MusicBrainzReleaseSummary {
+            id: format!(
+                "genius:{album_id}|{}|{}",
+                encode_component(title.trim()),
+                encode_component(artist.trim())
+            ),
+            title,
+            artist,
+            year: None,
+            track_count: None,
+            status: "Genius".to_string(),
+            ..Default::default()
+        });
+    }
+    summaries
+}
+
+/// Fetch one Genius album with its full tracklist.
+pub fn fetch_genius_album(id: &str, token: &str) -> Result<MusicBrainzRelease, String> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Err("Genius token is not configured.".to_string());
+    }
+    let rest = id.trim().trim_start_matches("genius:");
+    let mut parts = rest.splitn(3, '|');
+    let album_id = parts.next().unwrap_or_default().trim();
+    if album_id.is_empty() {
+        return Err("No Genius album id to fetch.".to_string());
+    }
+    let mut album_title = parts.next().map(decode_component).unwrap_or_default();
+    let mut album_artist = parts.next().map(decode_component).unwrap_or_default();
+    let auth = format!("Bearer {token}");
+    if album_title.trim().is_empty() {
+        if let Ok(album_body) = get_json(
+            &format!("https://api.genius.com/albums/{album_id}"),
+            &[],
+            &format!("genius:album:{album_id}"),
+            &[("Authorization", auth.as_str())],
+        ) {
+            if let Some(album) = album_body
+                .get("response")
+                .and_then(|r| r.get("album"))
+                .filter(|a| a.is_object())
+            {
+                album_title = json_text(album, "name");
+                if album_artist.trim().is_empty() {
+                    album_artist = album
+                        .get("artist")
+                        .map(|a| json_text(a, "name"))
+                        .unwrap_or_default();
+                }
+            }
+        }
+    }
+    let mut tracks = Vec::new();
+    for page in 1..=4u32 {
+        let page_text = page.to_string();
+        let body = get_json(
+            &format!("https://api.genius.com/albums/{album_id}/tracks"),
+            &[("per_page", "50"), ("page", page_text.as_str())],
+            &format!("genius:tracks:{album_id}:{page}"),
+            &[("Authorization", auth.as_str())],
+        )?;
+        let page_tracks = parse_genius_tracks(&body, &album_artist, tracks.len());
+        let count = page_tracks.len();
+        tracks.extend(page_tracks);
+        let has_next = body
+            .get("response")
+            .and_then(|r| r.get("next_page"))
+            .map(|v| v.as_u64().unwrap_or(0) > 0);
+        let done = match has_next {
+            Some(has_next) => !has_next,
+            None => count < 50,
+        };
+        if done {
+            break;
+        }
+    }
+    if tracks.is_empty() {
+        return Err("Genius returned no tracks for this album.".to_string());
+    }
+    let summary = MusicBrainzReleaseSummary {
+        id: format!(
+            "genius:{album_id}|{}|{}",
+            encode_component(album_title.trim()),
+            encode_component(album_artist.trim())
+        ),
+        title: album_title,
+        artist: album_artist,
+        year: None,
+        track_count: Some(tracks.len() as u32),
+        status: "Genius".to_string(),
+        ..Default::default()
+    };
+    Ok(MusicBrainzRelease { summary, tracks })
+}
+
+fn parse_genius_tracks(
+    body: &Value,
+    album_artist: &str,
+    start_index: usize,
+) -> Vec<MusicBrainzReleaseTrack> {
+    let mut tracks = Vec::new();
+    for (offset, item) in body
+        .get("response")
+        .and_then(|r| r.get("tracks"))
+        .and_then(|t| t.as_array())
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+    {
+        // The official API wraps each entry as `{ "number": 1, "song": {…} }`;
+        // older/flat replies put the song fields directly on the entry.
+        let song = item.get("song").filter(|s| s.is_object()).unwrap_or(item);
+        let title = json_text(song, "title");
+        if title.trim().is_empty() {
+            continue;
+        }
+        let position = item
+            .get("number")
+            .or_else(|| song.get("number"))
+            .and_then(|v| {
+                v.as_u64()
+                    .or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
+            })
+            .map(|v| v as u32)
+            .filter(|v| *v > 0)
+            .unwrap_or((start_index + offset + 1) as u32);
+        let artist = song
+            .get("primary_artist")
+            .map(|a| json_text(a, "name"))
+            .filter(|name| !name.trim().is_empty())
+            .or_else(|| {
+                song.get("song_artists")
+                    .and_then(|a| a.as_array())
+                    .map(|artists| {
+                        artists
+                            .iter()
+                            .filter_map(|a| match a {
+                                Value::String(name) => Some(name.trim().to_string()),
+                                Value::Object(_) => Some(json_text(a, "name")),
+                                _ => None,
+                            })
+                            .filter(|name| !name.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+                    .filter(|name| !name.is_empty())
+            })
+            .or_else(|| {
+                let names = json_text(song, "artist_names");
+                (!names.trim().is_empty()).then_some(names)
+            })
+            .unwrap_or_else(|| album_artist.to_string());
+        tracks.push(MusicBrainzReleaseTrack {
+            disc_number: 1,
+            disc_total: 1,
+            position,
+            number: position.to_string(),
+            title,
+            length_ms: None,
+            artist,
+            ..Default::default()
+        });
+    }
+    tracks
+}
+
+fn musixmatch_status(body: &Value) -> u64 {
+    body.get("message")
+        .and_then(|m| m.get("header"))
+        .and_then(|h| h.get("status_code"))
+        .and_then(|v| v.as_u64())
+        .unwrap_or(200)
+}
+
+fn musixmatch_cacheable(body: &Value) -> bool {
+    musixmatch_status(body) == 200
+}
+
+fn musixmatch_status_error(status: u64) -> String {
+    match status {
+        401 => "Musixmatch rejected the API key.".to_string(),
+        403 => "Musixmatch denied access for this API key.".to_string(),
+        404 => "Musixmatch found no results.".to_string(),
+        429 => "Musixmatch rate limit reached.".to_string(),
+        other => format!("Musixmatch returned status {other}."),
+    }
+}
+
+/// Search Musixmatch albums through the official API. Requires a Musixmatch
+/// API key; returns an error before any network call when it is empty.
+///
+/// The official API has no album-search endpoint, so this resolves the artist
+/// via `artist.search` and lists that artist's albums via `artist.albums.get`
+/// (falling back to `track.search` when no artist is known), then keeps the
+/// albums whose names are close to the requested one.
+pub fn search_musixmatch_albums(
+    artist: &str,
+    album: &str,
+    api_key: &str,
+) -> Result<Vec<MusicBrainzReleaseSummary>, String> {
+    let api_key = api_key.trim();
+    if api_key.is_empty() {
+        return Err("Musixmatch API key is not configured.".to_string());
+    }
+    let artist = artist.trim();
+    let album = album.trim();
+    if artist.is_empty() && album.is_empty() {
+        return Err("Enter an album name first, then search releases.".to_string());
+    }
+    if artist.is_empty() {
+        return musixmatch_album_search_by_track(album, api_key);
+    }
+    let artist_cache_key = format!("musixmatch:artist:{}", artist.to_lowercase());
+    let artist_body = get_json_cacheable(
+        "https://api.musixmatch.com/ws/1.1/artist.search",
+        &[
+            ("q_artist", artist),
+            ("page_size", "5"),
+            ("page", "1"),
+            ("apikey", api_key),
+            ("format", "json"),
+        ],
+        &artist_cache_key,
+        &[],
+        musixmatch_cacheable,
+    )?;
+    match musixmatch_status(&artist_body) {
+        200 => {}
+        404 => return Ok(Vec::new()),
+        status => return Err(musixmatch_status_error(status)),
+    }
+    let mut summaries: Vec<MusicBrainzReleaseSummary> = Vec::new();
+    let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
+    for artist_id in parse_musixmatch_artist_ids(&artist_body)
+        .into_iter()
+        .take(2)
+    {
+        let artist_id_text = artist_id.to_string();
+        let albums_body = get_json_cacheable(
+            "https://api.musixmatch.com/ws/1.1/artist.albums.get",
+            &[
+                ("artist_id", artist_id_text.as_str()),
+                ("page_size", "100"),
+                ("page", "1"),
+                ("s_release_date", "desc"),
+                ("apikey", api_key),
+                ("format", "json"),
+            ],
+            &format!("musixmatch:artist-albums:{artist_id}"),
+            &[],
+            musixmatch_cacheable,
+        )?;
+        match musixmatch_status(&albums_body) {
+            200 => {}
+            404 => continue,
+            status => return Err(musixmatch_status_error(status)),
+        }
+        for summary in parse_musixmatch_album_summaries(&albums_body) {
+            let album_id = summary
+                .id
+                .strip_prefix("musixmatch:")
+                .and_then(|id| id.parse::<u64>().ok());
+            if let Some(album_id) = album_id {
+                if !seen.insert(album_id) {
+                    continue;
+                }
+            }
+            summaries.push(summary);
+        }
+    }
+    if !album.is_empty() {
+        summaries.retain(|summary| crate::matching::similarity(album, &summary.title) >= 0.55);
+        summaries.sort_by(|a, b| {
+            crate::matching::similarity(album, &b.title)
+                .partial_cmp(&crate::matching::similarity(album, &a.title))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+    }
+    summaries.truncate(10);
+    Ok(summaries)
+}
+
+fn parse_musixmatch_artist_ids(body: &Value) -> Vec<u64> {
+    let mut ids = Vec::new();
+    for item in body
+        .get("message")
+        .and_then(|m| m.get("body"))
+        .and_then(|b| b.get("artist_list"))
+        .and_then(|l| l.as_array())
+        .cloned()
+        .unwrap_or_default()
+    {
+        let Some(artist) = item.get("artist").filter(|a| a.is_object()) else {
+            continue;
+        };
+        if let Some(id) = artist.get("artist_id").and_then(|v| v.as_u64()) {
+            if id > 0 && !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    ids
+}
+
+fn musixmatch_album_search_by_track(
+    album: &str,
+    api_key: &str,
+) -> Result<Vec<MusicBrainzReleaseSummary>, String> {
+    let cache_key = format!("musixmatch:track-search:{}", album.to_lowercase());
+    let body = get_json_cacheable(
+        "https://api.musixmatch.com/ws/1.1/track.search",
+        &[
+            ("q", album),
+            ("page_size", "20"),
+            ("page", "1"),
+            ("s_track_rating", "desc"),
+            ("apikey", api_key),
+            ("format", "json"),
+        ],
+        &cache_key,
+        &[],
+        musixmatch_cacheable,
+    )?;
+    match musixmatch_status(&body) {
+        200 => Ok(parse_musixmatch_track_albums(&body, album)),
+        404 => Ok(Vec::new()),
+        status => Err(musixmatch_status_error(status)),
+    }
+}
+
+fn parse_musixmatch_track_albums(body: &Value, album: &str) -> Vec<MusicBrainzReleaseSummary> {
+    let mut summaries = Vec::new();
+    let mut seen: std::collections::HashSet<u64> = std::collections::HashSet::new();
+    for item in body
+        .get("message")
+        .and_then(|m| m.get("body"))
+        .and_then(|b| b.get("track_list"))
+        .and_then(|l| l.as_array())
+        .cloned()
+        .unwrap_or_default()
+    {
+        let Some(track) = item.get("track").filter(|t| t.is_object()) else {
+            continue;
+        };
+        let Some(album_id) = track.get("album_id").and_then(|v| v.as_u64()) else {
+            continue;
+        };
+        if album_id == 0 || !seen.insert(album_id) {
+            continue;
+        }
+        let title = json_text(track, "album_name");
+        if title.trim().is_empty() {
+            continue;
+        }
+        if crate::matching::similarity(album, &title) < 0.55 {
+            continue;
+        }
+        summaries.push(MusicBrainzReleaseSummary {
+            id: format!("musixmatch:{album_id}"),
+            title,
+            artist: json_text(track, "artist_name"),
+            year: None,
+            track_count: None,
+            status: "Musixmatch".to_string(),
+            ..Default::default()
+        });
+    }
+    summaries.truncate(10);
+    summaries
+}
+
+fn parse_musixmatch_album_summaries(body: &Value) -> Vec<MusicBrainzReleaseSummary> {
+    let mut summaries = Vec::new();
+    for item in body
+        .get("message")
+        .and_then(|m| m.get("body"))
+        .and_then(|b| b.get("album_list"))
+        .and_then(|l| l.as_array())
+        .cloned()
+        .unwrap_or_default()
+    {
+        let Some(album) = item.get("album").filter(|a| a.is_object()) else {
+            continue;
+        };
+        let Some(id) = album.get("album_id").and_then(|v| v.as_u64()) else {
+            continue;
+        };
+        let title = json_text(album, "album_name");
+        if title.trim().is_empty() {
+            continue;
+        }
+        let year = album
+            .get("album_release_date")
+            .and_then(|v| v.as_str())
+            .and_then(|date| date.get(0..4))
+            .and_then(|year| year.parse::<u32>().ok())
+            .or_else(|| {
+                album
+                    .get("album_release_year")
+                    .and_then(|v| v.as_u64())
+                    .map(|year| year as u32)
+            })
+            .filter(|year| *year > 0);
+        summaries.push(MusicBrainzReleaseSummary {
+            id: format!("musixmatch:{id}"),
+            title,
+            artist: json_text(album, "artist_name"),
+            year,
+            track_count: album
+                .get("album_track_count")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as u32)
+                .filter(|v| *v > 0),
+            status: "Musixmatch".to_string(),
+            ..Default::default()
+        });
+    }
+    summaries
+}
+
+/// Fetch one Musixmatch album with its full tracklist.
+pub fn fetch_musixmatch_album(id: &str, api_key: &str) -> Result<MusicBrainzRelease, String> {
+    let api_key = api_key.trim();
+    if api_key.is_empty() {
+        return Err("Musixmatch API key is not configured.".to_string());
+    }
+    let id = id.trim().trim_start_matches("musixmatch:");
+    if id.is_empty() {
+        return Err("No Musixmatch album id to fetch.".to_string());
+    }
+    let album_body = get_json_cacheable(
+        "https://api.musixmatch.com/ws/1.1/album.get",
+        &[("album_id", id), ("apikey", api_key), ("format", "json")],
+        &format!("musixmatch:album:{id}"),
+        &[],
+        musixmatch_cacheable,
+    )
+    .ok()
+    .filter(|body| musixmatch_status(body) == 200)
+    .unwrap_or(Value::Null);
+    let tracks_body = get_json_cacheable(
+        "https://api.musixmatch.com/ws/1.1/album.tracks.get",
+        &[
+            ("album_id", id),
+            ("page_size", "100"),
+            ("page", "1"),
+            ("apikey", api_key),
+            ("format", "json"),
+        ],
+        &format!("musixmatch:tracks:{id}"),
+        &[],
+        musixmatch_cacheable,
+    )?;
+    match musixmatch_status(&tracks_body) {
+        200 => parse_musixmatch_album(&album_body, &tracks_body, id),
+        404 => Err("Musixmatch returned no tracks for this album.".to_string()),
+        status => Err(musixmatch_status_error(status)),
+    }
+}
+
+fn parse_musixmatch_album(
+    album_body: &Value,
+    tracks_body: &Value,
+    id: &str,
+) -> Result<MusicBrainzRelease, String> {
+    let album = album_body
+        .get("message")
+        .and_then(|m| m.get("body"))
+        .and_then(|b| b.get("album"))
+        .filter(|a| a.is_object());
+    let title = album
+        .map(|a| json_text(a, "album_name"))
+        .unwrap_or_default();
+    let artist = album
+        .map(|a| json_text(a, "artist_name"))
+        .unwrap_or_default();
+    let year = album
+        .and_then(|a| a.get("album_release_date"))
+        .and_then(|v| v.as_str())
+        .and_then(|date| date.get(0..4))
+        .and_then(|year| year.parse::<u32>().ok())
+        .filter(|year| *year > 0);
+    let items = tracks_body
+        .get("message")
+        .and_then(|m| m.get("body"))
+        .and_then(|b| b.get("track_list"))
+        .and_then(|l| l.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut tracks = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let Some(track) = item.get("track").filter(|t| t.is_object()) else {
+            continue;
+        };
+        let track_title = json_text(track, "track_name");
+        if track_title.trim().is_empty() {
+            continue;
+        }
+        let position = track
+            .get("track_number")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u32)
+            .filter(|v| *v > 0)
+            .unwrap_or(index as u32 + 1);
+        let track_artist = json_text(track, "artist_name");
+        let track_artist = if track_artist.trim().is_empty() {
+            artist.clone()
+        } else {
+            track_artist
+        };
+        let length_ms = track
+            .get("track_length")
+            .and_then(|v| v.as_u64())
+            .filter(|secs| *secs > 0)
+            .map(|secs| secs * 1000);
+        tracks.push(MusicBrainzReleaseTrack {
+            disc_number: 1,
+            disc_total: 1,
+            position,
+            number: position.to_string(),
+            title: track_title,
+            length_ms,
+            artist: track_artist,
+            ..Default::default()
+        });
+    }
+    if tracks.is_empty() {
+        return Err("Musixmatch returned no tracks for this album.".to_string());
+    }
+    let summary = MusicBrainzReleaseSummary {
+        id: format!("musixmatch:{id}"),
+        title,
+        artist,
+        year,
+        track_count: Some(tracks.len() as u32),
+        status: "Musixmatch".to_string(),
+        ..Default::default()
+    };
+    Ok(MusicBrainzRelease { summary, tracks })
+}
+
+type SpotifyTokenCache = std::sync::Mutex<Option<(String, String, std::time::Instant)>>;
+
+static SPOTIFY_TOKEN: std::sync::OnceLock<SpotifyTokenCache> = std::sync::OnceLock::new();
+
+fn spotify_token_cache() -> &'static SpotifyTokenCache {
+    SPOTIFY_TOKEN.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+fn clear_spotify_token() {
+    if let Ok(mut guard) = spotify_token_cache().lock() {
+        *guard = None;
+    }
+}
+
+fn spotify_access_token(client_id: &str, client_secret: &str) -> Result<String, String> {
+    if let Ok(guard) = spotify_token_cache().lock() {
+        if let Some((cached_id, token, fetched_at)) = guard.as_ref() {
+            if cached_id == client_id && fetched_at.elapsed() < Duration::from_secs(50 * 60) {
+                return Ok(token.clone());
+            }
+        }
+    }
+    let client = http_client()?;
+    let response = client
+        .post("https://accounts.spotify.com/api/token")
+        .basic_auth(client_id, Some(client_secret))
+        .header("Content-Type", "application/x-www-form-urlencoded")
+        .body("grant_type=client_credentials")
+        .send()
+        .map_err(|error| format!("Spotify token request failed: {}", error.without_url()))?;
+    let status = response.status();
+    if status.as_u16() == 400 || status.as_u16() == 401 {
+        return Err("Spotify rejected the client credentials.".to_string());
+    }
+    if !status.is_success() {
+        return Err(format!("Spotify token request returned HTTP {status}"));
+    }
+    let body: Value = response
+        .json()
+        .map_err(|error| format!("Spotify token reply was not JSON: {}", error.without_url()))?;
+    let token = json_text(&body, "access_token");
+    if token.trim().is_empty() {
+        return Err("Spotify returned no access token.".to_string());
+    }
+    if let Ok(mut guard) = spotify_token_cache().lock() {
+        *guard = Some((
+            client_id.to_string(),
+            token.clone(),
+            std::time::Instant::now(),
+        ));
+    }
+    Ok(token)
+}
+
+fn spotify_get_json(
+    url: &str,
+    query: &[(&str, &str)],
+    cache_key: &str,
+    client_id: &str,
+    client_secret: &str,
+) -> Result<Value, String> {
+    let token = spotify_access_token(client_id, client_secret)?;
+    let auth = format!("Bearer {token}");
+    match get_json(url, query, cache_key, &[("Authorization", auth.as_str())]) {
+        Err(error) if error.starts_with("HTTP 401") => {
+            clear_spotify_token();
+            let token = spotify_access_token(client_id, client_secret)?;
+            let auth = format!("Bearer {token}");
+            get_json(url, query, cache_key, &[("Authorization", auth.as_str())])
+        }
+        other => other,
+    }
+}
+
+fn spotify_artists(value: &Value) -> String {
+    value
+        .get("artists")
+        .and_then(|a| a.as_array())
+        .map(|artists| {
+            artists
+                .iter()
+                .filter_map(|a| a.get("name").and_then(|n| n.as_str()))
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default()
+}
+
+/// Search Spotify albums through the official Web API. Requires a Spotify
+/// developer app's client id and secret; returns an error before any network
+/// call when either is empty.
+pub fn search_spotify_albums(
+    artist: &str,
+    album: &str,
+    client_id: &str,
+    client_secret: &str,
+) -> Result<Vec<MusicBrainzReleaseSummary>, String> {
+    let client_id = client_id.trim();
+    let client_secret = client_secret.trim();
+    if client_id.is_empty() || client_secret.is_empty() {
+        return Err("Spotify client credentials are not configured.".to_string());
+    }
+    let term = format!("{} {}", artist.trim(), album.trim())
+        .trim()
+        .to_string();
+    if term.is_empty() {
+        return Err("Enter an album name first, then search releases.".to_string());
+    }
+    let cache_key = format!("spotify:search:{}", term.to_lowercase());
+    let body = spotify_get_json(
+        "https://api.spotify.com/v1/search",
+        &[("q", term.as_str()), ("type", "album"), ("limit", "10")],
+        &cache_key,
+        client_id,
+        client_secret,
+    )?;
+    Ok(parse_spotify_album_summaries(&body))
+}
+
+fn parse_spotify_album_summaries(body: &Value) -> Vec<MusicBrainzReleaseSummary> {
+    let mut summaries = Vec::new();
+    for item in body
+        .get("albums")
+        .and_then(|a| a.get("items"))
+        .and_then(|i| i.as_array())
+        .cloned()
+        .unwrap_or_default()
+    {
+        let Some(id) = item.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        if id.trim().is_empty() {
+            continue;
+        }
+        let title = json_text(&item, "name");
+        if title.trim().is_empty() {
+            continue;
+        }
+        summaries.push(MusicBrainzReleaseSummary {
+            id: format!("spotify:{id}"),
+            title,
+            artist: spotify_artists(&item),
+            year: year_from_date(&item, "release_date").filter(|year| *year > 0),
+            track_count: item
+                .get("total_tracks")
+                .and_then(|v| v.as_u64())
+                .map(|v| v as u32),
+            status: "Spotify".to_string(),
+            ..Default::default()
+        });
+    }
+    summaries
+}
+
+/// Fetch one Spotify album with its full tracklist.
+pub fn fetch_spotify_album(
+    id: &str,
+    client_id: &str,
+    client_secret: &str,
+) -> Result<MusicBrainzRelease, String> {
+    let client_id = client_id.trim();
+    let client_secret = client_secret.trim();
+    if client_id.is_empty() || client_secret.is_empty() {
+        return Err("Spotify client credentials are not configured.".to_string());
+    }
+    let id = id.trim().trim_start_matches("spotify:");
+    if id.is_empty() {
+        return Err("No Spotify album id to fetch.".to_string());
+    }
+    let album_body = spotify_get_json(
+        &format!("https://api.spotify.com/v1/albums/{id}"),
+        &[],
+        &format!("spotify:album:{id}"),
+        client_id,
+        client_secret,
+    )?;
+    let mut items: Vec<Value> = Vec::new();
+    for page in 0..5u32 {
+        let offset = (page * 50).to_string();
+        let body = spotify_get_json(
+            &format!("https://api.spotify.com/v1/albums/{id}/tracks"),
+            &[("limit", "50"), ("offset", offset.as_str())],
+            &format!("spotify:tracks:{id}:{page}"),
+            client_id,
+            client_secret,
+        )?;
+        let page_items = body
+            .get("items")
+            .and_then(|i| i.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let count = page_items.len();
+        items.extend(page_items);
+        if count < 50 {
+            break;
+        }
+    }
+    parse_spotify_album(&album_body, &items, id)
+}
+
+fn parse_spotify_album(
+    album: &Value,
+    items: &[Value],
+    id: &str,
+) -> Result<MusicBrainzRelease, String> {
+    let title = json_text(album, "name");
+    let artist = spotify_artists(album);
+    let year = year_from_date(album, "release_date").filter(|year| *year > 0);
+    let mut tracks = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let track_title = json_text(item, "name");
+        if track_title.trim().is_empty() {
+            continue;
+        }
+        let position = item
+            .get("track_number")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u32)
+            .filter(|v| *v > 0)
+            .unwrap_or(index as u32 + 1);
+        let disc_number = item
+            .get("disc_number")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as u32)
+            .unwrap_or(1)
+            .max(1);
+        let track_artist = spotify_artists(item);
+        let track_artist = if track_artist.trim().is_empty() {
+            artist.clone()
+        } else {
+            track_artist
+        };
+        tracks.push(MusicBrainzReleaseTrack {
+            disc_number,
+            disc_total: 1,
+            position,
+            number: position.to_string(),
+            title: track_title,
+            length_ms: item.get("duration_ms").and_then(|v| v.as_u64()),
+            artist: track_artist,
+            ..Default::default()
+        });
+    }
+    if tracks.is_empty() {
+        return Err("Spotify returned no tracks for this album.".to_string());
+    }
+    let disc_total = tracks.iter().map(|t| t.disc_number).max().unwrap_or(1);
+    for track in &mut tracks {
+        track.disc_total = disc_total;
+    }
+    let summary = MusicBrainzReleaseSummary {
+        id: format!("spotify:{id}"),
+        title,
+        artist,
+        year,
+        track_count: Some(tracks.len() as u32),
+        status: "Spotify".to_string(),
+        ..Default::default()
+    };
+    Ok(MusicBrainzRelease { summary, tracks })
+}
+
 /// Fetch a release by its id, whichever source it came from: MusicBrainz
 /// MBIDs have no prefix, Deezer ids start with `deezer:`, iTunes ids with
-/// `itunes:`, QQ Music ids with `qq:` and JioSaavn ids with `jiosaavn:`.
+/// `itunes:`, QQ Music ids with `qq:`, JioSaavn ids with `jiosaavn:`, and the
+/// token-gated catalogs use `discogs:`, `lastfm:`, `genius:`, `musixmatch:`
+/// and `spotify:`.
 pub fn fetch_album_release(id: &str) -> Result<MusicBrainzRelease, String> {
+    fetch_album_release_with_credentials(id, &AlbumSourceCredentials::default())
+}
+
+/// Like [`fetch_album_release`], with credentials for the token-gated
+/// catalogs. Keyless sources ignore the credentials; a token-gated id fails
+/// before any network call when its credential is empty.
+pub fn fetch_album_release_with_credentials(
+    id: &str,
+    credentials: &AlbumSourceCredentials,
+) -> Result<MusicBrainzRelease, String> {
     let id = id.trim();
     if let Some(rest) = id.strip_prefix("deezer:") {
         fetch_deezer_album(rest)
@@ -707,6 +2197,20 @@ pub fn fetch_album_release(id: &str) -> Result<MusicBrainzRelease, String> {
         fetch_qq_album(rest)
     } else if let Some(rest) = id.strip_prefix("jiosaavn:") {
         fetch_jiosaavn_album(rest)
+    } else if let Some(rest) = id.strip_prefix("discogs:") {
+        fetch_discogs_album(rest, &credentials.discogs_token)
+    } else if let Some(rest) = id.strip_prefix("lastfm:") {
+        fetch_lastfm_album(rest, &credentials.lastfm_api_key)
+    } else if let Some(rest) = id.strip_prefix("genius:") {
+        fetch_genius_album(rest, &credentials.genius_token)
+    } else if let Some(rest) = id.strip_prefix("musixmatch:") {
+        fetch_musixmatch_album(rest, &credentials.musixmatch_api_key)
+    } else if let Some(rest) = id.strip_prefix("spotify:") {
+        fetch_spotify_album(
+            rest,
+            &credentials.spotify_client_id,
+            &credentials.spotify_client_secret,
+        )
     } else {
         fetch_musicbrainz_release(id)
     }
@@ -723,6 +2227,16 @@ pub fn release_source_label(release: &MusicBrainzRelease) -> &'static str {
         "QQ Music"
     } else if id.starts_with("jiosaavn:") {
         "JioSaavn"
+    } else if id.starts_with("discogs:") {
+        "Discogs"
+    } else if id.starts_with("lastfm:") {
+        "Last.fm"
+    } else if id.starts_with("genius:") {
+        "Genius"
+    } else if id.starts_with("musixmatch:") {
+        "Musixmatch"
+    } else if id.starts_with("spotify:") {
+        "Spotify"
     } else {
         "MusicBrainz"
     }
@@ -897,5 +2411,363 @@ mod tests {
             tracks: Vec::new(),
         };
         assert_eq!(release_source_label(&release), "MusicBrainz");
+    }
+
+    #[test]
+    fn parses_discogs_search_and_release() {
+        let search = serde_json::json!({
+            "results": [{
+                "id": 123456,
+                "title": "t.A.T.u. (2) - 200 KM/H In The Wrong Lane",
+                "year": "2002"
+            }]
+        });
+        let summaries = parse_discogs_album_summaries(&search);
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].id, "discogs:123456");
+        assert_eq!(summaries[0].title, "200 KM/H In The Wrong Lane");
+        assert_eq!(summaries[0].artist, "t.A.T.u.");
+        assert_eq!(summaries[0].year, Some(2002));
+
+        let release_body = serde_json::json!({
+            "id": 123456,
+            "title": "200 KM/H In The Wrong Lane",
+            "year": 2002,
+            "artists_sort": "t.A.T.u.",
+            "tracklist": [
+                {"position": "", "type_": "heading", "title": "Side A", "duration": ""},
+                {"position": "A1", "type_": "track", "title": "Not Gonna Get Us", "duration": "3:45"},
+                {"position": "B2", "type_": "track", "title": "All the Things She Said", "duration": "1:02:03"}
+            ]
+        });
+        let release = parse_discogs_album(&release_body, "123456").unwrap();
+        assert_eq!(release.summary.id, "discogs:123456");
+        assert_eq!(release.summary.artist, "t.A.T.u.");
+        assert_eq!(release.summary.year, Some(2002));
+        assert_eq!(release.tracks.len(), 2);
+        assert_eq!(release.tracks[0].title, "Not Gonna Get Us");
+        assert_eq!(release.tracks[0].disc_number, 1);
+        assert_eq!(release.tracks[0].position, 1);
+        assert_eq!(release.tracks[0].length_ms, Some(225_000));
+        assert_eq!(release.tracks[1].disc_number, 2);
+        assert_eq!(release.tracks[1].position, 2);
+        assert_eq!(release.tracks[1].disc_total, 2);
+        assert_eq!(release.tracks[1].length_ms, Some(3_723_000));
+        assert_eq!(release_source_label(&release), "Discogs");
+    }
+
+    #[test]
+    fn parses_discogs_positions_and_durations() {
+        assert_eq!(parse_discogs_position("1"), Some((1, 1)));
+        assert_eq!(parse_discogs_position("12"), Some((1, 12)));
+        assert_eq!(parse_discogs_position("A1"), Some((1, 1)));
+        assert_eq!(parse_discogs_position("B2"), Some((2, 2)));
+        assert_eq!(parse_discogs_position("2-03"), Some((2, 3)));
+        assert_eq!(parse_discogs_position(""), None);
+        assert_eq!(parse_duration_ms("3:45"), Some(225_000));
+        assert_eq!(parse_duration_ms("1:02:03"), Some(3_723_000));
+        assert_eq!(parse_duration_ms(""), None);
+        assert_eq!(parse_duration_ms("0:00"), None);
+    }
+
+    #[test]
+    fn parses_lastfm_search_and_album() {
+        let single = serde_json::json!({
+            "results": {"albummatches": {"album": {
+                "name": "2 AM", "artist": "Karan Aujla", "url": "https://last.fm/x"
+            }}}
+        });
+        let summaries = parse_lastfm_album_summaries(&single);
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].title, "2 AM");
+        assert_eq!(summaries[0].artist, "Karan Aujla");
+        assert_eq!(summaries[0].id, "lastfm:Karan%20Aujla|2%20AM");
+        assert_eq!(
+            release_source_label(&MusicBrainzRelease {
+                summary: summaries[0].clone(),
+                tracks: Vec::new(),
+            }),
+            "Last.fm"
+        );
+
+        let album_body = serde_json::json!({
+            "album": {
+                "name": "2 AM",
+                "artist": "Karan Aujla",
+                "releasedate": "01 Jan 2020, 00:00",
+                "tracks": {"track": [
+                    {"name": "2 AM", "duration": 257, "artist": {"name": "Karan Aujla"}, "@attr": {"rank": "1"}},
+                    {"name": "Next", "duration": 0, "artist": "Karan Aujla", "@attr": {"rank": "2"}}
+                ]}
+            }
+        });
+        let release = parse_lastfm_album(&album_body, "Karan Aujla", "2 AM").unwrap();
+        assert_eq!(release.summary.year, Some(2020));
+        assert_eq!(release.tracks.len(), 2);
+        assert_eq!(release.tracks[0].position, 1);
+        assert_eq!(release.tracks[0].length_ms, Some(257_000));
+        assert_eq!(release.tracks[1].position, 2);
+        assert_eq!(release.tracks[1].length_ms, None);
+        assert_eq!(release.tracks[1].artist, "Karan Aujla");
+    }
+
+    #[test]
+    fn parses_genius_search_and_tracks() {
+        let search = serde_json::json!({
+            "response": {"hits": [
+                {"result": {
+                    "primary_artist": {"name": "Karan Aujla"},
+                    "album": {"id": 456, "name": "2 AM"}
+                }},
+                {"result": {
+                    "primary_artist": {"name": "Karan Aujla"},
+                    "album": {"id": 456, "name": "2 AM"}
+                }},
+                {"result": {"primary_artist": {"name": "Nobody"}, "album": null}}
+            ]}
+        });
+        let summaries = parse_genius_album_summaries(&search);
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].id, "genius:456|2%20AM|Karan%20Aujla");
+        assert_eq!(summaries[0].title, "2 AM");
+        assert_eq!(summaries[0].artist, "Karan Aujla");
+
+        let tracks_body = serde_json::json!({
+            "response": {
+                "next_page": null,
+                "tracks": [
+                    {"number": 1, "song": {"title": "2 AM", "primary_artist": {"name": "Karan Aujla"}}},
+                    {"number": "2", "song": {"title": "Next", "artist_names": "Karan Aujla"}}
+                ]
+            }
+        });
+        let tracks = parse_genius_tracks(&tracks_body, "Karan Aujla", 0);
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].position, 1);
+        assert_eq!(tracks[0].artist, "Karan Aujla");
+        assert_eq!(tracks[1].position, 2);
+        assert_eq!(tracks[1].artist, "Karan Aujla");
+
+        let flat_tracks = serde_json::json!({
+            "response": {"tracks": [
+                {"number": 1, "title": "Flat", "song_artists": ["Karan Aujla"]}
+            ]}
+        });
+        let tracks = parse_genius_tracks(&flat_tracks, "Karan Aujla", 0);
+        assert_eq!(tracks.len(), 1);
+        assert_eq!(tracks[0].title, "Flat");
+        assert_eq!(tracks[0].artist, "Karan Aujla");
+    }
+
+    #[test]
+    fn parses_musixmatch_search_and_album() {
+        let search = serde_json::json!({
+            "message": {
+                "header": {"status_code": 200},
+                "body": {"album_list": [{"album": {
+                    "album_id": 789,
+                    "album_name": "2 AM",
+                    "artist_name": "Karan Aujla",
+                    "album_release_date": "2020-06-01T00:00:00Z"
+                }}]}
+            }
+        });
+        assert_eq!(musixmatch_status(&search), 200);
+        let summaries = parse_musixmatch_album_summaries(&search);
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].id, "musixmatch:789");
+        assert_eq!(summaries[0].year, Some(2020));
+
+        let album_body = serde_json::json!({
+            "message": {
+                "header": {"status_code": 200},
+                "body": {"album": {
+                    "album_name": "2 AM",
+                    "artist_name": "Karan Aujla",
+                    "album_release_date": "2020-06-01T00:00:00Z"
+                }}
+            }
+        });
+        let tracks_body = serde_json::json!({
+            "message": {
+                "header": {"status_code": 200},
+                "body": {"track_list": [
+                    {"track": {"track_name": "2 AM", "artist_name": "Karan Aujla", "track_length": 257}},
+                    {"track": {"track_name": "Next", "artist_name": "", "track_length": 0}}
+                ]}
+            }
+        });
+        let release = parse_musixmatch_album(&album_body, &tracks_body, "789").unwrap();
+        assert_eq!(release.summary.id, "musixmatch:789");
+        assert_eq!(release.summary.year, Some(2020));
+        assert_eq!(release.tracks.len(), 2);
+        assert_eq!(release.tracks[0].length_ms, Some(257_000));
+        assert_eq!(release.tracks[1].position, 2);
+        assert_eq!(release.tracks[1].artist, "Karan Aujla");
+        assert_eq!(release_source_label(&release), "Musixmatch");
+        assert_eq!(
+            musixmatch_status_error(401),
+            "Musixmatch rejected the API key."
+        );
+
+        let artists = serde_json::json!({
+            "message": {
+                "header": {"status_code": 200},
+                "body": {"artist_list": [
+                    {"artist": {"artist_id": 346898, "artist_name": "Adele"}},
+                    {"artist": {"artist_id": 346898, "artist_name": "Adele"}},
+                    {"artist": {"artist_id": 0, "artist_name": "Nobody"}}
+                ]}
+            }
+        });
+        assert_eq!(parse_musixmatch_artist_ids(&artists), vec![346898]);
+
+        let track_search = serde_json::json!({
+            "message": {
+                "header": {"status_code": 200},
+                "body": {"track_list": [
+                    {"track": {"track_name": "2 AM", "album_id": 789, "album_name": "2 AM", "artist_name": "Karan Aujla"}},
+                    {"track": {"track_name": "Other", "album_id": 790, "album_name": "Zzzz Qqqq", "artist_name": "Karan Aujla"}}
+                ]}
+            }
+        });
+        let albums = parse_musixmatch_track_albums(&track_search, "2 AM");
+        assert_eq!(albums.len(), 1);
+        assert_eq!(albums[0].id, "musixmatch:789");
+    }
+
+    #[test]
+    fn parses_spotify_search_and_album() {
+        let search = serde_json::json!({
+            "albums": {"items": [{
+                "id": "abc123",
+                "name": "2 AM",
+                "artists": [{"name": "Karan Aujla"}],
+                "release_date": "2020-06-01",
+                "total_tracks": 2
+            }]}
+        });
+        let summaries = parse_spotify_album_summaries(&search);
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].id, "spotify:abc123");
+        assert_eq!(summaries[0].artist, "Karan Aujla");
+        assert_eq!(summaries[0].year, Some(2020));
+        assert_eq!(summaries[0].track_count, Some(2));
+
+        let album_body = serde_json::json!({
+            "name": "2 AM",
+            "artists": [{"name": "Karan Aujla"}],
+            "release_date": "2020-06-01"
+        });
+        let items = vec![
+            serde_json::json!({"name": "2 AM", "track_number": 1, "disc_number": 1, "duration_ms": 257000, "artists": [{"name": "Karan Aujla"}]}),
+            serde_json::json!({"name": "Next", "track_number": 1, "disc_number": 2, "duration_ms": 180000, "artists": []}),
+        ];
+        let release = parse_spotify_album(&album_body, &items, "abc123").unwrap();
+        assert_eq!(release.summary.id, "spotify:abc123");
+        assert_eq!(release.tracks.len(), 2);
+        assert_eq!(release.tracks[0].disc_total, 2);
+        assert_eq!(release.tracks[1].disc_number, 2);
+        assert_eq!(release.tracks[1].artist, "Karan Aujla");
+        assert_eq!(release_source_label(&release), "Spotify");
+    }
+
+    #[test]
+    fn active_album_source_labels_lists_configured_catalogs() {
+        let none = AlbumSourceCredentials::default();
+        assert_eq!(
+            active_album_source_labels(&none),
+            vec!["MusicBrainz", "Deezer", "iTunes", "QQ Music", "JioSaavn"]
+        );
+
+        let partial = AlbumSourceCredentials {
+            discogs_token: "d".to_string(),
+            spotify_client_id: "id-only".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            active_album_source_labels(&partial),
+            vec![
+                "MusicBrainz",
+                "Deezer",
+                "iTunes",
+                "QQ Music",
+                "JioSaavn",
+                "Discogs"
+            ]
+        );
+
+        let all = AlbumSourceCredentials {
+            discogs_token: "d".to_string(),
+            lastfm_api_key: "l".to_string(),
+            genius_token: "g".to_string(),
+            musixmatch_api_key: "m".to_string(),
+            spotify_client_id: "id".to_string(),
+            spotify_client_secret: "secret".to_string(),
+        };
+        assert_eq!(
+            active_album_source_labels(&all),
+            vec![
+                "MusicBrainz",
+                "Deezer",
+                "iTunes",
+                "QQ Music",
+                "JioSaavn",
+                "Discogs",
+                "Last.fm",
+                "Genius",
+                "Musixmatch",
+                "Spotify"
+            ]
+        );
+    }
+
+    #[test]
+    fn token_gated_sources_fail_before_network_without_credentials() {
+        assert!(search_discogs_albums("a", "b", "  ")
+            .unwrap_err()
+            .contains("not configured"));
+        assert!(fetch_discogs_album("1", "")
+            .unwrap_err()
+            .contains("not configured"));
+        assert!(search_lastfm_albums("a", "b", "")
+            .unwrap_err()
+            .contains("not configured"));
+        assert!(fetch_lastfm_album("a|b", "")
+            .unwrap_err()
+            .contains("not configured"));
+        assert!(search_genius_albums("a", "b", "")
+            .unwrap_err()
+            .contains("not configured"));
+        assert!(fetch_genius_album("1", "")
+            .unwrap_err()
+            .contains("not configured"));
+        assert!(search_musixmatch_albums("a", "b", "")
+            .unwrap_err()
+            .contains("not configured"));
+        assert!(fetch_musixmatch_album("1", "")
+            .unwrap_err()
+            .contains("not configured"));
+        assert!(search_spotify_albums("a", "b", "", "")
+            .unwrap_err()
+            .contains("not configured"));
+        assert!(fetch_spotify_album("1", "id", "")
+            .unwrap_err()
+            .contains("not configured"));
+        assert!(fetch_album_release_with_credentials(
+            "discogs:1",
+            &AlbumSourceCredentials::default()
+        )
+        .unwrap_err()
+        .contains("not configured"));
+    }
+
+    #[test]
+    fn encode_decode_component_round_trips() {
+        let original = "Karan Aujla & Guest / 2 AM (Live)";
+        let encoded = encode_component(original);
+        assert!(!encoded.contains(' '));
+        assert!(!encoded.contains('&'));
+        assert_eq!(decode_component(&encoded), original);
     }
 }

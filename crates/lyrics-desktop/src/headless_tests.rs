@@ -311,6 +311,12 @@ fn run_test_settings_persistence() {
     h.window.set_settings_musixmatch_key("test_key_123".into());
     h.window
         .set_settings_acoustid_key("acoustid_test_key_456".into());
+    h.window
+        .set_settings_lastfm_key("lastfm_test_key_789".into());
+    h.window
+        .set_settings_spotify_client_id("spotify_test_id_abc".into());
+    h.window
+        .set_settings_spotify_client_secret("spotify_test_secret_def".into());
     h.window.set_settings_enable_netease(true);
     h.window.set_settings_request_interval(2.5);
     h.window.set_settings_cache_period_idx(2); // 30 days
@@ -341,6 +347,9 @@ fn run_test_settings_persistence() {
     // in-memory mock store and every key vanished on process exit.
     assert_eq!(saved.musixmatch_api_key, "test_key_123");
     assert_eq!(saved.acoustid_api_key, "acoustid_test_key_456");
+    assert_eq!(saved.lastfm_api_key, "lastfm_test_key_789");
+    assert_eq!(saved.spotify_client_id, "spotify_test_id_abc");
+    assert_eq!(saved.spotify_client_secret, "spotify_test_secret_def");
 
     // Re-applying what was saved must restore the toggles into the UI.
     crate::settings_wiring::apply_settings_to_ui(&h.window, &saved);

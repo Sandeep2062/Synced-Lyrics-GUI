@@ -2075,14 +2075,32 @@ fn fallback_summary_is_relevant(
     title_score >= 0.55 && artist_score >= 0.55
 }
 
-/// Try one fallback catalog (Deezer, iTunes, QQ Music or JioSaavn): rank its
-/// album hits, fetch the best one, and return it when it matches at least one
-/// local track.
+/// Credentials for the token-gated album catalogs, loaded from settings.
+/// Empty fields simply leave those catalogs out of the search.
+fn album_source_credentials() -> lyrics_core::AlbumSourceCredentials {
+    lyrics_core::load_settings()
+        .map(|settings| lyrics_core::AlbumSourceCredentials::from_settings(&settings))
+        .unwrap_or_default()
+}
+
+/// "A, B and C" from a list of catalog labels.
+fn join_source_labels(labels: &[&str]) -> String {
+    match labels {
+        [] => String::new(),
+        [one] => one.to_string(),
+        [rest @ .., last] => format!("{} and {}", rest.join(", "), last),
+    }
+}
+
+/// Try one fallback catalog: rank its album hits, fetch the best one, and
+/// return it when it matches at least one local track.
 fn fetch_fallback_album_release(
     summaries: &[lyrics_core::MusicBrainzReleaseSummary],
     artist: &str,
     album: &str,
     context: &ReleaseLookupContext,
+    credentials: &lyrics_core::AlbumSourceCredentials,
+    throttle_ms: u64,
     throttle: &mut dyn FnMut(u64) -> bool,
 ) -> Option<ChosenRelease> {
     if summaries.is_empty() {
@@ -2111,13 +2129,15 @@ fn fetch_fallback_album_release(
         .collect();
     let mut fallback: Option<ChosenRelease> = None;
     for (attempt, index) in ranked.iter().take(2).enumerate() {
-        if throttle(150) {
+        if throttle(throttle_ms) {
             break;
         }
         let Some(summary) = summaries.get(*index) else {
             continue;
         };
-        let Ok(release) = lyrics_core::fetch_album_release(&summary.id) else {
+        let Ok(release) =
+            lyrics_core::fetch_album_release_with_credentials(&summary.id, credentials)
+        else {
             continue;
         };
         if matched_local_count(&release, &context.locals) > 0 {
@@ -2140,6 +2160,43 @@ fn fetch_fallback_album_release(
     fallback
 }
 
+/// Run one fallback catalog search and keep its best release: return it when
+/// it matches at least one local track, otherwise remember it as the
+/// last-resort fallback so the dialog can still show its tracklist.
+#[allow(clippy::too_many_arguments)]
+fn consider_fallback_source(
+    search: Result<Vec<lyrics_core::MusicBrainzReleaseSummary>, String>,
+    artist: &str,
+    album: &str,
+    context: &ReleaseLookupContext,
+    credentials: &lyrics_core::AlbumSourceCredentials,
+    musicbrainz_failed: bool,
+    throttle_ms: u64,
+    throttle: &mut dyn FnMut(u64) -> bool,
+    fallback_release: &mut Option<ChosenRelease>,
+) -> Option<ChosenRelease> {
+    let Ok(summaries) = search else {
+        return None;
+    };
+    let mut chosen = fetch_fallback_album_release(
+        &summaries,
+        artist,
+        album,
+        context,
+        credentials,
+        throttle_ms,
+        throttle,
+    )?;
+    chosen.musicbrainz_failed = musicbrainz_failed;
+    if matched_local_count(&chosen.release, &context.locals) > 0 {
+        return Some(chosen);
+    }
+    if fallback_release.is_none() {
+        *fallback_release = Some(chosen);
+    }
+    None
+}
+
 /// Fetch the release that best fits a local album.
 ///
 /// The release id embedded in the files' tags wins when present; otherwise
@@ -2147,13 +2204,16 @@ fn fetch_fallback_album_release(
 /// status and year, and the best one is fetched. If that release matches none
 /// of the local tracks, the next-ranked hit is tried. When MusicBrainz is
 /// unavailable or has no release, Deezer, iTunes, QQ Music and JioSaavn are
-/// tried as fallbacks. `throttle` waits the requested milliseconds before each
-/// request and returns `true` when the caller cancelled.
+/// tried as fallbacks, followed by whichever token-gated catalogs (Discogs,
+/// Last.fm, Genius, Musixmatch, Spotify) have credentials configured.
+/// `throttle` waits the requested milliseconds before each request and
+/// returns `true` when the caller cancelled.
 fn fetch_best_album_release(
     artist: &str,
     album: &str,
     context: &ReleaseLookupContext,
     allow_musicbrainz: bool,
+    credentials: &lyrics_core::AlbumSourceCredentials,
     throttle: &mut dyn FnMut(u64) -> bool,
 ) -> Result<ChosenRelease, String> {
     let mut musicbrainz_failed = !allow_musicbrainz;
@@ -2244,19 +2304,112 @@ fn fetch_best_album_release(
         lyrics_core::search_qq_albums,
         lyrics_core::search_jiosaavn_albums,
     ] {
-        let Ok(summaries) = search(artist, album) else {
-            continue;
-        };
-        if let Some(mut chosen) =
-            fetch_fallback_album_release(&summaries, artist, album, context, &mut *throttle)
-        {
-            chosen.musicbrainz_failed = musicbrainz_failed;
-            if matched_local_count(&chosen.release, &context.locals) > 0 {
+        let result = search(artist, album);
+        if let Some(chosen) = consider_fallback_source(
+            result,
+            artist,
+            album,
+            context,
+            credentials,
+            musicbrainz_failed,
+            150,
+            &mut *throttle,
+            &mut fallback_release,
+        ) {
+            return Ok(chosen);
+        }
+    }
+    // Token-gated catalogs only run when their credential is configured.
+    let mut optional_cancelled = false;
+    if credentials.discogs_configured() {
+        if throttle(1100) {
+            optional_cancelled = true;
+        } else {
+            let result =
+                lyrics_core::search_discogs_albums(artist, album, &credentials.discogs_token);
+            if let Some(chosen) = consider_fallback_source(
+                result,
+                artist,
+                album,
+                context,
+                credentials,
+                musicbrainz_failed,
+                1100,
+                &mut *throttle,
+                &mut fallback_release,
+            ) {
                 return Ok(chosen);
             }
-            if fallback_release.is_none() {
-                fallback_release = Some(chosen);
-            }
+        }
+    }
+    if !optional_cancelled && credentials.lastfm_configured() {
+        let result = lyrics_core::search_lastfm_albums(artist, album, &credentials.lastfm_api_key);
+        if let Some(chosen) = consider_fallback_source(
+            result,
+            artist,
+            album,
+            context,
+            credentials,
+            musicbrainz_failed,
+            150,
+            &mut *throttle,
+            &mut fallback_release,
+        ) {
+            return Ok(chosen);
+        }
+    }
+    if !optional_cancelled && credentials.genius_configured() {
+        let result = lyrics_core::search_genius_albums(artist, album, &credentials.genius_token);
+        if let Some(chosen) = consider_fallback_source(
+            result,
+            artist,
+            album,
+            context,
+            credentials,
+            musicbrainz_failed,
+            150,
+            &mut *throttle,
+            &mut fallback_release,
+        ) {
+            return Ok(chosen);
+        }
+    }
+    if !optional_cancelled && credentials.musixmatch_configured() {
+        let result =
+            lyrics_core::search_musixmatch_albums(artist, album, &credentials.musixmatch_api_key);
+        if let Some(chosen) = consider_fallback_source(
+            result,
+            artist,
+            album,
+            context,
+            credentials,
+            musicbrainz_failed,
+            150,
+            &mut *throttle,
+            &mut fallback_release,
+        ) {
+            return Ok(chosen);
+        }
+    }
+    if !optional_cancelled && credentials.spotify_configured() {
+        let result = lyrics_core::search_spotify_albums(
+            artist,
+            album,
+            &credentials.spotify_client_id,
+            &credentials.spotify_client_secret,
+        );
+        if let Some(chosen) = consider_fallback_source(
+            result,
+            artist,
+            album,
+            context,
+            credentials,
+            musicbrainz_failed,
+            150,
+            &mut *throttle,
+            &mut fallback_release,
+        ) {
+            return Ok(chosen);
         }
     }
     if let Some(chosen) = fallback_release {
@@ -2265,11 +2418,9 @@ fn fetch_best_album_release(
     if let Some(chosen) = musicbrainz_fallback {
         return Ok(chosen);
     }
-    Err(musicbrainz_error.unwrap_or_else(|| {
-        format!(
-            "No release found for “{artist} — {album}” on MusicBrainz, Deezer, iTunes, QQ Music or JioSaavn."
-        )
-    }))
+    let sources = join_source_labels(&lyrics_core::active_album_source_labels(credentials));
+    Err(musicbrainz_error
+        .unwrap_or_else(|| format!("No release found for “{artist} — {album}” on {sources}.")))
 }
 
 fn track_count_label(count: usize) -> String {
@@ -2660,6 +2811,7 @@ pub(crate) fn wire_album_and_artist_views(
             );
             let weak_bg = weak.clone();
             let state_bg = Arc::clone(&state);
+            let credentials = album_source_credentials();
             std::thread::spawn(move || {
                 let result = (|| -> Result<AlbumMissingResult, String> {
                     let context = release_lookup_context(&local_tracks);
@@ -2668,6 +2820,7 @@ pub(crate) fn wire_album_and_artist_views(
                         &album_name,
                         &context,
                         true,
+                        &credentials,
                         &mut |ms| {
                             std::thread::sleep(std::time::Duration::from_millis(ms));
                             false
@@ -2763,7 +2916,11 @@ pub(crate) fn wire_album_and_artist_views(
             std::thread::spawn(move || {
                 let result = (|| -> Result<AlbumMissingResult, String> {
                     let context = release_lookup_context(&local_tracks);
-                    let release = lyrics_core::fetch_album_release(&summary.id)?;
+                    let credentials = album_source_credentials();
+                    let release = lyrics_core::fetch_album_release_with_credentials(
+                        &summary.id,
+                        &credentials,
+                    )?;
                     Ok(album_missing_result(
                         &album_name,
                         &release,
@@ -2883,6 +3040,10 @@ pub(crate) fn wire_album_and_artist_views(
                 guard.missing_tracks_album = None;
             }
             let total = groups.len();
+            let credentials = album_source_credentials();
+            let sources_label =
+                join_source_labels(&lyrics_core::active_album_source_labels(&credentials));
+            w.set_missing_tracks_sources_label(sources_label.into());
             w.set_missing_tracks_title("Missing tracks — whole library".into());
             w.set_missing_tracks_subtitle(format!(
                 "Checking {total} album(s) against online catalogs…"
@@ -2963,6 +3124,7 @@ pub(crate) fn wire_album_and_artist_views(
                         album,
                         &context,
                         allow_musicbrainz,
+                        &credentials,
                         &mut |ms| {
                             let mut waited = 0u64;
                             while waited < ms {
