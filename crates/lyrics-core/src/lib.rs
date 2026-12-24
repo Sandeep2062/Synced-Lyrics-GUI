@@ -30,8 +30,9 @@ pub mod tags;
 pub mod translation;
 
 pub use album_sources::{
-    fetch_album_release, fetch_deezer_album, fetch_itunes_album, release_source_label,
-    search_deezer_albums, search_itunes_albums,
+    fetch_album_release, fetch_deezer_album, fetch_itunes_album, fetch_jiosaavn_album,
+    fetch_qq_album, release_source_label, search_deezer_albums, search_itunes_albums,
+    search_jiosaavn_albums, search_qq_albums,
 };
 pub use art::{
     artwork_stamp, clear_folder_art_cache, extract_cover_art, extract_cover_art_with_fallback,

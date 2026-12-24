@@ -812,6 +812,22 @@ fn sample_missing_tracks_logs() -> Vec<MissingTracksLogEntry> {
             badge_type: SharedString::from("scan"),
         },
         MissingTracksLogEntry {
+            timestamp: SharedString::from("11:00:53"),
+            album: SharedString::from("Horse Head — Dating in the 90s"),
+            result: SharedString::from("1 track"),
+            catalog: SharedString::from("QQ Music"),
+            badge_text: SharedString::from("COMPLETE"),
+            badge_type: SharedString::from("synced"),
+        },
+        MissingTracksLogEntry {
+            timestamp: SharedString::from("11:00:54"),
+            album: SharedString::from("Karan Aujla — 2 AM"),
+            result: SharedString::from("1 track"),
+            catalog: SharedString::from("JioSaavn"),
+            badge_text: SharedString::from("COMPLETE"),
+            badge_type: SharedString::from("synced"),
+        },
+        MissingTracksLogEntry {
             timestamp: SharedString::from("11:00:55"),
             album: SharedString::from("🎵🔥 殘響散歌 / 鬼滅の刃 遊郭編 音楽鑑賞用超長尺曲名テスト 90-Character Multilingual Extreme Stress Test Title 123456789"),
             result: SharedString::from("12 tracks"),
@@ -1651,7 +1667,7 @@ pub(crate) fn run_snapshot_gate() {
                 "Done — 2 album(s) incomplete, 5 song(s) missing.".into(),
             );
             ui.set_missing_tracks_current_album("".into());
-            ui.set_missing_tracks_subtitle("416 of 416 album(s) checked · 2 with missing tracks · 5 missing song(s) · 1 not found on MusicBrainz/Deezer/iTunes".into());
+            ui.set_missing_tracks_subtitle("416 of 416 album(s) checked · 2 with missing tracks · 5 missing song(s) · 1 not found on any catalog".into());
             ui.set_missing_tracks_rows(ModelRc::new(VecModel::from(sample_missing_tracks_rows())));
             ui.set_missing_tracks_row_queries(ModelRc::new(VecModel::from(vec![
                 SharedString::from("Second Song Example Artist"),
