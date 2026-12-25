@@ -919,6 +919,7 @@ fn validate_lastfm_api_key(api_key: &str) -> Result<(), String> {
             10 => "Last.fm rejected the API key.".to_string(),
             26 => "Last.fm suspended this API key.".to_string(),
             29 => "Last.fm rate limit reached — try again later.".to_string(),
+            33 => "Last.fm requires Last.fm Pro on the key owner's account — free keys can't use album lookups.".to_string(),
             other => format!("Last.fm returned error {other}."),
         });
     }
@@ -926,6 +927,21 @@ fn validate_lastfm_api_key(api_key: &str) -> Result<(), String> {
         200 => Ok(()),
         403 => Err("Last.fm rejected the API key.".to_string()),
         other => Err(format!("Last.fm returned HTTP {other}.")),
+    }
+}
+
+/// Map a Last.fm API error body to a user-facing message. Error 33 means the
+/// key owner lacks an active Last.fm Pro subscription (required since
+/// December 2026 for new keys and every non-scrobbling method).
+fn lastfm_error_message(error: u64, message: &str) -> String {
+    if error == 33 {
+        return "Last.fm requires Last.fm Pro on the key owner's account — free keys can't use album lookups."
+            .to_string();
+    }
+    if message.trim().is_empty() {
+        format!("Last.fm returned error {error}.")
+    } else {
+        format!("Last.fm error: {message}")
     }
 }
 
@@ -1360,11 +1376,7 @@ fn lastfm_album_search(
     )?;
     if let Some(error) = body.get("error") {
         let message = json_text(&body, "message");
-        return Err(if message.trim().is_empty() {
-            format!("Last.fm returned error {}.", error.as_u64().unwrap_or(0))
-        } else {
-            format!("Last.fm error: {message}")
-        });
+        return Err(lastfm_error_message(error.as_u64().unwrap_or(0), &message));
     }
     Ok(parse_lastfm_album_summaries(&body))
 }
@@ -1438,11 +1450,7 @@ pub fn fetch_lastfm_album(id: &str, api_key: &str) -> Result<MusicBrainzRelease,
     )?;
     if let Some(error) = body.get("error") {
         let message = json_text(&body, "message");
-        return Err(if message.trim().is_empty() {
-            format!("Last.fm returned error {}.", error.as_u64().unwrap_or(0))
-        } else {
-            format!("Last.fm error: {message}")
-        });
+        return Err(lastfm_error_message(error.as_u64().unwrap_or(0), &message));
     }
     parse_lastfm_album(&body, &artist, &album)
 }
@@ -3094,6 +3102,20 @@ mod tests {
             "Spotify rejected the access token."
         );
         assert!(spotify_error_from_response(429, &Value::Null, "").contains("rate limit"));
+    }
+
+    #[test]
+    fn lastfm_error_maps_pro_requirement() {
+        let message = lastfm_error_message(
+            33,
+            "Non Pro API Key - The owner of this API key must have an active Pro subscription to call this method",
+        );
+        assert!(message.contains("Last.fm Pro"));
+        assert_eq!(
+            lastfm_error_message(10, "Invalid API key"),
+            "Last.fm error: Invalid API key"
+        );
+        assert_eq!(lastfm_error_message(29, ""), "Last.fm returned error 29.");
     }
 
     #[test]
