@@ -1,22 +1,34 @@
 //! Floating mini-player: a separate always-on-top window showing the
 //! current track, lyric line (+ translation), seek bar and transport.
 //! The main window's `mini-player-mode` property is the source of truth:
-//! toggling it (player-bar button or `p` key) shows/hides this window,
-//! and the playback tick mirrors state into it via `sync_mini_player`.
+//! toggling it (player-bar button or `p` key) creates and shows this window,
+//! and hiding it destroys the window again so it never lingers in the
+//! taskbar; the playback tick mirrors state into it via `sync_mini_player`.
 
 use crate::{play_next_track, play_prev_track, seek_to_fraction, toggle_play_pause, MainWindow};
-use slint::{ComponentHandle, Model};
+use slint::{ComponentHandle, Model, Weak};
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+#[derive(Clone)]
+struct MiniPlayerDeps {
+    window: Weak<MainWindow>,
+    app_state: Arc<Mutex<crate::AppState>>,
+    audio: Arc<Mutex<crate::RodioAudioEngine>>,
+    lyric_state: Arc<Mutex<Vec<lyrics_core::LrcLine>>>,
+    art_loader: Arc<crate::ArtLoader>,
+    waveform_cache: crate::WaveformCacheMap,
+}
 
 thread_local! {
     static MINI_PLAYER: RefCell<Option<crate::MiniPlayerWindow>> = const { RefCell::new(None) };
+    static MINI_PLAYER_DEPS: RefCell<Option<MiniPlayerDeps>> = const { RefCell::new(None) };
 }
 
-/// Create the floating window and wire its controls to the same playback
-/// functions the main window uses. Call once from `main` after
-/// `wire_playback` (the window is kept in a thread-local for the process
-/// lifetime; the event loop is the main thread).
+/// Wire the main window's mini-player toggle to the floating window. The
+/// window itself is created on first use and dropped when hidden, so an
+/// unused mini-player never adds a second window to the taskbar.
 pub(crate) fn wire_mini_player(
     window: &MainWindow,
     app_state: &Arc<Mutex<crate::AppState>>,
@@ -25,6 +37,43 @@ pub(crate) fn wire_mini_player(
     art_loader: &Arc<crate::ArtLoader>,
     waveform_cache: &crate::WaveformCacheMap,
 ) {
+    MINI_PLAYER_DEPS.with(|slot| {
+        *slot.borrow_mut() = Some(MiniPlayerDeps {
+            window: window.as_weak(),
+            app_state: Arc::clone(app_state),
+            audio: Arc::clone(audio),
+            lyric_state: Arc::clone(lyric_state),
+            art_loader: Arc::clone(art_loader),
+            waveform_cache: Arc::clone(waveform_cache),
+        });
+    });
+
+    let main_weak = window.as_weak();
+    window.on_mini_player_mode_changed(move |enabled| {
+        if enabled {
+            show_mini_player();
+        } else {
+            hide_mini_player();
+        }
+        if let Some(w) = main_weak.upgrade() {
+            sync_mini_player(&w);
+        }
+    });
+}
+
+fn show_mini_player() {
+    let existing = MINI_PLAYER.with(|slot| slot.borrow().is_some());
+    if existing {
+        MINI_PLAYER.with(|slot| {
+            if let Some(m) = slot.borrow().as_ref() {
+                let _ = m.show();
+            }
+        });
+        return;
+    }
+    let Some(deps) = MINI_PLAYER_DEPS.with(|slot| slot.borrow().clone()) else {
+        return;
+    };
     let mini = match crate::MiniPlayerWindow::new() {
         Ok(m) => m,
         Err(e) => {
@@ -34,8 +83,8 @@ pub(crate) fn wire_mini_player(
     };
 
     {
-        let weak = window.as_weak();
-        let engine = Arc::clone(audio);
+        let weak = deps.window.clone();
+        let engine = Arc::clone(&deps.audio);
         mini.on_play_pause(move || {
             if let Some(w) = weak.upgrade() {
                 toggle_play_pause(&w, &engine);
@@ -43,10 +92,10 @@ pub(crate) fn wire_mini_player(
         });
     }
     {
-        let weak = window.as_weak();
-        let state = Arc::clone(app_state);
-        let engine = Arc::clone(audio);
-        let lyrics = Arc::clone(lyric_state);
+        let weak = deps.window.clone();
+        let state = Arc::clone(&deps.app_state);
+        let engine = Arc::clone(&deps.audio);
+        let lyrics = Arc::clone(&deps.lyric_state);
         mini.on_seek(move |fraction| {
             if let Some(w) = weak.upgrade() {
                 seek_to_fraction(&w, &state, &engine, &lyrics, fraction);
@@ -54,12 +103,12 @@ pub(crate) fn wire_mini_player(
         });
     }
     {
-        let weak = window.as_weak();
-        let state = Arc::clone(app_state);
-        let engine = Arc::clone(audio);
-        let lyrics = Arc::clone(lyric_state);
-        let cache = Arc::clone(art_loader);
-        let wf = Arc::clone(waveform_cache);
+        let weak = deps.window.clone();
+        let state = Arc::clone(&deps.app_state);
+        let engine = Arc::clone(&deps.audio);
+        let lyrics = Arc::clone(&deps.lyric_state);
+        let cache = Arc::clone(&deps.art_loader);
+        let wf = Arc::clone(&deps.waveform_cache);
         mini.on_next_track(move || {
             if let Some(w) = weak.upgrade() {
                 play_next_track(&w, &state, &engine, &lyrics, &cache, &wf, false);
@@ -67,12 +116,12 @@ pub(crate) fn wire_mini_player(
         });
     }
     {
-        let weak = window.as_weak();
-        let state = Arc::clone(app_state);
-        let engine = Arc::clone(audio);
-        let lyrics = Arc::clone(lyric_state);
-        let cache = Arc::clone(art_loader);
-        let wf = Arc::clone(waveform_cache);
+        let weak = deps.window.clone();
+        let state = Arc::clone(&deps.app_state);
+        let engine = Arc::clone(&deps.audio);
+        let lyrics = Arc::clone(&deps.lyric_state);
+        let cache = Arc::clone(&deps.art_loader);
+        let wf = Arc::clone(&deps.waveform_cache);
         mini.on_prev_track(move || {
             if let Some(w) = weak.upgrade() {
                 play_prev_track(&w, &state, &engine, &lyrics, &cache, &wf);
@@ -80,23 +129,10 @@ pub(crate) fn wire_mini_player(
         });
     }
     {
-        let weak = window.as_weak();
+        let weak = deps.window.clone();
         mini.on_close_mini(move || {
             if let Some(w) = weak.upgrade() {
                 w.set_mini_player_mode(false);
-            }
-        });
-    }
-    {
-        // Source of truth lives on the main window: mirror its mode here.
-        let mini_weak = mini.as_weak();
-        window.on_mini_player_mode_changed(move |enabled| {
-            if let Some(m) = mini_weak.upgrade() {
-                if enabled {
-                    let _ = m.show();
-                } else {
-                    let _ = m.hide();
-                }
             }
         });
     }
@@ -104,7 +140,23 @@ pub(crate) fn wire_mini_player(
     MINI_PLAYER.with(|slot| {
         *slot.borrow_mut() = Some(mini);
     });
-    sync_mini_player(window);
+    MINI_PLAYER.with(|slot| {
+        if let Some(m) = slot.borrow().as_ref() {
+            let _ = m.show();
+        }
+    });
+}
+
+fn hide_mini_player() {
+    let mini = MINI_PLAYER.with(|slot| slot.borrow_mut().take());
+    if let Some(m) = mini {
+        let _ = m.hide();
+        // Hiding can be triggered from the mini-player's own close button, so
+        // drop the window once the current callback stack has unwound.
+        slint::Timer::single_shot(Duration::from_millis(0), move || {
+            drop(m);
+        });
+    }
 }
 
 /// Mirror main-window playback state into the floating window. Called
