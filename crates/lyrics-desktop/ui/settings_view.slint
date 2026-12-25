@@ -611,8 +611,8 @@ export component SettingsView inherits Rectangle {
                         type-tag: "Synced + Plain";
                         auth-tag: root.musixmatch-key != "" ? "API Key Configured" : "API Key Required";
                         description: root.musixmatch-key != ""
-                            ? "Active with custom API key. Queries official Musixmatch API."
-                            : "Disabled: Upstream anonymous desktop token retired by Musixmatch. Enter an API key below to enable.";
+                            ? "Active with custom API key. Queries official Musixmatch API (paid plan needed for full lyrics)."
+                            : "Disabled: Upstream anonymous desktop token retired by Musixmatch. Enter an API key below to enable (paid Musixmatch plan needed for full lyrics).";
                         limit-text: root.quota-musixmatch-limit;
                         remaining-text: root.quota-musixmatch-remaining;
                         chosen-text: root.quota-musixmatch-chosen;
@@ -930,8 +930,10 @@ export component SettingsView inherits Rectangle {
 
                     KeyField {
                         label: "Musixmatch API Key (Required to enable Musixmatch)";
-                        placeholder: "Enter Musixmatch API key (anonymous desktop token retired upstream)";
-                        hint: "How to get it:\n1. Open developer.musixmatch.com and sign in (create a free account if needed).\n2. Go to Apps → Create an app (any name; the free plan is enough).\n3. Open the app and copy its API key.\nUsed for the Musixmatch lyrics provider and as a missing-track catalog.";
+                        badge: "Paid account required";
+                        note: "Musixmatch's free developer plan is evaluation-only (30% lyrics preview). Full lyrics need a paid Musixmatch plan (Basic from about $49/month).";
+                        placeholder: "Musixmatch API key (paid plan needed for full lyrics)";
+                        hint: "How to get it:\n1. Open developer.musixmatch.com and sign in (create an account if needed).\n2. Pick a paid plan on developer.musixmatch.com/plans or about.musixmatch.com/api-pricing — the free plan is evaluation-only and returns just 30% of each song's lyrics.\n3. Go to Apps → Create an app (any name), open it and copy its API key.\nUsed for the Musixmatch lyrics provider and as a missing-track catalog.";
                         link-url: "https://developer.musixmatch.com/";
                         text <=> root.musixmatch-key;
                         show-hint: root.show-key-guides;
@@ -975,8 +977,10 @@ export component SettingsView inherits Rectangle {
 
                     KeyField {
                         label: "Last.fm API Key (album catalog, optional)";
-                        placeholder: "Free API key from last.fm/api/account/create";
-                        hint: "How to get it:\n1. Open last.fm/api/account/create and sign in.\n2. Fill the form (any app name/description; Callback URL can stay empty) and submit.\n3. Copy the API key shown on the next page.\nEnables Last.fm as a missing-track catalog.";
+                        badge: "Paid account required";
+                        note: "Since 1 Dec 2026 Last.fm requires Last.fm Pro to create an API key and to use album lookups — free keys only work for scrobbling.";
+                        placeholder: "Last.fm Pro account required — key from last.fm/api/account/create";
+                        hint: "How to get it:\n1. Subscribe to Last.fm Pro at last.fm/pro — since 1 Dec 2026 new API keys and album lookups need Pro (free keys only allow scrobbling).\n2. Open last.fm/api/account/create and sign in with that Pro account.\n3. Fill the form (any app name/description; Callback URL can stay empty) and submit.\n4. Copy the API key shown on the next page.\nEnables Last.fm as a missing-track catalog.";
                         link-url: "https://www.last.fm/api/account/create";
                         text <=> root.lastfm-key;
                         show-hint: root.show-key-guides;

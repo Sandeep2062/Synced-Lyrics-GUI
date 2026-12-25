@@ -187,7 +187,7 @@ audit quality, and duration fit.
 | **AMLL** | Synced, word-timed (TTML) | None | Hand-timed database. ~60 req/min. |
 | **Unison** | Synced (TTML/LRC) + plain | None | Community uploads. ~60 req/min. |
 | **QQ Music** | Synced, word-timed (QRC) | None | Strong CJK catalogue. ~60 req/min. |
-| **Musixmatch** | Synced + plain | **API key required** | Only queried when enabled *and* a key is set. ~40 req/min. |
+| **Musixmatch** | Synced + plain | **API key required (paid plan for full lyrics)** | Only queried when enabled *and* a key is set. Free developer plan is evaluation-only (30% lyrics preview). ~40 req/min. |
 | **NetEase** | Synced + plain | None | Strong international/Asian catalogue. ~90 req/min. |
 | **Megalobiz** | Synced | None | Community LRC; **1,000/day** cap — pauses automatically at the cap. |
 | **Genius** | Plain only | Optional token | Fallback plain text; improves with a free Client Access Token. |
@@ -344,24 +344,36 @@ falls back to Deezer, iTunes, QQ Music and JioSaavn automatically — no API
 keys required. Optional free keys in Settings unlock extra fallback catalogs,
 each used only when its field is filled in:
 
-| Catalog | Where to get the key (Settings → Custom API Keys) |
-| --- | --- |
-| Discogs | discogs.com → Settings → Developers → Generate new token |
-| Last.fm | last.fm/api/account/create |
-| Genius | genius.com/api-clients → Create an API client → Generate Access Token |
-| Musixmatch | developer.musixmatch.com → Apps → Create an app |
-| Spotify | developer.spotify.com/dashboard → Create app → Client ID + Client Secret |
+| Catalog | Where to get the key (Settings → Custom API Keys) | Paid account? |
+| --- | --- | --- |
+| Discogs | discogs.com → Settings → Developers → Generate new token | Free |
+| Last.fm | last.fm/api/account/create (Last.fm Pro required since 1 Dec 2026) | **Yes — Last.fm Pro** |
+| Genius | genius.com/api-clients → Create an API client → Generate Access Token | Free |
+| Musixmatch | developer.musixmatch.com → Apps → Create an app (paid plan for full lyrics) | **Yes — paid plan** |
+| Spotify | developer.spotify.com/dashboard → Create app → Client ID + Client Secret | **Yes — Spotify Premium** |
 
 Keys are stored in the OS credential store (or the settings file when no
 store is available), never appear in logs, diagnostics, cache keys or error
 messages, and are only sent over HTTPS to their own API host. The dialog
 footer lists the catalogs active for the current scan.
 
+Catalogs that need a paid account are marked in Settings with an amber
+**Paid account required** badge and a note under the field, visible even when
+the detailed guide is hidden:
+
+- **Spotify**: the Web API requires Spotify Premium on the app owner's
+  account — free Spotify accounts are blocked from the Web API.
+- **Last.fm**: since 1 December 2026, creating a new API key and every
+  non-scrobbling method (including album lookups) require Last.fm Pro on the
+  key owner's account; free keys only work for scrobbling.
+- **Musixmatch**: the free developer plan is evaluation-only and returns only
+  30% of each song's lyrics; full lyrics need a paid Musixmatch plan (Basic
+  from about $49/month).
+
 Saving Settings checks every configured key against its provider with a
 lightweight API call and shows ✓ verified or ✗ with the reason (invalid key,
-rate limit, etc.). Spotify's Web API requires the app owner to have Spotify
-Premium — free Spotify accounts are blocked from the Web API, so skip Spotify
-if you don't have Premium; the other catalogs still work.
+rate limit, etc.), including when a key is valid but lacks the paid plan
+required for album lookups (e.g. Last.fm error 33 → "requires Last.fm Pro").
 
 **BPM, key, ISRC, label:** the editor also carries BPM, Musical Key,
 ISRC, and Label fields (ID3 `TBPM`/`TKEY`/`TSRC`/`TPUB`, Vorbis
