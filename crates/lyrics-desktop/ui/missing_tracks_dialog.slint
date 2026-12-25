@@ -158,10 +158,16 @@ export component MissingTracksDialog inherits Rectangle {
                         color: Theme.text-primary;
                         font-size: 13px;
                         font-weight: 700;
+                        overflow: elide;
+                        min-width: 0px;
                     }
 
                     Text {
-                        text: root.current-album != "" ? root.current-album : root.phase-text;
+                        text: root.current-album != ""
+                            ? (root.is-running && root.phase-text != ""
+                                ? root.current-album + " · " + root.phase-text
+                                : root.current-album)
+                            : root.phase-text;
                         color: root.is-running ? Theme.status-plain : Theme.text-dim;
                         font-size: 11px;
                         font-weight: 500;

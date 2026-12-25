@@ -2197,6 +2197,62 @@ fn consider_fallback_source(
     None
 }
 
+/// Consecutive failures after which a fallback catalog is skipped for the
+/// rest of a scan. A catalog that is down, slow or rejecting credentials
+/// would otherwise cost a timeout on every single album.
+const CATALOG_FAILURE_LIMIT: u32 = 4;
+
+/// Tracks consecutive failures per fallback catalog so a broken catalog is
+/// dropped from the rest of a scan instead of slowing every album down.
+struct CatalogHealth {
+    failures: std::collections::HashMap<&'static str, u32>,
+    newly_disabled: Vec<&'static str>,
+}
+
+impl CatalogHealth {
+    fn new() -> Self {
+        Self {
+            failures: std::collections::HashMap::new(),
+            newly_disabled: Vec::new(),
+        }
+    }
+
+    fn allows(&self, catalog: &'static str) -> bool {
+        self.failures.get(catalog).copied().unwrap_or(0) < CATALOG_FAILURE_LIMIT
+    }
+
+    fn record(&mut self, catalog: &'static str, ok: bool) {
+        if ok {
+            self.failures.remove(catalog);
+            return;
+        }
+        let count = self.failures.entry(catalog).or_insert(0);
+        *count += 1;
+        if *count == CATALOG_FAILURE_LIMIT {
+            self.newly_disabled.push(catalog);
+        }
+    }
+
+    fn take_newly_disabled(&mut self) -> Vec<&'static str> {
+        std::mem::take(&mut self.newly_disabled)
+    }
+}
+
+/// Append a "SKIP" log row for each catalog that just crossed the failure
+/// limit, so the dialog explains why later albums stop querying it.
+fn push_skipped_catalogs(logs: &mut Vec<crate::MissingTracksLogEntry>, health: &mut CatalogHealth) {
+    for catalog in health.take_newly_disabled() {
+        logs.push(crate::MissingTracksLogEntry {
+            timestamp: current_timestamp().into(),
+            album: format!("{catalog} unavailable").into(),
+            result: "Skipping for the rest of this scan".into(),
+            catalog: "—".into(),
+            badge_text: "SKIP".into(),
+            badge_type: "scan".into(),
+        });
+    }
+}
+
 /// Fetch the release that best fits a local album.
 ///
 /// The release id embedded in the files' tags wins when present; otherwise
@@ -2207,13 +2263,19 @@ fn consider_fallback_source(
 /// tried as fallbacks, followed by whichever token-gated catalogs (Discogs,
 /// Last.fm, Genius, Musixmatch, Spotify) have credentials configured.
 /// `throttle` waits the requested milliseconds before each request and
-/// returns `true` when the caller cancelled.
+/// returns `true` when the caller cancelled. `health` remembers catalogs that
+/// keep failing so they are skipped for the rest of a scan. `activity` is
+/// called with a short description of the catalog currently being queried so
+/// the dialog can show live progress.
+#[allow(clippy::too_many_arguments)]
 fn fetch_best_album_release(
     artist: &str,
     album: &str,
     context: &ReleaseLookupContext,
     allow_musicbrainz: bool,
     credentials: &lyrics_core::AlbumSourceCredentials,
+    health: &mut CatalogHealth,
+    activity: &mut dyn FnMut(&str),
     throttle: &mut dyn FnMut(u64) -> bool,
 ) -> Result<ChosenRelease, String> {
     let mut musicbrainz_failed = !allow_musicbrainz;
@@ -2221,6 +2283,7 @@ fn fetch_best_album_release(
     let mut musicbrainz_fallback: Option<ChosenRelease> = None;
     if allow_musicbrainz {
         if let Some(id) = context.release_id.as_deref() {
+            activity("Fetching MusicBrainz release…");
             match lyrics_core::fetch_musicbrainz_release(id) {
                 Ok(release) => {
                     return Ok(ChosenRelease {
@@ -2237,6 +2300,7 @@ fn fetch_best_album_release(
             }
         }
         if !musicbrainz_failed {
+            activity("Searching MusicBrainz…");
             match lyrics_core::search_musicbrainz_releases(artist, album) {
                 Ok(summaries) if !summaries.is_empty() => {
                     let ranked = lyrics_core::rank_musicbrainz_releases(
@@ -2252,6 +2316,7 @@ fn fetch_best_album_release(
                         .collect();
                     let mut fallback: Option<(usize, lyrics_core::MusicBrainzRelease)> = None;
                     let mut last_error: Option<String> = None;
+                    activity("Fetching MusicBrainz release…");
                     for (attempt, index) in ranked.iter().take(2).enumerate() {
                         if throttle(1100) {
                             break;
@@ -2297,14 +2362,42 @@ fn fetch_best_album_release(
         }
     }
     let mut fallback_release: Option<ChosenRelease> = None;
-    for search in [
-        lyrics_core::search_deezer_albums
-            as fn(&str, &str) -> Result<Vec<lyrics_core::MusicBrainzReleaseSummary>, String>,
-        lyrics_core::search_itunes_albums,
-        lyrics_core::search_qq_albums,
-        lyrics_core::search_jiosaavn_albums,
-    ] {
-        let result = search(artist, album);
+    // The keyless catalogs are independent, so query the enabled ones in
+    // parallel and then rank their results in priority order. This keeps a
+    // slow catalog (QQ Music can take several seconds) from stalling every
+    // album while preserving the same fallback order.
+    type AlbumSearchResult = Result<Vec<lyrics_core::MusicBrainzReleaseSummary>, String>;
+    type AlbumSearchFn = fn(&str, &str) -> AlbumSearchResult;
+    let keyless: [(&'static str, AlbumSearchFn); 4] = [
+        ("Deezer", lyrics_core::search_deezer_albums),
+        ("iTunes", lyrics_core::search_itunes_albums),
+        ("QQ Music", lyrics_core::search_qq_albums),
+        ("JioSaavn", lyrics_core::search_jiosaavn_albums),
+    ];
+    let keyless_results: Vec<(&'static str, AlbumSearchResult)> = {
+        activity("Checking Deezer, iTunes, QQ Music and JioSaavn…");
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = keyless
+                .iter()
+                .filter(|(catalog, _)| health.allows(catalog))
+                .map(|(catalog, search)| {
+                    let (catalog, search) = (*catalog, *search);
+                    (catalog, scope.spawn(move || search(artist, album)))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|(catalog, handle)| {
+                    let result = handle
+                        .join()
+                        .unwrap_or_else(|_| Err("Catalog search panicked.".to_string()));
+                    (catalog, result)
+                })
+                .collect()
+        })
+    };
+    for (catalog, result) in keyless_results {
+        health.record(catalog, result.is_ok());
         if let Some(chosen) = consider_fallback_source(
             result,
             artist,
@@ -2321,12 +2414,14 @@ fn fetch_best_album_release(
     }
     // Token-gated catalogs only run when their credential is configured.
     let mut optional_cancelled = false;
-    if credentials.discogs_configured() {
+    if credentials.discogs_configured() && health.allows("Discogs") {
         if throttle(1100) {
             optional_cancelled = true;
         } else {
+            activity("Trying Discogs…");
             let result =
                 lyrics_core::search_discogs_albums(artist, album, &credentials.discogs_token);
+            health.record("Discogs", result.is_ok());
             if let Some(chosen) = consider_fallback_source(
                 result,
                 artist,
@@ -2342,8 +2437,10 @@ fn fetch_best_album_release(
             }
         }
     }
-    if !optional_cancelled && credentials.lastfm_configured() {
+    if !optional_cancelled && credentials.lastfm_configured() && health.allows("Last.fm") {
+        activity("Trying Last.fm…");
         let result = lyrics_core::search_lastfm_albums(artist, album, &credentials.lastfm_api_key);
+        health.record("Last.fm", result.is_ok());
         if let Some(chosen) = consider_fallback_source(
             result,
             artist,
@@ -2358,8 +2455,10 @@ fn fetch_best_album_release(
             return Ok(chosen);
         }
     }
-    if !optional_cancelled && credentials.genius_configured() {
+    if !optional_cancelled && credentials.genius_configured() && health.allows("Genius") {
+        activity("Trying Genius…");
         let result = lyrics_core::search_genius_albums(artist, album, &credentials.genius_token);
+        health.record("Genius", result.is_ok());
         if let Some(chosen) = consider_fallback_source(
             result,
             artist,
@@ -2374,9 +2473,11 @@ fn fetch_best_album_release(
             return Ok(chosen);
         }
     }
-    if !optional_cancelled && credentials.musixmatch_configured() {
+    if !optional_cancelled && credentials.musixmatch_configured() && health.allows("Musixmatch") {
+        activity("Trying Musixmatch…");
         let result =
             lyrics_core::search_musixmatch_albums(artist, album, &credentials.musixmatch_api_key);
+        health.record("Musixmatch", result.is_ok());
         if let Some(chosen) = consider_fallback_source(
             result,
             artist,
@@ -2391,13 +2492,15 @@ fn fetch_best_album_release(
             return Ok(chosen);
         }
     }
-    if !optional_cancelled && credentials.spotify_configured() {
+    if !optional_cancelled && credentials.spotify_configured() && health.allows("Spotify") {
+        activity("Trying Spotify…");
         let result = lyrics_core::search_spotify_albums(
             artist,
             album,
             &credentials.spotify_client_id,
             &credentials.spotify_client_secret,
         );
+        health.record("Spotify", result.is_ok());
         if let Some(chosen) = consider_fallback_source(
             result,
             artist,
@@ -2421,6 +2524,17 @@ fn fetch_best_album_release(
     let sources = join_source_labels(&lyrics_core::active_album_source_labels(credentials));
     Err(musicbrainz_error
         .unwrap_or_else(|| format!("No release found for “{artist} — {album}” on {sources}.")))
+}
+
+fn format_eta(seconds: f64) -> String {
+    let secs = seconds.max(0.0).round() as u64;
+    if secs < 60 {
+        format!("{secs}s")
+    } else if secs < 3600 {
+        format!("{} min", (secs + 30) / 60)
+    } else {
+        format!("{}h {}m", secs / 3600, (secs % 3600) / 60)
+    }
 }
 
 fn track_count_label(count: usize) -> String {
@@ -2815,12 +2929,15 @@ pub(crate) fn wire_album_and_artist_views(
             std::thread::spawn(move || {
                 let result = (|| -> Result<AlbumMissingResult, String> {
                     let context = release_lookup_context(&local_tracks);
+                    let mut health = CatalogHealth::new();
                     let chosen = fetch_best_album_release(
                         &artist_name,
                         &album_name,
                         &context,
                         true,
                         &credentials,
+                        &mut health,
+                        &mut |_| {},
                         &mut |ms| {
                             std::thread::sleep(std::time::Duration::from_millis(ms));
                             false
@@ -3078,6 +3195,23 @@ pub(crate) fn wire_album_and_artist_views(
                 let mut stopped = false;
                 let mut allow_musicbrainz = true;
                 let mut musicbrainz_failures = 0usize;
+                let mut catalog_health = CatalogHealth::new();
+                let scan_started = std::time::Instant::now();
+                let mut last_activity = String::new();
+                let mut activity = |text: &str| {
+                    if last_activity == text {
+                        return;
+                    }
+                    last_activity.clear();
+                    last_activity.push_str(text);
+                    let weak = weak_bg.clone();
+                    let text = text.to_string();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(w) = weak.upgrade() {
+                            w.set_missing_tracks_phase_text(text.into());
+                        }
+                    });
+                };
 
                 for (index, (album, artist, tracks)) in groups.iter().enumerate() {
                     if cancel.load(std::sync::atomic::Ordering::Relaxed) {
@@ -3105,7 +3239,14 @@ pub(crate) fn wire_album_and_artist_views(
                     }
                     let current = format!("{} — {}", artist, album);
                     let progress = index as f32 / total as f32;
-                    let progress_text = format!("{} / {} albums", index, total);
+                    let elapsed = scan_started.elapsed().as_secs_f64();
+                    let eta = if index >= 3 && elapsed > 2.0 {
+                        let remaining = elapsed / index as f64 * (total - index) as f64;
+                        format!(" · ~{} left", format_eta(remaining))
+                    } else {
+                        String::new()
+                    };
+                    let progress_text = format!("{} / {} albums{}", index, total, eta);
                     let _ = slint::invoke_from_event_loop({
                         let weak = weak_bg.clone();
                         let current = current.clone();
@@ -3125,6 +3266,8 @@ pub(crate) fn wire_album_and_artist_views(
                         &context,
                         allow_musicbrainz,
                         &credentials,
+                        &mut catalog_health,
+                        &mut activity,
                         &mut |ms| {
                             let mut waited = 0u64;
                             while waited < ms {
@@ -3160,6 +3303,7 @@ pub(crate) fn wire_album_and_artist_views(
                                 badge_text: badge_text.into(),
                                 badge_type: badge_type.into(),
                             });
+                            push_skipped_catalogs(&mut logs, &mut catalog_health);
                             let _ = slint::invoke_from_event_loop({
                                 let weak = weak_bg.clone();
                                 let logs = logs.clone();
@@ -3236,6 +3380,7 @@ pub(crate) fn wire_album_and_artist_views(
                             );
                         }
                     }
+                    push_skipped_catalogs(&mut logs, &mut catalog_health);
                     let _ = slint::invoke_from_event_loop({
                         let weak = weak_bg.clone();
                         let logs = logs.clone();
@@ -4121,5 +4266,32 @@ pub(crate) mod tests {
             "cold hart",
             "2 am",
         ));
+    }
+
+    #[test]
+    fn format_eta_rounds_to_readable_units() {
+        assert_eq!(format_eta(12.0), "12s");
+        assert_eq!(format_eta(89.0), "1 min");
+        assert_eq!(format_eta(3600.0), "1h 0m");
+        assert_eq!(format_eta(5400.0), "1h 30m");
+    }
+
+    #[test]
+    fn catalog_health_disables_after_consecutive_failures_and_recovers_on_success() {
+        let mut health = CatalogHealth::new();
+        assert!(health.allows("JioSaavn"));
+        health.record("JioSaavn", false);
+        health.record("JioSaavn", false);
+        assert!(health.allows("JioSaavn"));
+        health.record("JioSaavn", true);
+        health.record("JioSaavn", false);
+        health.record("JioSaavn", false);
+        health.record("JioSaavn", false);
+        assert!(health.allows("JioSaavn"));
+        health.record("JioSaavn", false);
+        assert!(!health.allows("JioSaavn"));
+        assert_eq!(health.take_newly_disabled(), vec!["JioSaavn"]);
+        assert!(health.take_newly_disabled().is_empty());
+        assert!(health.allows("Deezer"));
     }
 }
