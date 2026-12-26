@@ -14,13 +14,31 @@ export struct MissingTracksLogEntry {
     badge-type: string, // "synced", "missing", "error", "scan"
 }
 
+export struct MissingTracksStats {
+    total: int,
+    processed: int,
+    remaining: int,
+    complete: int,
+    missing: int,
+    not-found: int,
+    errors: int,
+}
+
 // Album-completeness scan: live catalog progress (one album per row of the
-// table) with a working Stop, then the missing-track list in the same dialog.
+// table) with Pause/Resume and Stop, then the missing-track list in the same
+// dialog. Closing the dialog keeps the scan running in the background (a
+// floating pill brings it back), mirroring the batch download and cover fetch
+// dialogs.
 export component MissingTracksDialog inherits Rectangle {
     in-out property <bool> is-running: false;
+    in-out property <bool> is-paused: false;
     in-out property <bool> is-finished: false;
+    in-out property <bool> scan-mode: false;
     in-out property <float> progress: 0.0;
     in-out property <string> progress-text: "";
+    in-out property <string> elapsed-text: "Elapsed: 00:00";
+    in-out property <string> eta-text: "Remaining: --:--";
+    in-out property <MissingTracksStats> stats: { total: 0, processed: 0, remaining: 0, complete: 0, missing: 0, not-found: 0, errors: 0 };
     in-out property <string> phase-text: "";
     in-out property <string> current-album: "";
     in-out property <string> title: "Missing tracks";
@@ -32,10 +50,22 @@ export component MissingTracksDialog inherits Rectangle {
     in-out property <[ActionListRow]> rows: [];
     in-out property <[string]> row-queries: [];
 
+    callback pause-resume();
     callback stop();
     callback close();
     callback next-edition();
     callback search-row(int);
+
+    // While a scan runs the table shows the live catalog lookup; once it
+    // finishes the missing-track results show first and the scan log stays one
+    // click away.
+    property <bool> show-log: false;
+    property <bool> showing-log: root.is-running || (root.show-log && root.scan-mode);
+    changed is-running => {
+        if (root.is-running) {
+            root.show-log = false;
+        }
+    }
 
     // Shared table geometry: the header and every row use the same widths and
     // gaps so the columns line up exactly. Only one column per table stretches;
@@ -60,8 +90,8 @@ export component MissingTracksDialog inherits Rectangle {
     }
 
     card := Rectangle {
-        width: min(720px, parent.width - 32px);
-        height: min(640px, parent.height - 32px);
+        width: min(760px, parent.width - 32px);
+        height: min(680px, parent.height - 32px);
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
         background: Theme.bg-dialog;
@@ -102,6 +132,7 @@ export component MissingTracksDialog inherits Rectangle {
 
                 VerticalLayout {
                     horizontal-stretch: 1;
+                    min-width: 0px;
                     alignment: center;
                     spacing: 2px;
                     Text {
@@ -123,7 +154,7 @@ export component MissingTracksDialog inherits Rectangle {
 
                 IconButton {
                     icon: @image-url("../assets/close.svg");
-                    tooltip: root.is-running ? "Stop and close" : "Close";
+                    tooltip: root.is-running ? "Minimize to background (keeps running)" : "Close";
                     icon-size: 14px;
                     icon-color: Theme.text-muted;
                     icon-hover-color: Theme.accent-red;
@@ -136,13 +167,13 @@ export component MissingTracksDialog inherits Rectangle {
 
             // Progress header row
             HorizontalLayout {
-                height: 56px;
+                height: 66px;
                 spacing: 14px;
 
                 Text {
                     text: root.is-running ? (Math.round(root.progress * 100) + "%") : "✓";
                     color: root.is-running ? Theme.accent-violet : Theme.status-synced;
-                    font-size: 24px;
+                    font-size: 26px;
                     font-weight: 800;
                     vertical-alignment: center;
                 }
@@ -162,6 +193,22 @@ export component MissingTracksDialog inherits Rectangle {
                         min-width: 0px;
                     }
 
+                    if root.scan-mode && (root.elapsed-text != "" || root.eta-text != ""): HorizontalLayout {
+                        spacing: 10px;
+                        Text {
+                            text: root.elapsed-text;
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                        Text {
+                            text: root.eta-text;
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                    }
+
                     Text {
                         text: root.current-album != ""
                             ? (root.is-running && root.phase-text != ""
@@ -177,12 +224,11 @@ export component MissingTracksDialog inherits Rectangle {
                 }
 
                 Rectangle {
-                    width: 104px;
                     height: 24px;
                     border-radius: 12px;
-                    background: root.is-running ? Theme.status-plain-bg : Theme.status-synced-bg;
+                    background: root.is-paused ? Theme.status-suspicious-bg : (root.is-running ? Theme.status-plain-bg : (root.is-finished ? Theme.status-synced-bg : Theme.bg-card));
                     border-width: 1px;
-                    border-color: root.is-running ? Theme.status-plain : Theme.status-synced;
+                    border-color: root.is-paused ? Theme.status-suspicious : (root.is-running ? Theme.status-plain : (root.is-finished ? Theme.status-synced : Theme.text-dim));
                     y: (parent.height - self.height) / 2;
 
                     HorizontalLayout {
@@ -195,13 +241,13 @@ export component MissingTracksDialog inherits Rectangle {
                             width: 6px;
                             height: 6px;
                             border-radius: 3px;
-                            background: root.is-running ? Theme.status-plain : Theme.status-synced;
+                            background: root.is-paused ? Theme.status-suspicious : (root.is-running ? Theme.status-plain : (root.is-finished ? Theme.status-synced : Theme.text-dim));
                             y: (parent.height - self.height) / 2;
                         }
 
                         Text {
-                            text: root.is-running ? "SCANNING" : (root.is-finished ? "DONE" : "IDLE");
-                            color: root.is-running ? Theme.status-plain : Theme.status-synced;
+                            text: root.is-paused ? "PAUSED" : (root.is-running ? "SCANNING" : (root.is-finished ? (root.scan-mode ? "COMPLETED" : "DONE") : "IDLE"));
+                            color: root.is-paused ? Theme.status-suspicious : (root.is-running ? Theme.status-plain : (root.is-finished ? Theme.status-synced : Theme.text-dim));
                             font-size: 10px;
                             font-weight: 700;
                             vertical-alignment: center;
@@ -220,9 +266,85 @@ export component MissingTracksDialog inherits Rectangle {
                     x: 0;
                     width: parent.width * Math.min(1.0, Math.max(0.0, root.progress));
                     height: 100%;
-                    background: root.is-running ? Theme.accent-violet : Theme.status-synced;
+                    background: root.is-paused ? Theme.accent-amber : (root.is-finished ? Theme.status-synced : Theme.accent-violet);
                     border-radius: 3px;
                     animate width { duration: Theme.motion-fast; easing: ease-out; }
+                }
+            }
+
+            // Metrics strip (whole-library scan only)
+            if root.scan-mode: HorizontalLayout {
+                height: 34px;
+                spacing: 6px;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: Theme.tint-green;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: Theme.badge-green-border;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        Text { text: "Complete:"; color: Theme.status-synced; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                        Text { text: root.stats.complete; color: Theme.text-primary; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: Theme.tint-red;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: Theme.badge-red-border;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        Text { text: "Missing:"; color: Theme.status-missing; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                        Text { text: root.stats.missing; color: Theme.text-primary; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: Theme.tint-neutral;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: Theme.badge-neutral-border;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        Text { text: "Not found:"; color: Theme.text-muted; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                        Text { text: root.stats.not-found; color: Theme.text-primary; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: Theme.tint-red;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: Theme.badge-red-border;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        Text { text: "Errors:"; color: Theme.status-missing; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                        Text { text: root.stats.errors; color: Theme.text-primary; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: Theme.tint-neutral;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: Theme.badge-neutral-border;
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 6px;
+                        Text { text: "Left:"; color: Theme.text-dim; font-size: 11px; font-weight: 600; vertical-alignment: center; }
+                        Text { text: root.stats.remaining; color: Theme.text-primary; font-size: 13px; font-weight: 700; vertical-alignment: center; }
+                    }
                 }
             }
 
@@ -233,18 +355,48 @@ export component MissingTracksDialog inherits Rectangle {
 
                 HorizontalLayout {
                     alignment: space-between;
+                    spacing: 10px;
                     Text {
-                        text: root.is-running ? "Catalog lookup" : "Results";
+                        text: root.showing-log ? "Catalog lookup" : "Results";
                         color: Theme.text-primary;
                         font-size: 12px;
                         font-weight: 700;
+                        vertical-alignment: center;
                     }
-                    Text {
-                        text: root.is-running
-                            ? (root.logs.length + " entries")
-                            : (root.rows.length + " entries");
-                        color: Theme.text-dim;
-                        font-size: 11px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        alignment: end;
+                        if root.scan-mode && !root.is-running: Rectangle {
+                            width: 104px;
+                            height: 22px;
+                            border-radius: 11px;
+                            background: log_toggle_ta.has-hover ? Theme.bg-hover : transparent;
+                            border-width: 1px;
+                            border-color: Theme.stroke-soft;
+                            y: (parent.height - self.height) / 2;
+
+                            log_toggle_ta := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.show-log = !root.show-log; }
+                            }
+
+                            Text {
+                                text: root.show-log ? "View results" : "View scan log";
+                                color: Theme.accent-violet;
+                                font-size: 10px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                        Text {
+                            text: root.showing-log
+                                ? (root.logs.length + " entries")
+                                : (root.rows.length + " entries");
+                            color: Theme.text-dim;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
                     }
                 }
 
@@ -258,7 +410,7 @@ export component MissingTracksDialog inherits Rectangle {
 
                     VerticalLayout {
                         // Table header: one column set per state.
-                        if root.is-running: Rectangle {
+                        if root.showing-log: Rectangle {
                             height: 28px;
                             background: Theme.bg-surface;
 
@@ -322,7 +474,7 @@ export component MissingTracksDialog inherits Rectangle {
                             }
                         }
 
-                        if !root.is-running: Rectangle {
+                        if !root.showing-log: Rectangle {
                             height: 28px;
                             background: Theme.bg-surface;
 
@@ -368,7 +520,7 @@ export component MissingTracksDialog inherits Rectangle {
                             }
                         }
 
-                        if root.is-running: ListView {
+                        if root.showing-log: ListView {
                             vertical-stretch: 1;
 
                             for entry[idx] in root.logs: Rectangle {
@@ -459,7 +611,7 @@ export component MissingTracksDialog inherits Rectangle {
                             }
                         }
 
-                        if !root.is-running: ListView {
+                        if !root.showing-log: ListView {
                             vertical-stretch: 1;
 
                             for row[i] in root.rows: Rectangle {
@@ -521,7 +673,7 @@ export component MissingTracksDialog inherits Rectangle {
                             }
                         }
 
-                        if root.is-running && root.logs.length == 0: Text {
+                        if root.showing-log && root.logs.length == 0: Text {
                             vertical-stretch: 1;
                             text: "Starting catalog lookup…";
                             color: Theme.text-muted;
@@ -530,7 +682,7 @@ export component MissingTracksDialog inherits Rectangle {
                             vertical-alignment: center;
                         }
 
-                        if !root.is-running && root.rows.length == 0: Text {
+                        if !root.showing-log && root.rows.length == 0: Text {
                             vertical-stretch: 1;
                             text: "Nothing missing — every checked album is complete.";
                             color: Theme.text-muted;
@@ -549,15 +701,43 @@ export component MissingTracksDialog inherits Rectangle {
 
                 Text {
                     horizontal-stretch: 1;
+                    min-width: 0px;
                     text: root.is-running
-                        ? ("Checking albums against " + root.sources-label + "…")
-                        : (root.edition-label != ""
-                            ? (root.edition-label + " · " + root.phase-text)
-                            : root.phase-text);
-                    color: root.is-running ? Theme.status-plain : Theme.text-dim;
+                        ? (root.scan-mode
+                            ? (root.is-paused ? "Scan is paused. Click Resume to continue." : "Running in background — close this dialog to keep listening.")
+                            : "Loading edition…")
+                        : (root.scan-mode
+                            ? (root.is-finished ? "Scan finished." : "")
+                            : (root.edition-label != ""
+                                ? (root.edition-label + " · " + root.phase-text)
+                                : root.phase-text));
+                    color: root.is-paused ? Theme.status-suspicious : (root.is-running ? Theme.status-plain : Theme.text-dim);
                     font-size: 11px;
                     vertical-alignment: center;
                     overflow: elide;
+                }
+
+                if root.is-running && root.scan-mode: Rectangle {
+                    width: 92px;
+                    height: 32px;
+                    border-radius: Theme.radius-sm;
+                    background: pause_ta.pressed ? Theme.bg-active : (pause_ta.has-hover ? Theme.bg-hover : Theme.bg-card);
+                    border-width: 1px;
+                    border-color: root.is-paused ? Theme.status-synced : Theme.status-suspicious;
+
+                    pause_ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.pause-resume(); }
+                    }
+
+                    Text {
+                        text: root.is-paused ? "Resume" : "Pause";
+                        color: root.is-paused ? Theme.status-synced : Theme.status-suspicious;
+                        font-size: 12px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
                 }
 
                 if !root.is-running && root.can-cycle: Rectangle {

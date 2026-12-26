@@ -31,7 +31,7 @@ component CyclePill inherits Rectangle {
         width: 100%;
         height: 100%;
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        clicked => { TooltipHost.hide(); root.clicked(); }
         changed has-hover => {
             if (self.has-hover && root.tooltip != "") {
                 TooltipHost.show(

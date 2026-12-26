@@ -406,7 +406,7 @@ impl Frame {
                 }
             }
         }
-        (count > 0).then(|| (sum as f64 / count as f64, count))
+        (count > 0).then_some((sum as f64 / count as f64, count))
     }
 
     /// Mean x of the painted pixels in a region, plus their count.
@@ -421,7 +421,7 @@ impl Frame {
                 }
             }
         }
-        (count > 0).then(|| (sum as f64 / count as f64, count))
+        (count > 0).then_some((sum as f64 / count as f64, count))
     }
 
     /// Large uniform light-grey regions — the fingerprint of a widget still

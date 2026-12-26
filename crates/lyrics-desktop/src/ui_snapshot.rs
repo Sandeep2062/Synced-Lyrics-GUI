@@ -21,7 +21,7 @@ use crate::ui_audit::{Frame, Island, Rect, Report, FAINT_LUMA};
 use crate::{
     ActionListRow, AlbumData, ArtistData, BatchLogEntry, BatchStats, EditorSyncedLine,
     HealthResultLog, HealthTrackRow, LogEntry, LyricLine, MainWindow, MissingTracksLogEntry,
-    PreviewDiffItem, ProviderCandidate, ProviderSearchState, TrackData,
+    MissingTracksStats, PreviewDiffItem, ProviderCandidate, ProviderSearchState, TrackData,
 };
 use slint::platform::software_renderer::{
     MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType,
@@ -1635,9 +1635,22 @@ pub(crate) fn run_snapshot_gate() {
             // ---------------------------------------------------------------
             ui.set_missing_tracks_open(true);
             ui.set_missing_tracks_running(true);
+            ui.set_missing_tracks_paused(false);
             ui.set_missing_tracks_finished(false);
+            ui.set_missing_tracks_scan_mode(true);
             ui.set_missing_tracks_progress(0.23);
             ui.set_missing_tracks_progress_text("95 / 416 albums".into());
+            ui.set_missing_tracks_elapsed_text("Elapsed: 01:12".into());
+            ui.set_missing_tracks_eta_text("Remaining: ~04:30".into());
+            ui.set_missing_tracks_stats(MissingTracksStats {
+                total: 416,
+                processed: 95,
+                remaining: 321,
+                complete: 88,
+                missing: 5,
+                not_found: 2,
+                errors: 0,
+            });
             ui.set_missing_tracks_phase_text("Checking albums…".into());
             ui.set_missing_tracks_current_album("Ghostemane — DÆMON EP".into());
             ui.set_missing_tracks_title("Missing tracks — whole library".into());
@@ -1649,10 +1662,10 @@ pub(crate) fn run_snapshot_gate() {
             let name_missing_log = format!("view-13-missing-tracks-log-{width}");
             let f_missing_log = capture_sized(&name_missing_log, width, height, &mut report);
             audit_frame(&f_missing_log, &name_missing_log, &mut report);
-            let missing_card_w = 720.min(w.saturating_sub(32));
+            let missing_card_w = 760.min(w.saturating_sub(32));
             let missing_cx0 = (w.saturating_sub(missing_card_w)) / 2;
             let missing_cx1 = missing_cx0 + missing_card_w;
-            let missing_card_h = 640.min(h.saturating_sub(32));
+            let missing_card_h = 680.min(h.saturating_sub(32));
             let missing_cy0 = (h.saturating_sub(missing_card_h)) / 2;
             let missing_cy1 = missing_cy0 + missing_card_h;
             f_missing_log.check_text_outside_container(
@@ -1662,10 +1675,33 @@ pub(crate) fn run_snapshot_gate() {
                 &mut report,
             );
 
+            ui.set_missing_tracks_paused(true);
+            let name_missing_paused = format!("view-13a-missing-tracks-paused-{width}");
+            let f_missing_paused = capture_sized(&name_missing_paused, width, height, &mut report);
+            audit_frame(&f_missing_paused, &name_missing_paused, &mut report);
+            f_missing_paused.check_text_outside_container(
+                Rect::new(missing_cx0, missing_cx1, missing_cy0, missing_cy1),
+                20,
+                &format!("[{name_missing_paused}] missing tracks dialog card"),
+                &mut report,
+            );
+            ui.set_missing_tracks_paused(false);
+
             ui.set_missing_tracks_running(false);
             ui.set_missing_tracks_finished(true);
             ui.set_missing_tracks_progress(1.0);
             ui.set_missing_tracks_progress_text("416 / 416 albums".into());
+            ui.set_missing_tracks_elapsed_text("Elapsed: 05:42".into());
+            ui.set_missing_tracks_eta_text("Remaining: 00:00".into());
+            ui.set_missing_tracks_stats(MissingTracksStats {
+                total: 416,
+                processed: 416,
+                remaining: 0,
+                complete: 412,
+                missing: 2,
+                not_found: 1,
+                errors: 1,
+            });
             ui.set_missing_tracks_phase_text(
                 "Done — 2 album(s) incomplete, 5 song(s) missing.".into(),
             );
