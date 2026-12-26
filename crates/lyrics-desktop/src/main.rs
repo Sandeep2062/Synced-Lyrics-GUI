@@ -23,7 +23,9 @@ mod library_tools_wiring;
 pub(crate) use library_tools_wiring::*;
 mod downloads;
 pub(crate) use downloads::*;
+mod cover_fetch;
 mod health_wiring;
+mod tray;
 pub(crate) use health_wiring::*;
 #[allow(dead_code)]
 mod notifications;
@@ -106,6 +108,8 @@ fn main() -> Result<(), slint::PlatformError> {
     let waveform_cache: WaveformCacheMap = Arc::new(Mutex::new(HashMap::new()));
     let batch_job_control: Arc<Mutex<Option<ActiveBatchJob>>> = Arc::new(Mutex::new(None));
     let health_job_control: Arc<Mutex<Option<ActiveBatchJob>>> = Arc::new(Mutex::new(None));
+    let cover_job_control: Arc<Mutex<Option<cover_fetch::ActiveCoverJob>>> =
+        Arc::new(Mutex::new(None));
 
     // Set initial default waveform in UI
     window.set_waveform_data(ModelRc::new(VecModel::from(default_waveform())));
@@ -202,6 +206,9 @@ fn main() -> Result<(), slint::PlatformError> {
         &lyric_state,
     );
 
+    // Batch cover fetch (multi-source, background job with its own dialog/pill).
+    cover_fetch::wire_cover_fetch(&window, &app_state, &art_loader, &cover_job_control);
+
     // -----------------------------------------------------------------------
     // Library Health View: Audits, safe fixes, preview diff, result logs & crash resumption
     // -----------------------------------------------------------------------
@@ -263,6 +270,16 @@ fn main() -> Result<(), slint::PlatformError> {
     // Settings and Updates
     // -----------------------------------------------------------------------
     wire_settings_and_updates(&window);
+
+    // System tray icon + menu, close-to-tray and minimize-to-tray.
+    tray::wire_tray(
+        &window,
+        &app_state,
+        &audio,
+        &lyric_state,
+        &art_loader,
+        &waveform_cache,
+    );
 
     // Every view is wired and the saved library is already in the model. Only
     // now is the window shown, so the first frame is the real UI rather than a

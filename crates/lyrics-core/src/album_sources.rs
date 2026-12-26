@@ -2542,6 +2542,660 @@ pub fn release_source_label(release: &MusicBrainzRelease) -> &'static str {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Cover art sources
+// ---------------------------------------------------------------------------
+
+/// One cover source's answer for an album.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CoverSourceAttempt {
+    /// `musicbrainz`, `itunes`, `deezer`, `lastfm`, `spotify`, or `discogs`.
+    pub source: &'static str,
+    /// `Ok(Some(bytes))` = cover found; `Ok(None)` = the source answered but
+    /// has no cover for this album; `Err` = the source could not be queried.
+    pub outcome: Result<Option<Vec<u8>>, String>,
+}
+
+/// Result of querying every enabled cover source for one album. `attempts`
+/// keeps the priority order of the requested sources, so [`Self::best`]
+/// returns the highest-priority cover that was found.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CoverFetchResult {
+    pub attempts: Vec<CoverSourceAttempt>,
+}
+
+impl CoverFetchResult {
+    /// First cover found, in the priority order the sources were requested.
+    pub fn best(&self) -> Option<(&'static str, &[u8])> {
+        self.attempts
+            .iter()
+            .find_map(|attempt| match &attempt.outcome {
+                Ok(Some(bytes)) => Some((attempt.source, bytes.as_slice())),
+                _ => None,
+            })
+    }
+
+    /// True when every source answered "no cover" (no transport/HTTP errors).
+    pub fn all_not_found(&self) -> bool {
+        !self.attempts.is_empty()
+            && self
+                .attempts
+                .iter()
+                .all(|attempt| matches!(attempt.outcome, Ok(None)))
+    }
+}
+
+/// Human label for a cover source key.
+pub fn cover_source_label(source: &str) -> &'static str {
+    match source {
+        "musicbrainz" => "MusicBrainz",
+        "itunes" => "iTunes",
+        "deezer" => "Deezer",
+        "lastfm" => "Last.fm",
+        "spotify" => "Spotify",
+        "discogs" => "Discogs",
+        _ => "Unknown",
+    }
+}
+
+/// Cover sources that will run with these credentials, in priority order:
+/// the keyless sources always, plus each token-gated catalog whose
+/// credential is configured.
+pub fn active_cover_sources(credentials: &AlbumSourceCredentials) -> Vec<&'static str> {
+    let mut sources = vec!["musicbrainz", "itunes", "deezer"];
+    if credentials.spotify_configured() {
+        sources.push("spotify");
+    }
+    if credentials.lastfm_configured() {
+        sources.push("lastfm");
+    }
+    if credentials.discogs_configured() {
+        sources.push("discogs");
+    }
+    sources
+}
+
+/// MusicBrainz asks clients to stay at or below one request per second.
+static MUSICBRAINZ_THROTTLE: std::sync::Mutex<Option<std::time::Instant>> =
+    std::sync::Mutex::new(None);
+
+fn throttle_musicbrainz() {
+    let mut guard = match MUSICBRAINZ_THROTTLE.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if let Some(last) = *guard {
+        let min_gap = Duration::from_millis(1100);
+        let elapsed = last.elapsed();
+        if elapsed < min_gap {
+            std::thread::sleep(min_gap - elapsed);
+        }
+    }
+    *guard = Some(std::time::Instant::now());
+}
+
+fn cover_http_client() -> Result<reqwest::blocking::Client, String> {
+    reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .user_agent(concat!(
+            "SyncedLyricsGUI/",
+            env!("CARGO_PKG_VERSION"),
+            " +https://github.com/Sandeep2062/Synced-Lyrics-GUI"
+        ))
+        .build()
+        .map_err(|error| format!("cover lookup setup failed: {error}"))
+}
+
+fn download_cover_image(
+    client: &reqwest::blocking::Client,
+    url: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    let response = client
+        .get(url)
+        .send()
+        .map_err(|error| format!("download failed: {}", error.without_url()))?;
+    let status = response.status();
+    if status == reqwest::StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        return Err(format!("HTTP {status}"));
+    }
+    let bytes = response
+        .bytes()
+        .map_err(|error| format!("download failed: {}", error.without_url()))?
+        .to_vec();
+    Ok(crate::tags::cover_info_for_bytes(&bytes)
+        .is_some()
+        .then_some(bytes))
+}
+
+/// Try each URL in order until one yields a readable image. Returns `Ok(None)`
+/// when at least one URL was a clean 404 and none produced an image, and the
+/// last error when every URL failed.
+fn first_cover_from_urls(
+    client: &reqwest::blocking::Client,
+    urls: impl IntoIterator<Item = String>,
+) -> Result<Option<Vec<u8>>, String> {
+    let mut last_error: Option<String> = None;
+    let mut saw_not_found = false;
+    for url in urls {
+        let url = url.trim();
+        if url.is_empty() {
+            continue;
+        }
+        match download_cover_image(client, url) {
+            Ok(Some(bytes)) => return Ok(Some(bytes)),
+            Ok(None) => saw_not_found = true,
+            Err(error) => last_error = Some(error),
+        }
+    }
+    if saw_not_found {
+        Ok(None)
+    } else if let Some(error) = last_error {
+        Err(error)
+    } else {
+        Ok(None)
+    }
+}
+
+/// iTunes artwork URLs are 100×100 thumbnails; the same path serves larger
+/// renditions by swapping the size segment.
+fn itunes_artwork_url(raw: &str) -> String {
+    let raw = raw.trim();
+    if raw.is_empty() {
+        return String::new();
+    }
+    raw.replace("100x100bb", "1000x1000bb")
+        .replace("100x100-75", "1000x1000-75")
+}
+
+fn itunes_cover_urls(body: &Value) -> Vec<String> {
+    body.get("results")
+        .and_then(|r| r.as_array())
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|item| itunes_artwork_url(&json_text(item, "artworkUrl100")))
+        .filter(|url| !url.is_empty())
+        .collect()
+}
+
+fn deezer_cover_urls(body: &Value) -> Vec<String> {
+    body.get("data")
+        .and_then(|d| d.as_array())
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|item| {
+            let xl = json_text(item, "cover_xl");
+            if xl.is_empty() {
+                json_text(item, "cover_big")
+            } else {
+                xl
+            }
+        })
+        .filter(|url| !url.is_empty())
+        .collect()
+}
+
+fn is_lastfm_placeholder(url: &str) -> bool {
+    url.contains("2a96cbd8b46e442fc41c2b86b821562f")
+        || url.contains("4128a6eb29f94943c7b408c1cae031ea")
+        || url.contains("default_album")
+}
+
+fn lastfm_cover_urls(body: &Value) -> Vec<String> {
+    let images = body
+        .get("album")
+        .and_then(|a| a.get("image"))
+        .and_then(|i| i.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut ordered: Vec<(u8, String)> = images
+        .iter()
+        .filter_map(|image| {
+            let size = json_text(image, "size");
+            let url = image
+                .get("#text")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            if url.is_empty() || is_lastfm_placeholder(&url) {
+                return None;
+            }
+            let rank = match size.as_str() {
+                "mega" => 5,
+                "extralarge" => 4,
+                "large" => 3,
+                "medium" => 2,
+                "small" => 1,
+                _ => 0,
+            };
+            Some((rank, url))
+        })
+        .collect();
+    ordered.sort_by_key(|a| std::cmp::Reverse(a.0));
+    ordered.into_iter().map(|(_, url)| url).collect()
+}
+
+fn spotify_cover_urls(body: &Value) -> Vec<String> {
+    let mut urls = Vec::new();
+    for item in body
+        .get("albums")
+        .and_then(|a| a.get("items"))
+        .and_then(|i| i.as_array())
+        .cloned()
+        .unwrap_or_default()
+    {
+        let mut images: Vec<(u64, String)> = item
+            .get("images")
+            .and_then(|i| i.as_array())
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|image| {
+                let url = json_text(image, "url");
+                if url.trim().is_empty() {
+                    return None;
+                }
+                Some((
+                    image.get("width").and_then(|w| w.as_u64()).unwrap_or(0),
+                    url,
+                ))
+            })
+            .collect();
+        images.sort_by_key(|a| std::cmp::Reverse(a.0));
+        urls.extend(images.into_iter().map(|(_, url)| url));
+    }
+    urls
+}
+
+fn discogs_cover_urls(body: &Value) -> Vec<String> {
+    body.get("results")
+        .and_then(|r| r.as_array())
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|item| json_text(item, "cover_image"))
+        .filter(|url| !url.is_empty())
+        .collect()
+}
+
+fn cover_from_musicbrainz(
+    client: &reqwest::blocking::Client,
+    artist: &str,
+    album: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    let clean = |text: &str| text.replace('"', "'");
+    let query = if artist.is_empty() {
+        format!("release:{}", clean(album))
+    } else {
+        format!("artist:{} AND release:{}", clean(artist), clean(album))
+    };
+    let cache_key = format!(
+        "cover:musicbrainz:{}|{}",
+        artist.to_lowercase(),
+        album.to_lowercase()
+    );
+    let now = unix_now();
+    let cached =
+        musicbrainz_cache_path().and_then(|path| musicbrainz_cache_get_at(&path, &cache_key, now));
+    let body = match cached {
+        Some(body) => body,
+        None => {
+            throttle_musicbrainz();
+            get_json(
+                "https://musicbrainz.org/ws/2/release/",
+                &[("query", query.as_str()), ("fmt", "json"), ("limit", "5")],
+                &cache_key,
+                &[],
+            )?
+        }
+    };
+    let releases = body
+        .get("releases")
+        .and_then(|r| r.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let mut last_error: Option<String> = None;
+    let mut saw_not_found = false;
+    for release in releases.iter().take(3) {
+        let release_id = json_text(release, "id");
+        if release_id.is_empty() {
+            continue;
+        }
+        let url = format!("https://coverartarchive.org/release/{release_id}/front-500");
+        match download_cover_image(client, &url) {
+            Ok(Some(bytes)) => return Ok(Some(bytes)),
+            Ok(None) => saw_not_found = true,
+            Err(error) => last_error = Some(error),
+        }
+    }
+    if saw_not_found {
+        Ok(None)
+    } else if let Some(error) = last_error {
+        Err(error)
+    } else {
+        Ok(None)
+    }
+}
+
+fn cover_from_itunes(
+    client: &reqwest::blocking::Client,
+    artist: &str,
+    album: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    let term = format!("{} {}", artist.trim(), album.trim())
+        .trim()
+        .to_string();
+    let cache_key = format!("cover:itunes:{}", term.to_lowercase());
+    let body = get_json(
+        "https://itunes.apple.com/search",
+        &[("term", term.as_str()), ("entity", "album"), ("limit", "5")],
+        &cache_key,
+        &[],
+    )?;
+    first_cover_from_urls(client, itunes_cover_urls(&body))
+}
+
+fn cover_from_deezer(
+    client: &reqwest::blocking::Client,
+    artist: &str,
+    album: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    let term = format!("{} {}", artist.trim(), album.trim())
+        .trim()
+        .to_string();
+    let cache_key = format!("cover:deezer:{}", term.to_lowercase());
+    let body = get_json(
+        "https://api.deezer.com/search/album",
+        &[("q", term.as_str()), ("limit", "5")],
+        &cache_key,
+        &[],
+    )?;
+    first_cover_from_urls(client, deezer_cover_urls(&body))
+}
+
+fn cover_from_lastfm(
+    client: &reqwest::blocking::Client,
+    artist: &str,
+    album: &str,
+    api_key: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    let api_key = api_key.trim();
+    if api_key.is_empty() {
+        return Err("Last.fm API key is not configured.".to_string());
+    }
+    let cache_key = format!(
+        "cover:lastfm:{}|{}",
+        artist.to_lowercase(),
+        album.to_lowercase()
+    );
+    let body = get_json_cacheable(
+        "https://ws.audioscrobbler.com/2.0/",
+        &[
+            ("method", "album.getinfo"),
+            ("artist", artist),
+            ("album", album),
+            ("api_key", api_key),
+            ("format", "json"),
+        ],
+        &cache_key,
+        &[],
+        lastfm_cacheable,
+    )?;
+    if let Some(error) = body.get("error") {
+        let message = json_text(&body, "message");
+        return Err(lastfm_error_message(error.as_u64().unwrap_or(0), &message));
+    }
+    first_cover_from_urls(client, lastfm_cover_urls(&body))
+}
+
+fn cover_from_spotify(
+    client: &reqwest::blocking::Client,
+    artist: &str,
+    album: &str,
+    client_id: &str,
+    client_secret: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    let client_id = client_id.trim();
+    let client_secret = client_secret.trim();
+    if client_id.is_empty() || client_secret.is_empty() {
+        return Err("Spotify client credentials are not configured.".to_string());
+    }
+    let term = format!("{} {}", artist.trim(), album.trim())
+        .trim()
+        .to_string();
+    let cache_key = format!("cover:spotify:{}", term.to_lowercase());
+    let body = spotify_get_json(
+        "https://api.spotify.com/v1/search",
+        &[("q", term.as_str()), ("type", "album"), ("limit", "5")],
+        &cache_key,
+        client_id,
+        client_secret,
+    )?;
+    first_cover_from_urls(client, spotify_cover_urls(&body))
+}
+
+fn cover_from_discogs(
+    client: &reqwest::blocking::Client,
+    artist: &str,
+    album: &str,
+    token: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    let token = token.trim();
+    if token.is_empty() {
+        return Err("Discogs token is not configured.".to_string());
+    }
+    let query = if artist.trim().is_empty() {
+        album.trim().to_string()
+    } else {
+        format!("{} {}", artist.trim(), album.trim())
+    };
+    let cache_key = format!("cover:discogs:{}", query.to_lowercase());
+    let body = get_json(
+        "https://api.discogs.com/database/search",
+        &[
+            ("q", query.as_str()),
+            ("type", "release"),
+            ("token", token),
+            ("per_page", "5"),
+        ],
+        &cache_key,
+        &[],
+    )?;
+    first_cover_from_urls(client, discogs_cover_urls(&body))
+}
+
+/// Query every requested cover source for an album in parallel and return
+/// each source's answer in the priority order of `sources`. A failing source
+/// never blocks the others: its error is recorded in its own attempt.
+pub fn fetch_cover_art_sources(
+    artist: &str,
+    album: &str,
+    credentials: &AlbumSourceCredentials,
+    sources: &[&'static str],
+) -> CoverFetchResult {
+    let artist = artist.trim();
+    let album = album.trim();
+    if album.is_empty() {
+        return CoverFetchResult {
+            attempts: sources
+                .iter()
+                .map(|&source| CoverSourceAttempt {
+                    source,
+                    outcome: Err("Enter an album name first, then fetch its cover.".to_string()),
+                })
+                .collect(),
+        };
+    }
+    let client = match cover_http_client() {
+        Ok(client) => client,
+        Err(error) => {
+            return CoverFetchResult {
+                attempts: sources
+                    .iter()
+                    .map(|&source| CoverSourceAttempt {
+                        source,
+                        outcome: Err(error.clone()),
+                    })
+                    .collect(),
+            };
+        }
+    };
+    let attempts = std::thread::scope(|scope| {
+        let handles: Vec<_> = sources
+            .iter()
+            .map(|&source| {
+                let client = &client;
+                scope.spawn(move || {
+                    let outcome = match source {
+                        "musicbrainz" => cover_from_musicbrainz(client, artist, album),
+                        "itunes" => cover_from_itunes(client, artist, album),
+                        "deezer" => cover_from_deezer(client, artist, album),
+                        "lastfm" => {
+                            cover_from_lastfm(client, artist, album, &credentials.lastfm_api_key)
+                        }
+                        "spotify" => cover_from_spotify(
+                            client,
+                            artist,
+                            album,
+                            &credentials.spotify_client_id,
+                            &credentials.spotify_client_secret,
+                        ),
+                        "discogs" => {
+                            cover_from_discogs(client, artist, album, &credentials.discogs_token)
+                        }
+                        other => Err(format!("Unknown cover source: {other}")),
+                    };
+                    CoverSourceAttempt { source, outcome }
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .zip(sources.iter())
+            .map(|(handle, &source)| {
+                handle.join().unwrap_or_else(|_| CoverSourceAttempt {
+                    source,
+                    outcome: Err("cover lookup thread panicked".to_string()),
+                })
+            })
+            .collect::<Vec<_>>()
+    });
+    CoverFetchResult { attempts }
+}
+
+/// Keyless cover candidates from iTunes and Deezer for the cover picker.
+pub fn fetch_cover_candidates_keyless(
+    artist: &str,
+    album: &str,
+) -> Vec<crate::tags::CoverCandidate> {
+    let artist = artist.trim();
+    let album = album.trim();
+    if album.is_empty() {
+        return Vec::new();
+    }
+    let Ok(client) = cover_http_client() else {
+        return Vec::new();
+    };
+    let mut candidates = Vec::new();
+    let term = format!("{artist} {album}").trim().to_string();
+
+    let itunes_cache = format!("cover:itunes:{}", term.to_lowercase());
+    if let Ok(body) = get_json(
+        "https://itunes.apple.com/search",
+        &[("term", term.as_str()), ("entity", "album"), ("limit", "5")],
+        &itunes_cache,
+        &[],
+    ) {
+        for item in body
+            .get("results")
+            .and_then(|r| r.as_array())
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .take(3)
+        {
+            let url = itunes_artwork_url(&json_text(item, "artworkUrl100"));
+            let Ok(Some(bytes)) = download_cover_image(&client, &url) else {
+                continue;
+            };
+            let title = json_text(item, "collectionName");
+            let year = year_from_date(item, "releaseDate");
+            candidates.push(crate::tags::CoverCandidate {
+                source: "itunes".to_string(),
+                label: match year {
+                    Some(year) => format!("{title} ({year})"),
+                    None => title.clone(),
+                },
+                artist: json_text(item, "artistName"),
+                album: if title.is_empty() {
+                    album.to_string()
+                } else {
+                    title
+                },
+                year,
+                info: crate::tags::cover_info_for_bytes(&bytes),
+                bytes,
+            });
+        }
+    }
+
+    let deezer_cache = format!("cover:deezer:{}", term.to_lowercase());
+    if let Ok(body) = get_json(
+        "https://api.deezer.com/search/album",
+        &[("q", term.as_str()), ("limit", "5")],
+        &deezer_cache,
+        &[],
+    ) {
+        for item in body
+            .get("data")
+            .and_then(|d| d.as_array())
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .take(3)
+        {
+            let xl = json_text(item, "cover_xl");
+            let url = if xl.is_empty() {
+                json_text(item, "cover_big")
+            } else {
+                xl
+            };
+            let Ok(Some(bytes)) = download_cover_image(&client, &url) else {
+                continue;
+            };
+            let title = json_text(item, "title");
+            let artist_name = item
+                .get("artist")
+                .map(|a| json_text(a, "name"))
+                .unwrap_or_default();
+            candidates.push(crate::tags::CoverCandidate {
+                source: "deezer".to_string(),
+                label: if title.is_empty() {
+                    "Deezer album".to_string()
+                } else {
+                    title.clone()
+                },
+                artist: artist_name,
+                album: if title.is_empty() {
+                    album.to_string()
+                } else {
+                    title
+                },
+                year: None,
+                info: crate::tags::cover_info_for_bytes(&bytes),
+                bytes,
+            });
+        }
+    }
+
+    candidates
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3125,5 +3779,154 @@ mod tests {
         assert!(!encoded.contains(' '));
         assert!(!encoded.contains('&'));
         assert_eq!(decode_component(&encoded), original);
+    }
+
+    #[test]
+    fn itunes_artwork_url_upscales_thumbnail() {
+        assert_eq!(
+            itunes_artwork_url("https://is1-ssl.mzstatic.com/image/thumb/x/100x100bb.jpg"),
+            "https://is1-ssl.mzstatic.com/image/thumb/x/1000x1000bb.jpg"
+        );
+        assert_eq!(itunes_artwork_url(""), "");
+    }
+
+    #[test]
+    fn cover_url_parsers_extract_each_source() {
+        let itunes = serde_json::json!({
+            "results": [
+                {"artworkUrl100": "https://example.test/a/100x100bb.jpg"},
+                {"artworkUrl100": ""}
+            ]
+        });
+        assert_eq!(
+            itunes_cover_urls(&itunes),
+            vec!["https://example.test/a/1000x1000bb.jpg".to_string()]
+        );
+
+        let deezer = serde_json::json!({
+            "data": [
+                {"cover_xl": "https://example.test/xl.jpg", "cover_big": "https://example.test/big.jpg"},
+                {"cover_big": "https://example.test/big2.jpg"}
+            ]
+        });
+        assert_eq!(
+            deezer_cover_urls(&deezer),
+            vec![
+                "https://example.test/xl.jpg".to_string(),
+                "https://example.test/big2.jpg".to_string()
+            ]
+        );
+
+        let lastfm = serde_json::json!({
+            "album": {
+                "image": [
+                    {"size": "small", "#text": "https://example.test/s.jpg"},
+                    {"size": "mega", "#text": "https://example.test/mega.jpg"},
+                    {"size": "extralarge", "#text": "https://example.test/xl.jpg"},
+                    {"size": "large", "#text": "https://lastfm.freetls.fastly.net/i/u/2a96cbd8b46e442fc41c2b86b821562f.png"}
+                ]
+            }
+        });
+        assert_eq!(
+            lastfm_cover_urls(&lastfm),
+            vec![
+                "https://example.test/mega.jpg".to_string(),
+                "https://example.test/xl.jpg".to_string(),
+                "https://example.test/s.jpg".to_string()
+            ]
+        );
+
+        let spotify = serde_json::json!({
+            "albums": {"items": [{
+                "images": [
+                    {"url": "https://example.test/300.jpg", "width": 300},
+                    {"url": "https://example.test/640.jpg", "width": 640}
+                ]
+            }]}
+        });
+        assert_eq!(
+            spotify_cover_urls(&spotify),
+            vec![
+                "https://example.test/640.jpg".to_string(),
+                "https://example.test/300.jpg".to_string()
+            ]
+        );
+
+        let discogs = serde_json::json!({
+            "results": [
+                {"cover_image": "https://example.test/d1.jpg"},
+                {"cover_image": ""}
+            ]
+        });
+        assert_eq!(
+            discogs_cover_urls(&discogs),
+            vec!["https://example.test/d1.jpg".to_string()]
+        );
+    }
+
+    #[test]
+    fn cover_fetch_result_prefers_priority_order_and_detects_all_not_found() {
+        let result = CoverFetchResult {
+            attempts: vec![
+                CoverSourceAttempt {
+                    source: "musicbrainz",
+                    outcome: Err("HTTP 503".to_string()),
+                },
+                CoverSourceAttempt {
+                    source: "itunes",
+                    outcome: Ok(None),
+                },
+                CoverSourceAttempt {
+                    source: "deezer",
+                    outcome: Ok(Some(vec![1, 2, 3])),
+                },
+            ],
+        };
+        assert_eq!(result.best(), Some(("deezer", &[1u8, 2, 3][..])));
+        assert!(!result.all_not_found());
+
+        let none = CoverFetchResult {
+            attempts: vec![
+                CoverSourceAttempt {
+                    source: "musicbrainz",
+                    outcome: Ok(None),
+                },
+                CoverSourceAttempt {
+                    source: "itunes",
+                    outcome: Ok(None),
+                },
+            ],
+        };
+        assert_eq!(none.best(), None);
+        assert!(none.all_not_found());
+    }
+
+    #[test]
+    fn active_cover_sources_adds_token_gated_only_when_configured() {
+        let none = AlbumSourceCredentials::default();
+        assert_eq!(
+            active_cover_sources(&none),
+            vec!["musicbrainz", "itunes", "deezer"]
+        );
+        let full = AlbumSourceCredentials {
+            discogs_token: "d".to_string(),
+            lastfm_api_key: "l".to_string(),
+            spotify_client_id: "id".to_string(),
+            spotify_client_secret: "secret".to_string(),
+            ..Default::default()
+        };
+        assert_eq!(
+            active_cover_sources(&full),
+            vec![
+                "musicbrainz",
+                "itunes",
+                "deezer",
+                "spotify",
+                "lastfm",
+                "discogs"
+            ]
+        );
+        assert_eq!(cover_source_label("itunes"), "iTunes");
+        assert_eq!(cover_source_label("unknown"), "Unknown");
     }
 }

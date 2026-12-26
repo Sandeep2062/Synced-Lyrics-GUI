@@ -368,6 +368,9 @@ export component SettingsView inherits Rectangle {
     in-out property <float> request-interval: 1.0;
     in-out property <int> cache-period-idx: 1;
     in-out property <bool> scan-on-startup: false;
+    in-out property <bool> tray-enabled: true;
+    in-out property <bool> close-to-tray: true;
+    in-out property <bool> minimize-to-tray: true;
     in-out property <bool> backup-before-overwrite: true;
     // Appearance lives on the Theme global so flipping it repaints every view
     // immediately; the Rust side persists it on every toggle.
@@ -1405,6 +1408,117 @@ export component SettingsView inherits Rectangle {
 
                     Rectangle { height: 1px; background: Theme.divider; }
 
+                    // System tray & window behaviour
+                    HorizontalLayout {
+                        spacing: 12px;
+                        height: 32px;
+                        alignment: space-between;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: "System tray icon"; color: Theme.text-primary; font-size: 12px; font-weight: 600; }
+                            Text { text: "Show Synced Lyrics in the system tray / menu bar with quick controls (Linux, Windows, macOS)"; color: Theme.text-dim; font-size: 11px; overflow: elide; min-width: 0px; }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: center;
+
+                            Text {
+                                text: root.tray-enabled ? "ON" : "OFF";
+                                color: root.tray-enabled ? Theme.status-synced : Theme.text-dim;
+                                font-size: 11px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                                height: 24px;
+                                width: 26px;
+                                horizontal-alignment: right;
+                            }
+
+                            ToggleSwitch {
+                                checked <=> root.tray-enabled;
+                                toggled(v) => { root.save-settings(); }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        height: 32px;
+                        alignment: space-between;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: "Close button hides to tray"; color: Theme.text-primary; font-size: 12px; font-weight: 600; }
+                            Text { text: "Closing the window keeps Synced Lyrics running in the tray instead of quitting"; color: Theme.text-dim; font-size: 11px; overflow: elide; min-width: 0px; }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: center;
+
+                            Text {
+                                text: root.close-to-tray ? "ON" : "OFF";
+                                color: root.close-to-tray ? Theme.status-synced : Theme.text-dim;
+                                font-size: 11px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                                height: 24px;
+                                width: 26px;
+                                horizontal-alignment: right;
+                            }
+
+                            ToggleSwitch {
+                                checked <=> root.close-to-tray;
+                                toggled(v) => { root.save-settings(); }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 12px;
+                        height: 32px;
+                        alignment: space-between;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            alignment: center;
+                            spacing: 2px;
+                            Text { text: "Minimize to tray"; color: Theme.text-primary; font-size: 12px; font-weight: 600; }
+                            Text { text: "Minimizing the window hides it to the tray instead of the taskbar"; color: Theme.text-dim; font-size: 11px; overflow: elide; min-width: 0px; }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+                            alignment: center;
+
+                            Text {
+                                text: root.minimize-to-tray ? "ON" : "OFF";
+                                color: root.minimize-to-tray ? Theme.status-synced : Theme.text-dim;
+                                font-size: 11px;
+                                font-weight: 700;
+                                vertical-alignment: center;
+                                height: 24px;
+                                width: 26px;
+                                horizontal-alignment: right;
+                            }
+
+                            ToggleSwitch {
+                                checked <=> root.minimize-to-tray;
+                                toggled(v) => { root.save-settings(); }
+                            }
+                        }
+                    }
+
+                    Rectangle { height: 1px; background: Theme.divider; }
+
                     // Backup before overwrite toggle
                     HorizontalLayout {
                         height: 32px;
@@ -1486,7 +1600,7 @@ export component SettingsView inherits Rectangle {
                             alignment: center;
                             spacing: 2px;
                             Text { text: "Auto-fetch covers for new files"; color: Theme.text-primary; font-size: 12px; font-weight: 600; }
-                            Text { text: "Embed a MusicBrainz cover when a newly scanned song has none"; color: Theme.text-dim; font-size: 11px; }
+                            Text { text: "Embed a cover from MusicBrainz, iTunes or Deezer when a newly scanned song has none"; color: Theme.text-dim; font-size: 11px; }
                         }
                         HorizontalLayout {
                             spacing: 8px;

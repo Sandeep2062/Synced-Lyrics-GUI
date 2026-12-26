@@ -2317,6 +2317,8 @@ pub(crate) fn start_playback_timer(
         crate::media_keys::sync_playback_state(&window);
         // Floating mini-player mirrors the same state (no-op while hidden).
         crate::mini_player::sync_mini_player(&window);
+        // Tray menu/tooltip and minimize-to-tray follow the same tick.
+        crate::tray::sync_tray(&window);
 
         let envelope = current_path.as_ref().and_then(|path| {
             let cache = timer_wf_cache.lock().ok()?;

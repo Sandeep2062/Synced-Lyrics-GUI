@@ -1,9 +1,10 @@
 //! Floating mini-player: a separate always-on-top window showing the
 //! current track, lyric line (+ translation), seek bar and transport.
 //! The main window's `mini-player-mode` property is the source of truth:
-//! toggling it (player-bar button or `p` key) creates and shows this window,
-//! and hiding it destroys the window again so it never lingers in the
-//! taskbar; the playback tick mirrors state into it via `sync_mini_player`.
+//! toggling it (player-bar button, `p` / Ctrl+P, or the tray menu) hides the
+//! main window and creates/shows this one; closing it destroys the window
+//! again and brings the main window back, so it never lingers in the taskbar.
+//! The playback tick mirrors state into it via `sync_mini_player`.
 
 use crate::{play_next_track, play_prev_track, seek_to_fraction, toggle_play_pause, MainWindow};
 use slint::{ComponentHandle, Model, Weak};
@@ -145,6 +146,11 @@ fn show_mini_player() {
             let _ = m.show();
         }
     });
+    // The mini-player replaces the main window: hide it so the two never
+    // overlap on screen (and the taskbar only shows the mini-player).
+    if let Some(w) = deps.window.upgrade() {
+        let _ = w.hide();
+    }
 }
 
 fn hide_mini_player() {
@@ -156,6 +162,25 @@ fn hide_mini_player() {
         slint::Timer::single_shot(Duration::from_millis(0), move || {
             drop(m);
         });
+    }
+    // Closing the mini-player brings the main window back.
+    let main = MINI_PLAYER_DEPS.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .and_then(|deps| deps.window.upgrade())
+    });
+    if let Some(w) = main {
+        let _ = w.show();
+    }
+}
+
+/// Drop the floating window without restoring the main window (used when the
+/// app is quitting from the tray).
+pub(crate) fn close_mini_player_for_quit() {
+    let mini = MINI_PLAYER.with(|slot| slot.borrow_mut().take());
+    if let Some(m) = mini {
+        let _ = m.hide();
+        drop(m);
     }
 }
 

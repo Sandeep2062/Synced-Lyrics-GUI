@@ -910,6 +910,7 @@ export component BatchDownloadDialog inherits Rectangle {
 
                 IconButton {
                     icon: @image-url("../assets/close.svg");
+                    tooltip: root.is-running ? "Minimize to background (keeps running)" : "Close";
                     icon-size: 14px;
                     icon-color: Theme.text-muted;
                     icon-hover-color: Theme.accent-red;
@@ -1311,7 +1312,7 @@ export component BatchDownloadDialog inherits Rectangle {
                 Text {
                     horizontal-stretch: 1;
                     text: root.is-running
-                        ? (root.is-paused ? "Download is paused. Click Resume to continue." : (root.live-provider != "" ? root.live-provider : "Searching enabled providers..."))
+                        ? (root.is-paused ? "Download is paused. Click Resume to continue." : (root.live-provider != "" ? root.live-provider : "Running in background — close this dialog to keep listening."))
                         : (root.is-finished ? "Batch process finished." : "");
                     color: root.is-paused ? Theme.status-suspicious : (root.is-running ? Theme.status-plain : Theme.text-dim);
                     font-size: 11px;

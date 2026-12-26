@@ -1,0 +1,58 @@
+// System tray icon + menu. Slint's built-in SystemTrayIcon maps to
+// StatusNotifierItem on Linux (KDE/GNOME AppIndicator), Shell_NotifyIcon on
+// Windows and NSStatusItem on macOS.
+export component AppTray inherits SystemTrayIcon {
+    in property <bool> is-playing: false;
+    in property <bool> has-track: false;
+    in property <bool> window-visible: true;
+    in property <bool> mini-player-active: false;
+    in property <string> track-title: "";
+    in property <string> track-subtitle: "";
+
+    icon: @image-url("../assets/icon.png");
+    tooltip: root.has-track && root.track-title != ""
+        ? ("Synced Lyrics — " + root.track-title)
+        : "Synced Lyrics";
+    title: "Synced Lyrics";
+
+    Menu {
+        MenuItem {
+            title: root.window-visible ? "Hide window" : "Show window";
+            activated => { root.toggle-window(); }
+        }
+        MenuItem {
+            title: root.mini-player-active ? "Close mini-player" : "Open mini-player";
+            activated => { root.toggle-mini-player(); }
+        }
+        MenuSeparator {}
+        MenuItem {
+            title: root.is-playing ? "Pause" : "Play";
+            enabled: root.has-track;
+            activated => { root.play-pause(); }
+        }
+        MenuItem {
+            title: "Next track";
+            enabled: root.has-track;
+            activated => { root.next-track(); }
+        }
+        MenuItem {
+            title: "Previous track";
+            enabled: root.has-track;
+            activated => { root.prev-track(); }
+        }
+        MenuSeparator {}
+        MenuItem {
+            title: "Quit Synced Lyrics";
+            activated => { root.quit(); }
+        }
+    }
+
+    callback toggle-window();
+    callback toggle-mini-player();
+    callback play-pause();
+    callback next-track();
+    callback prev-track();
+    callback quit();
+
+    clicked => { root.toggle-window(); }
+}

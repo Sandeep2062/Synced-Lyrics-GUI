@@ -131,6 +131,18 @@ pub struct AppSettings {
     /// decade, highly rated) instead of stopping. Default off.
     #[serde(default)]
     pub radio_mode: bool,
+    /// Show the system tray icon (Linux StatusNotifierItem, Windows
+    /// notification area, macOS menu bar). Default on.
+    #[serde(default = "default_true")]
+    pub tray_enabled: bool,
+    /// Closing the main window hides it to the tray instead of quitting.
+    /// Only effective while the tray icon is enabled. Default on.
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
+    /// Minimizing the main window hides it to the tray instead of leaving it
+    /// in the taskbar. Only effective while the tray icon is enabled. Default on.
+    #[serde(default = "default_true")]
+    pub minimize_to_tray: bool,
 }
 
 fn default_translation_lang() -> String {
@@ -188,6 +200,9 @@ impl Default for AppSettings {
             watch_auto_loudness: false,
             inbox_dir: String::new(),
             radio_mode: false,
+            tray_enabled: true,
+            close_to_tray: true,
+            minimize_to_tray: true,
         }
     }
 }

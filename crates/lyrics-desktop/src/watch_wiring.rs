@@ -135,7 +135,7 @@ fn process_new_tracks(
                             &track.audio_path,
                             "watch-auto-cover",
                             None,
-                            "Fetched MusicBrainz cover for a newly scanned file",
+                            "Fetched cover for a newly scanned file",
                         );
                     }
                 }
