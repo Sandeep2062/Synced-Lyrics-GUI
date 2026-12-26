@@ -990,7 +990,7 @@ export component LyricsEditor inherits Rectangle {
                                     border-radius: 4px;
                                     background: nudge_back_ta.has-hover ? Theme.bg-card : transparent;
                                     Text { text: "-0.2"; color: Theme.text-muted; font-size: 9px; font-weight: 700; font-family: Theme.font-mono; horizontal-alignment: center; vertical-alignment: center; }
-                                    nudge_back_ta := TouchArea { mouse-cursor: pointer; clicked => { root.nudge-line-time(idx, -0.2); }
+                                    nudge_back_ta := TouchArea { mouse-cursor: pointer; clicked => { TooltipHost.hide(); root.nudge-line-time(idx, -0.2); }
                                         changed has-hover => {
                                             if (self.has-hover) {
                                                 TooltipHost.show("Move this line 0.2s earlier", self.absolute-position.x + self.width / 2, self.absolute-position.y, true);
@@ -1006,7 +1006,7 @@ export component LyricsEditor inherits Rectangle {
                                     border-radius: 4px;
                                     background: nudge_fwd_ta.has-hover ? Theme.bg-card : transparent;
                                     Text { text: "+0.2"; color: Theme.text-muted; font-size: 9px; font-weight: 700; font-family: Theme.font-mono; horizontal-alignment: center; vertical-alignment: center; }
-                                    nudge_fwd_ta := TouchArea { mouse-cursor: pointer; clicked => { root.nudge-line-time(idx, 0.2); }
+                                    nudge_fwd_ta := TouchArea { mouse-cursor: pointer; clicked => { TooltipHost.hide(); root.nudge-line-time(idx, 0.2); }
                                         changed has-hover => {
                                             if (self.has-hover) {
                                                 TooltipHost.show("Move this line 0.2s later", self.absolute-position.x + self.width / 2, self.absolute-position.y, true);
@@ -1035,7 +1035,7 @@ export component LyricsEditor inherits Rectangle {
                                     }
                                     sync_btn_ta := TouchArea {
                                         mouse-cursor: pointer;
-                                        clicked => { root.set-line-time(idx); }
+                                        clicked => { TooltipHost.hide(); root.set-line-time(idx); }
                                         changed has-hover => {
                                             if (self.has-hover) {
                                                 TooltipHost.show(

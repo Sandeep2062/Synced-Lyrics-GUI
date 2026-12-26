@@ -876,7 +876,7 @@ export component HealthView inherits Rectangle {
                                 good_btn_ta := TouchArea {
                                     enabled: !root.is-running;
                                     mouse-cursor: pointer;
-                                    clicked => { root.mark-track-good(issue-path); }
+                                    clicked => { TooltipHost.hide(); root.mark-track-good(issue-path); }
                                     changed has-hover => {
                                         if (self.has-hover) {
                                             TooltipHost.show(

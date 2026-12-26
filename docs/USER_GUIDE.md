@@ -365,6 +365,16 @@ store is available), never appear in logs, diagnostics, cache keys or error
 messages, and are only sent over HTTPS to their own API host. The dialog
 footer lists the catalogs active for the current scan.
 
+While the whole-library scan runs, the dialog shows live progress, elapsed
+time and ETA, a per-album lookup table, and a stats strip (Complete / Missing
+/ Not found / Errors / Left). **Pause/Resume** holds the scan between albums,
+**Stop** ends it early and keeps the results checked so far, and closing the
+dialog (X or Esc) minimizes it to a floating pill above the player bar so the
+scan keeps running while you listen. When it finishes, the dialog switches to
+the **Results** list of missing tracks grouped by album (each row has a
+one-click YouTube search) with a summary line, and **View scan log** toggles
+back to the per-album lookup table.
+
 Catalogs that need a paid account are marked in Settings with an amber
 **Paid account required** badge and a note under the field, visible even when
 the detailed guide is hidden:

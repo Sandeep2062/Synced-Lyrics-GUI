@@ -2,7 +2,10 @@ use crate::art_loader::{
     album_cover_image, album_cover_image_now, art_stamp, cover_for, index_library_art,
     track_art_key, track_cover, track_cover_now, ArtLoader,
 };
-use crate::{AlbumData, ArtistData, BrowseGroupData, MainWindow, SmartPlaylistRow, TrackData};
+use crate::{
+    format_duration_hms, format_eta_text, AlbumData, ArtistData, BrowseGroupData, MainWindow,
+    MissingTracksStats, SmartPlaylistRow, TrackData,
+};
 use lyrics_core::{app_data_dir, LibraryDb, LyricsStatus, Track, TrackMetadata};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -172,8 +175,10 @@ pub(crate) struct AppState {
     /// Tag & Audio Health issues waiting for safe-fix preview confirmation
     /// (the generic preview dialog's "tag-health" kind consumes this).
     pub(crate) pending_tag_health: Vec<lyrics_core::TagHealthIssue>,
-    /// Cancel flag for the whole-library missing-tracks scan while it runs.
+    /// Cancel and pause flags for the whole-library missing-tracks scan while
+    /// it runs.
     pub(crate) missing_tracks_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
+    pub(crate) missing_tracks_paused: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// Ranked MusicBrainz release candidates for the album in the
     /// missing-tracks dialog, which one is shown, and the album name so
     /// "Next edition" can recompute the list against another release.
@@ -227,6 +232,7 @@ impl AppState {
             radio_mode: false,
             pending_tag_health: Vec::new(),
             missing_tracks_cancel: None,
+            missing_tracks_paused: None,
             missing_tracks_editions: Vec::new(),
             missing_tracks_edition_index: 0,
             missing_tracks_album: None,
@@ -2526,17 +2532,6 @@ fn fetch_best_album_release(
         .unwrap_or_else(|| format!("No release found for “{artist} — {album}” on {sources}.")))
 }
 
-fn format_eta(seconds: f64) -> String {
-    let secs = seconds.max(0.0).round() as u64;
-    if secs < 60 {
-        format!("{secs}s")
-    } else if secs < 3600 {
-        format!("{} min", (secs + 30) / 60)
-    } else {
-        format!("{}h {}m", secs / 3600, (secs % 3600) / 60)
-    }
-}
-
 fn track_count_label(count: usize) -> String {
     if count == 1 {
         "1 track".to_string()
@@ -2684,7 +2679,10 @@ fn publish_album_missing_result(
     let empty_logs: Vec<crate::MissingTracksLogEntry> = Vec::new();
     w.set_missing_tracks_logs(ModelRc::new(VecModel::from(empty_logs)));
     w.set_missing_tracks_running(false);
+    w.set_missing_tracks_paused(false);
     w.set_missing_tracks_finished(true);
+    w.set_missing_tracks_scan_mode(false);
+    w.set_missing_tracks_pill_dismissed(false);
     w.set_missing_tracks_progress(1.0);
     w.set_missing_tracks_progress_text("".into());
     w.set_missing_tracks_current_album("".into());
@@ -2894,6 +2892,14 @@ pub(crate) fn wire_album_and_artist_views(
         let state = Arc::clone(app_state);
         window.on_find_missing_tracks(move |album_idx| {
             let Some(w) = weak.upgrade() else { return };
+            // A whole-library scan owns the dialog while it runs; bring it
+            // back instead of letting a single-album lookup clobber it.
+            if let Ok(guard) = state.lock() {
+                if guard.missing_tracks_cancel.is_some() {
+                    w.set_missing_tracks_open(true);
+                    return;
+                }
+            }
             let Some(album) = w.get_albums().row_data(album_idx as usize) else {
                 return;
             };
@@ -3097,19 +3103,21 @@ pub(crate) fn wire_album_and_artist_views(
         let weak = window.as_weak();
         let state = Arc::clone(app_state);
         window.on_missing_tracks_close(move || {
-            // Closing while a scan runs cancels it; the worker still posts its
-            // final state, which is harmless once the dialog is hidden.
+            let Some(w) = weak.upgrade() else { return };
+            // Closing while a scan runs minimizes it to the background pill;
+            // the scan keeps running until it finishes or Stop is pressed.
+            if w.get_missing_tracks_running() {
+                w.set_missing_tracks_open(false);
+                return;
+            }
             if let Ok(mut guard) = state.lock() {
-                if let Some(flag) = guard.missing_tracks_cancel.as_ref() {
-                    flag.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
                 guard.missing_tracks_editions.clear();
                 guard.missing_tracks_edition_index = 0;
                 guard.missing_tracks_album = None;
             }
-            if let Some(w) = weak.upgrade() {
-                w.set_missing_tracks_open(false);
-            }
+            w.set_missing_tracks_open(false);
+            w.set_missing_tracks_finished(false);
+            w.set_missing_tracks_pill_dismissed(true);
         });
     }
     {
@@ -3117,11 +3125,21 @@ pub(crate) fn wire_album_and_artist_views(
         // checked against its MusicBrainz release (with Deezer/iTunes fallback
         // when MusicBrainz is down or has no release), and the dialog lists the
         // missing songs grouped by album. Read-only, throttled to MusicBrainz's
-        // 1 request/second limit, and cancelable through the dialog's Stop.
+        // 1 request/second limit, and pausable/cancelable from the dialog.
+        // Closing the dialog minimizes it to a background pill; the scan keeps
+        // running until it finishes or Stop is pressed.
         let weak = window.as_weak();
         let state = Arc::clone(app_state);
         window.on_scan_missing_tracks(move || {
             let Some(w) = weak.upgrade() else { return };
+            // One scan at a time: a second click just brings the running
+            // scan's dialog back to the front.
+            if let Ok(guard) = state.lock() {
+                if guard.missing_tracks_cancel.is_some() {
+                    w.set_missing_tracks_open(true);
+                    return;
+                }
+            }
             let mut groups: Vec<(String, String, Vec<Track>)> = Vec::new();
             if let Ok(guard) = state.lock() {
                 let mut by_album: BTreeMap<String, Vec<Track>> = BTreeMap::new();
@@ -3150,8 +3168,10 @@ pub(crate) fn wire_album_and_artist_views(
                 return;
             }
             let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let paused = Arc::new(std::sync::atomic::AtomicBool::new(false));
             if let Ok(mut guard) = state.lock() {
                 guard.missing_tracks_cancel = Some(Arc::clone(&cancel));
+                guard.missing_tracks_paused = Some(Arc::clone(&paused));
                 guard.missing_tracks_editions.clear();
                 guard.missing_tracks_edition_index = 0;
                 guard.missing_tracks_album = None;
@@ -3167,6 +3187,17 @@ pub(crate) fn wire_album_and_artist_views(
             ).into());
             w.set_missing_tracks_progress(0.0);
             w.set_missing_tracks_progress_text(format!("0 / {total} albums").into());
+            w.set_missing_tracks_elapsed_text("Elapsed: 00:00".into());
+            w.set_missing_tracks_eta_text("Remaining: Calculating…".into());
+            w.set_missing_tracks_stats(MissingTracksStats {
+                total: total as i32,
+                processed: 0,
+                remaining: total as i32,
+                complete: 0,
+                missing: 0,
+                not_found: 0,
+                errors: 0,
+            });
             w.set_missing_tracks_phase_text("Starting catalog lookup…".into());
             w.set_missing_tracks_current_album("".into());
             w.set_missing_tracks_edition_label("".into());
@@ -3175,7 +3206,12 @@ pub(crate) fn wire_album_and_artist_views(
             w.set_missing_tracks_rows(ModelRc::new(VecModel::from(Vec::<crate::ActionListRow>::new())));
             w.set_missing_tracks_row_queries(ModelRc::new(VecModel::from(Vec::<SharedString>::new())));
             w.set_missing_tracks_running(true);
+            w.set_missing_tracks_paused(false);
             w.set_missing_tracks_finished(false);
+            w.set_missing_tracks_scan_mode(true);
+            w.set_missing_tracks_pill_dismissed(false);
+            w.set_missing_tracks_done_label("Scan Complete".into());
+            w.set_missing_tracks_done_subtitle("".into());
             w.set_missing_tracks_open(true);
             w.set_lyrics_action_is_busy(false);
             w.set_lyrics_action_is_error(false);
@@ -3190,13 +3226,14 @@ pub(crate) fn wire_album_and_artist_views(
                 let mut logs: Vec<crate::MissingTracksLogEntry> = Vec::new();
                 let mut albums_with_missing = 0usize;
                 let mut albums_checked = 0usize;
+                let mut albums_complete = 0usize;
                 let mut albums_not_found = 0usize;
+                let mut albums_errors = 0usize;
                 let mut missing_total = 0usize;
                 let mut stopped = false;
                 let mut allow_musicbrainz = true;
                 let mut musicbrainz_failures = 0usize;
                 let mut catalog_health = CatalogHealth::new();
-                let scan_started = std::time::Instant::now();
                 let mut last_activity = String::new();
                 let mut activity = |text: &str| {
                     if last_activity == text {
@@ -3213,25 +3250,104 @@ pub(crate) fn wire_album_and_artist_views(
                     });
                 };
 
+                // Lightweight wall-clock ticker: owns the live Elapsed/ETA
+                // line so the scan loop never has to touch the UI thread for
+                // timing. Paused time does not count toward the ETA.
+                let active_elapsed = Arc::new(Mutex::new(std::time::Duration::ZERO));
+                let processed_counter = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let ticker_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let ticker = {
+                    let event_loop = weak_bg.clone();
+                    let active_elapsed = Arc::clone(&active_elapsed);
+                    let processed_counter = Arc::clone(&processed_counter);
+                    let ticker_stop = Arc::clone(&ticker_stop);
+                    let cancel = Arc::clone(&cancel);
+                    let paused = Arc::clone(&paused);
+                    std::thread::spawn(move || {
+                        let mut last_tick = std::time::Instant::now();
+                        let mut last_ui = std::time::Instant::now();
+                        while !ticker_stop.load(std::sync::atomic::Ordering::Relaxed) {
+                            std::thread::sleep(std::time::Duration::from_millis(250));
+                            let now = std::time::Instant::now();
+                            let delta = now.saturating_duration_since(last_tick);
+                            last_tick = now;
+                            let running = !paused.load(std::sync::atomic::Ordering::Relaxed)
+                                && !cancel.load(std::sync::atomic::Ordering::Relaxed);
+                            if running {
+                                if let Ok(mut acc) = active_elapsed.lock() {
+                                    *acc += delta;
+                                }
+                            }
+                            if now.saturating_duration_since(last_ui)
+                                >= std::time::Duration::from_secs(1)
+                            {
+                                last_ui = now;
+                                if ticker_stop.load(std::sync::atomic::Ordering::Relaxed) {
+                                    break;
+                                }
+                                let elapsed = active_elapsed.lock().map(|d| *d).unwrap_or_default();
+                                let processed = processed_counter
+                                    .load(std::sync::atomic::Ordering::Relaxed)
+                                    .min(total);
+                                let elapsed_text =
+                                    format!("Elapsed: {}", format_duration_hms(elapsed.as_secs()));
+                                let eta_text =
+                                    format_eta_text(elapsed.as_secs_f64(), processed, total);
+                                let el = event_loop.clone();
+                                let _ = slint::invoke_from_event_loop(move || {
+                                    if let Some(w) = el.upgrade() {
+                                        w.set_missing_tracks_elapsed_text(elapsed_text.into());
+                                        w.set_missing_tracks_eta_text(eta_text.into());
+                                    }
+                                });
+                            }
+                        }
+                    })
+                };
+                struct StopOnDrop(Arc<std::sync::atomic::AtomicBool>);
+                impl Drop for StopOnDrop {
+                    fn drop(&mut self) {
+                        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                let _ticker_stop_guard = StopOnDrop(Arc::clone(&ticker_stop));
+
                 for (index, (album, artist, tracks)) in groups.iter().enumerate() {
+                    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                        stopped = true;
+                        break;
+                    }
+                    // Pause: hold here until Resume or Stop.
+                    while paused.load(std::sync::atomic::Ordering::Relaxed)
+                        && !cancel.load(std::sync::atomic::Ordering::Relaxed)
+                    {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
                     if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                         stopped = true;
                         break;
                     }
                     if index > 0 {
                         // Throttle to MusicBrainz's 1 req/s limit, but wake
-                        // early when Stop is pressed. Fallback catalogs allow
-                        // much faster requests, so skip the long wait once
-                        // MusicBrainz is skipped.
+                        // early when Stop is pressed or the scan is paused.
+                        // Fallback catalogs allow much faster requests, so skip
+                        // the long wait once MusicBrainz is skipped.
                         let gap = if allow_musicbrainz { 1100 } else { 200 };
-                        let mut waited = 0u64;
-                        while waited < gap {
+                        let mut gap_start = std::time::Instant::now();
+                        loop {
                             if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                                 stopped = true;
                                 break;
                             }
+                            if paused.load(std::sync::atomic::Ordering::Relaxed) {
+                                std::thread::sleep(std::time::Duration::from_millis(50));
+                                gap_start = std::time::Instant::now();
+                                continue;
+                            }
+                            if gap_start.elapsed() >= std::time::Duration::from_millis(gap) {
+                                break;
+                            }
                             std::thread::sleep(std::time::Duration::from_millis(50));
-                            waited += 50;
                         }
                         if stopped {
                             break;
@@ -3239,14 +3355,7 @@ pub(crate) fn wire_album_and_artist_views(
                     }
                     let current = format!("{} — {}", artist, album);
                     let progress = index as f32 / total as f32;
-                    let elapsed = scan_started.elapsed().as_secs_f64();
-                    let eta = if index >= 3 && elapsed > 2.0 {
-                        let remaining = elapsed / index as f64 * (total - index) as f64;
-                        format!(" · ~{} left", format_eta(remaining))
-                    } else {
-                        String::new()
-                    };
-                    let progress_text = format!("{} / {} albums{}", index, total, eta);
+                    let progress_text = format!("{} / {} albums", index, total);
                     let _ = slint::invoke_from_event_loop({
                         let weak = weak_bg.clone();
                         let current = current.clone();
@@ -3274,6 +3383,11 @@ pub(crate) fn wire_album_and_artist_views(
                                 if cancel.load(std::sync::atomic::Ordering::Relaxed) {
                                     return true;
                                 }
+                                if paused.load(std::sync::atomic::Ordering::Relaxed) {
+                                    std::thread::sleep(std::time::Duration::from_millis(50));
+                                    waited = 0;
+                                    continue;
+                                }
                                 std::thread::sleep(std::time::Duration::from_millis(50));
                                 waited += 50;
                             }
@@ -3286,13 +3400,14 @@ pub(crate) fn wire_album_and_artist_views(
                                 stopped = true;
                                 break;
                             }
-                            albums_not_found += 1;
                             let (badge_text, badge_type, result) =
                                 if error.starts_with("No release found")
                                     || error.starts_with("No MusicBrainz release found")
                                 {
+                                    albums_not_found += 1;
                                     ("NOT FOUND", "missing", "No release on any catalog".to_string())
                                 } else {
+                                    albums_errors += 1;
                                     ("ERROR", "error", error)
                                 };
                             logs.push(crate::MissingTracksLogEntry {
@@ -3304,12 +3419,25 @@ pub(crate) fn wire_album_and_artist_views(
                                 badge_type: badge_type.into(),
                             });
                             push_skipped_catalogs(&mut logs, &mut catalog_health);
+                            let processed = index + 1;
+                            processed_counter
+                                .store(processed, std::sync::atomic::Ordering::Relaxed);
+                            let stats = MissingTracksStats {
+                                total: total as i32,
+                                processed: processed as i32,
+                                remaining: (total - processed) as i32,
+                                complete: albums_complete as i32,
+                                missing: albums_with_missing as i32,
+                                not_found: albums_not_found as i32,
+                                errors: albums_errors as i32,
+                            };
                             let _ = slint::invoke_from_event_loop({
                                 let weak = weak_bg.clone();
                                 let logs = logs.clone();
                                 move || {
                                     if let Some(w) = weak.upgrade() {
                                         w.set_missing_tracks_logs(ModelRc::new(VecModel::from(logs)));
+                                        w.set_missing_tracks_stats(stats);
                                     }
                                 }
                             });
@@ -3337,6 +3465,7 @@ pub(crate) fn wire_album_and_artist_views(
                     albums_checked += 1;
                     let missing = lyrics_core::missing_release_tracks(&release, &context.locals);
                     if missing.is_empty() {
+                        albums_complete += 1;
                         logs.push(crate::MissingTracksLogEntry {
                             timestamp: current_timestamp().into(),
                             album: format!("{artist} — {album}").into(),
@@ -3381,22 +3510,62 @@ pub(crate) fn wire_album_and_artist_views(
                         }
                     }
                     push_skipped_catalogs(&mut logs, &mut catalog_health);
+                    let processed = index + 1;
+                    processed_counter.store(processed, std::sync::atomic::Ordering::Relaxed);
+                    let stats = MissingTracksStats {
+                        total: total as i32,
+                        processed: processed as i32,
+                        remaining: (total - processed) as i32,
+                        complete: albums_complete as i32,
+                        missing: albums_with_missing as i32,
+                        not_found: albums_not_found as i32,
+                        errors: albums_errors as i32,
+                    };
                     let _ = slint::invoke_from_event_loop({
                         let weak = weak_bg.clone();
                         let logs = logs.clone();
                         move || {
                             if let Some(w) = weak.upgrade() {
                                 w.set_missing_tracks_logs(ModelRc::new(VecModel::from(logs)));
+                                w.set_missing_tracks_stats(stats);
                             }
                         }
                     });
                 }
 
+                ticker_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                let _ = ticker.join();
+
                 if let Ok(mut guard) = state_bg.lock() {
                     guard.missing_tracks_cancel = None;
+                    guard.missing_tracks_paused = None;
                 }
                 let checked = albums_checked;
                 let total_done = if stopped { checked } else { total };
+                let elapsed = active_elapsed.lock().map(|d| *d).unwrap_or_default();
+                let final_stats = MissingTracksStats {
+                    total: total as i32,
+                    processed: total_done as i32,
+                    remaining: (total - total_done) as i32,
+                    complete: albums_complete as i32,
+                    missing: albums_with_missing as i32,
+                    not_found: albums_not_found as i32,
+                    errors: albums_errors as i32,
+                };
+                let done_label = if stopped {
+                    "Scan Stopped"
+                } else {
+                    "Scan Complete"
+                };
+                let done_subtitle = if missing_total == 0 {
+                    if stopped {
+                        format!("Stopped after {total_done} of {total} album(s)")
+                    } else {
+                        "No missing tracks found".to_string()
+                    }
+                } else {
+                    format!("{missing_total} missing in {albums_with_missing} album(s)")
+                };
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(w) = weak_bg.upgrade() else { return };
                     let subtitle = if stopped {
@@ -3408,6 +3577,11 @@ pub(crate) fn wire_album_and_artist_views(
                             "{checked} of {total} album(s) checked · {albums_with_missing} with missing tracks · {missing_total} missing song(s) · {albums_not_found} not found on any catalog"
                         )
                     };
+                    let subtitle = if albums_errors > 0 {
+                        format!("{subtitle} · {albums_errors} error(s)")
+                    } else {
+                        subtitle
+                    };
                     w.set_missing_tracks_subtitle(subtitle.into());
                     w.set_missing_tracks_progress(if stopped {
                         checked as f32 / total as f32
@@ -3415,6 +3589,18 @@ pub(crate) fn wire_album_and_artist_views(
                         1.0
                     });
                     w.set_missing_tracks_progress_text(format!("{total_done} / {total} albums").into());
+                    w.set_missing_tracks_elapsed_text(
+                        format!("Elapsed: {}", format_duration_hms(elapsed.as_secs())).into(),
+                    );
+                    w.set_missing_tracks_eta_text(
+                        if stopped {
+                            "Remaining: --:--"
+                        } else {
+                            "Remaining: 00:00"
+                        }
+                        .into(),
+                    );
+                    w.set_missing_tracks_stats(final_stats);
                     w.set_missing_tracks_current_album("".into());
                     w.set_missing_tracks_phase_text(if stopped {
                         format!("Stopped — {albums_with_missing} album(s) incomplete, {missing_total} song(s) missing.")
@@ -3426,7 +3612,10 @@ pub(crate) fn wire_album_and_artist_views(
                         row_queries.into_iter().map(SharedString::from).collect();
                     w.set_missing_tracks_row_queries(ModelRc::new(VecModel::from(row_queries)));
                     w.set_missing_tracks_running(false);
+                    w.set_missing_tracks_paused(false);
                     w.set_missing_tracks_finished(true);
+                    w.set_missing_tracks_done_label(done_label.into());
+                    w.set_missing_tracks_done_subtitle(done_subtitle.into());
                 });
             });
         });
@@ -3441,9 +3630,30 @@ pub(crate) fn wire_album_and_artist_views(
                 if let Some(flag) = guard.missing_tracks_cancel.as_ref() {
                     flag.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
+                if let Some(flag) = guard.missing_tracks_paused.as_ref() {
+                    flag.store(false, std::sync::atomic::Ordering::Relaxed);
+                }
             }
             if let Some(w) = weak.upgrade() {
+                w.set_missing_tracks_paused(false);
                 w.set_missing_tracks_phase_text("Stopping…".into());
+            }
+        });
+    }
+    {
+        // Pause/resume the whole-library scan. The worker holds between albums
+        // and during throttle waits while this flag is set.
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        window.on_missing_tracks_pause_resume(move || {
+            if let Ok(guard) = state.lock() {
+                if let Some(flag) = guard.missing_tracks_paused.as_ref() {
+                    let was_paused = flag.load(std::sync::atomic::Ordering::Relaxed);
+                    flag.store(!was_paused, std::sync::atomic::Ordering::Relaxed);
+                    if let Some(w) = weak.upgrade() {
+                        w.set_missing_tracks_paused(!was_paused);
+                    }
+                }
             }
         });
     }
@@ -4266,14 +4476,6 @@ pub(crate) mod tests {
             "cold hart",
             "2 am",
         ));
-    }
-
-    #[test]
-    fn format_eta_rounds_to_readable_units() {
-        assert_eq!(format_eta(12.0), "12s");
-        assert_eq!(format_eta(89.0), "1 min");
-        assert_eq!(format_eta(3600.0), "1h 0m");
-        assert_eq!(format_eta(5400.0), "1h 30m");
     }
 
     #[test]

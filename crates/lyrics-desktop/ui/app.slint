@@ -22,7 +22,7 @@ import { PreviewDialog } from "preview_dialog.slint";
 import { BatchDownloadDialog, BatchLogEntry, BatchStats } from "batch_download_dialog.slint";
 import { BatchDownloadPill } from "batch_download_pill.slint";
 import { CoverFetchDialog, CoverFetchStats } from "cover_fetch_dialog.slint";
-import { MissingTracksDialog, MissingTracksLogEntry } from "missing_tracks_dialog.slint";
+import { MissingTracksDialog, MissingTracksLogEntry, MissingTracksStats } from "missing_tracks_dialog.slint";
 
 import { LogsView, LogEntry } from "logs_view.slint";
 import { BrowseView, BrowseGroupData } from "browse_view.slint";
@@ -30,7 +30,7 @@ import { SmartPlaylistDialog, SmartPlaylistRow } from "smart_playlist_dialog.sli
 import { MiniPlayerWindow } from "mini_player.slint";
 import { AppTray } from "tray.slint";
 
-export { TrackData, PlaylistData, AlbumData, ArtistData, LyricLine, LyricWord, BatchLogEntry, BatchStats, CoverFetchStats, HealthTrackRow, HealthResultLog, PreviewDiffItem, LogEntry, ProviderCandidate, ProviderSearchState, EditorSyncedLine, EditorPlainLine, BrowseGroupData, SmartPlaylistRow, MiniPlayerWindow, AppTray, CoverManagerRow, ActionListRow, MissingTracksLogEntry }
+export { TrackData, PlaylistData, AlbumData, ArtistData, LyricLine, LyricWord, BatchLogEntry, BatchStats, CoverFetchStats, HealthTrackRow, HealthResultLog, PreviewDiffItem, LogEntry, ProviderCandidate, ProviderSearchState, EditorSyncedLine, EditorPlainLine, BrowseGroupData, SmartPlaylistRow, MiniPlayerWindow, AppTray, CoverManagerRow, ActionListRow, MissingTracksLogEntry, MissingTracksStats }
 
 export component MainWindow inherits Window {
     title: "Synced Lyrics";
@@ -49,7 +49,29 @@ export component MainWindow inherits Window {
     in-out property <bool> mini-player-mode: false;
     // Floating mini-player visibility follows mini-player-mode (Rust shows /
     // hides the separate always-on-top window).
-    changed mini-player-mode => { root.mini-player-mode-changed(root.mini-player-mode); }
+    changed mini-player-mode => { TooltipHost.hide(); root.mini-player-mode-changed(root.mini-player-mode); }
+    changed now-playing-visible => { TooltipHost.hide(); }
+    changed lyrics-visible => { TooltipHost.hide(); }
+    changed queue-visible => { TooltipHost.hide(); }
+    changed shortcuts-help-open => { TooltipHost.hide(); }
+
+    // Safety net for hover labels: a tooltip whose button disappears (view
+    // switch, dialog, list recycle) never receives a hover-exit event, so it
+    // would stay painted over the new view. Every show() bumps the generation
+    // and restarts this timer, which hides the label after a read window.
+    private property <int> tooltip-generation <=> TooltipHost.generation;
+    changed tooltip-generation => {
+        tooltip_auto_hide_timer.running = false;
+        tooltip_auto_hide_timer.running = true;
+    }
+    tooltip_auto_hide_timer := Timer {
+        interval: 8s;
+        running: false;
+        triggered() => {
+            self.running = false;
+            TooltipHost.hide();
+        }
+    }
     callback mini-player-mode-changed(bool);
     in-out property <[TrackData]> queue-tracks: root.tracks;
     in-out property <int> current-queue-index: -1;
@@ -73,10 +95,12 @@ export component MainWindow inherits Window {
 
     private property <bool> batch-pill-visible: (root.batch-is-running || (root.batch-is-finished && root.batch-download-stage == 1 && !root.batch-pill-dismissed)) && !root.batch-download-open && !root.chooser-open && !root.editor-open && !root.tag-editor-open && !root.cover-manager-open && !root.restore-center-open && !root.insights-open && !root.playlist-import-open && !root.organize-open && !root.directories-open && !root.health-preview-modal-open && !root.preview-open && !root.missing-tracks-open && !root.cover-fetch-open;
     private property <bool> cover-fetch-pill-visible: (root.cover-fetch-is-running || (root.cover-fetch-is-finished && !root.cover-fetch-pill-dismissed)) && !root.cover-fetch-open && !root.batch-download-open && !root.chooser-open && !root.editor-open && !root.tag-editor-open && !root.cover-manager-open && !root.restore-center-open && !root.insights-open && !root.playlist-import-open && !root.organize-open && !root.directories-open && !root.health-preview-modal-open && !root.preview-open && !root.missing-tracks-open;
-    private property <int> floating-pill-count: (root.batch-pill-visible ? 1 : 0) + (root.cover-fetch-pill-visible ? 1 : 0);
+    private property <bool> missing-tracks-pill-visible: (root.missing-tracks-running || (root.missing-tracks-finished && root.missing-tracks-scan-mode && !root.missing-tracks-pill-dismissed)) && !root.missing-tracks-open && !root.batch-download-open && !root.cover-fetch-open && !root.chooser-open && !root.editor-open && !root.tag-editor-open && !root.cover-manager-open && !root.restore-center-open && !root.insights-open && !root.playlist-import-open && !root.organize-open && !root.directories-open && !root.health-preview-modal-open && !root.preview-open;
+    private property <int> floating-pill-count: (root.batch-pill-visible ? 1 : 0) + (root.cover-fetch-pill-visible ? 1 : 0) + (root.missing-tracks-pill-visible ? 1 : 0);
 
     private property <bool> tab-content-ready: true;
     changed active-tab => {
+        TooltipHost.hide();
         root.tab-content-ready = false;
         tab_motion_timer.running = false;
         tab_motion_timer.running = true;
@@ -134,6 +158,7 @@ export component MainWindow inherits Window {
     forward-focus: lyrics_key_scope;
     lyrics_key_scope := FocusScope {
         key-pressed(event) => {
+            TooltipHost.hide();
             // The provider chooser owns transport keys while it is open:
             // Space auditions, arrows browse/seek, Enter accepts, Esc closes.
             if root.chooser-open {
@@ -241,11 +266,7 @@ export component MainWindow inherits Window {
 
             if root.missing-tracks-open {
                 if event.text == Key.Escape {
-                    if root.missing-tracks-running {
-                        root.missing-tracks-stop();
-                    } else {
-                        root.missing-tracks-close();
-                    }
+                    root.missing-tracks-close();
                     return EventResult.accept;
                 }
                 return EventResult.reject;
@@ -1093,9 +1114,14 @@ export component MainWindow inherits Window {
     // dialog with a progress bar and a working Stop, then shows the results.
     in-out property <bool> missing-tracks-open: false;
     in-out property <bool> missing-tracks-running: false;
+    in-out property <bool> missing-tracks-paused: false;
     in-out property <bool> missing-tracks-finished: false;
+    in-out property <bool> missing-tracks-scan-mode: false;
     in-out property <float> missing-tracks-progress: 0.0;
     in-out property <string> missing-tracks-progress-text: "";
+    in-out property <string> missing-tracks-elapsed-text: "Elapsed: 00:00";
+    in-out property <string> missing-tracks-eta-text: "Remaining: --:--";
+    in-out property <MissingTracksStats> missing-tracks-stats: { total: 0, processed: 0, remaining: 0, complete: 0, missing: 0, not-found: 0, errors: 0 };
     in-out property <string> missing-tracks-phase-text: "";
     in-out property <string> missing-tracks-current-album: "";
     in-out property <string> missing-tracks-title: "Missing tracks";
@@ -1106,10 +1132,32 @@ export component MainWindow inherits Window {
     in-out property <[MissingTracksLogEntry]> missing-tracks-logs: [];
     in-out property <[ActionListRow]> missing-tracks-rows: [];
     in-out property <[string]> missing-tracks-row-queries: [];
+    in-out property <bool> missing-tracks-pill-dismissed: false;
+    in-out property <string> missing-tracks-done-label: "Scan Complete";
+    in-out property <string> missing-tracks-done-subtitle: "";
+    callback missing-tracks-pause-resume();
     callback missing-tracks-stop();
     callback missing-tracks-close();
     callback missing-tracks-next-edition();
     callback missing-tracks-search-row(int);
+
+    // The finished scan pill is informational, so it fades away on its own.
+    changed missing-tracks-finished => {
+        missing_tracks_pill_dismiss_timer.running = false;
+        if root.missing-tracks-finished && root.missing-tracks-scan-mode {
+            missing_tracks_pill_dismiss_timer.running = true;
+        }
+    }
+    missing_tracks_pill_dismiss_timer := Timer {
+        interval: 10s;
+        running: false;
+        triggered() => {
+            self.running = false;
+            if !root.missing-tracks-running && root.missing-tracks-finished {
+                root.missing-tracks-pill-dismissed = true;
+            }
+        }
+    }
 
     in-out property <bool> playlist-import-open: false;
     in-out property <[ActionListRow]> playlist-import-rows: [];
@@ -2225,9 +2273,14 @@ export component MainWindow inherits Window {
         width: 100%;
         height: 100%;
         is-running: root.missing-tracks-running;
+        is-paused: root.missing-tracks-paused;
         is-finished: root.missing-tracks-finished;
+        scan-mode: root.missing-tracks-scan-mode;
         progress: root.missing-tracks-progress;
         progress-text: root.missing-tracks-progress-text;
+        elapsed-text: root.missing-tracks-elapsed-text;
+        eta-text: root.missing-tracks-eta-text;
+        stats: root.missing-tracks-stats;
         phase-text: root.missing-tracks-phase-text;
         current-album: root.missing-tracks-current-album;
         title: root.missing-tracks-title;
@@ -2239,6 +2292,7 @@ export component MainWindow inherits Window {
         rows: root.missing-tracks-rows;
         row-queries: root.missing-tracks-row-queries;
 
+        pause-resume => { root.missing-tracks-pause-resume(); }
         stop => { root.missing-tracks-stop(); }
         close => { root.missing-tracks-close(); }
         next-edition => { root.missing-tracks-next-edition(); }
@@ -2321,7 +2375,7 @@ export component MainWindow inherits Window {
     // (Theme.player-height) so they never overlap its controls.
     if root.batch-pill-visible: BatchDownloadPill {
         x: parent.width - self.width - 24px - (root.lyrics-visible ? root.lyrics-offset : 0px);
-        y: parent.height - Theme.player-height - 14px - self.height - (root.cover-fetch-pill-visible ? 54px : 0px);
+        y: parent.height - Theme.player-height - 14px - self.height - (root.cover-fetch-pill-visible ? 54px : 0px) - (root.missing-tracks-pill-visible ? 54px : 0px);
         is-running: root.batch-is-running;
         is-paused: root.batch-is-paused;
         is-finished: root.batch-is-finished;
@@ -2344,7 +2398,7 @@ export component MainWindow inherits Window {
 
     if root.cover-fetch-pill-visible: BatchDownloadPill {
         x: parent.width - self.width - 24px - (root.lyrics-visible ? root.lyrics-offset : 0px);
-        y: parent.height - Theme.player-height - 14px - self.height;
+        y: parent.height - Theme.player-height - 14px - self.height - (root.missing-tracks-pill-visible ? 54px : 0px);
         is-running: root.cover-fetch-is-running;
         is-paused: root.cover-fetch-is-paused;
         is-finished: root.cover-fetch-is-finished;
@@ -2364,6 +2418,31 @@ export component MainWindow inherits Window {
             cover_fetch_pill_dismiss_timer.running = false;
             root.cover-fetch-pill-dismissed = true;
             root.cover-fetch-is-finished = false;
+        }
+    }
+
+    if root.missing-tracks-pill-visible: BatchDownloadPill {
+        x: parent.width - self.width - 24px - (root.lyrics-visible ? root.lyrics-offset : 0px);
+        y: parent.height - Theme.player-height - 14px - self.height;
+        is-running: root.missing-tracks-running;
+        is-paused: root.missing-tracks-paused;
+        is-finished: root.missing-tracks-finished;
+        progress: root.missing-tracks-progress;
+        progress-text: root.missing-tracks-progress-text;
+        elapsed-text: root.missing-tracks-elapsed-text;
+        eta-text: root.missing-tracks-eta-text;
+        current-track: root.missing-tracks-current-album;
+        synced-count: root.missing-tracks-stats.missing;
+        plain-count: root.missing-tracks-stats.complete;
+        verb: "Scanning";
+        done-label: root.missing-tracks-done-label;
+        done-subtitle: root.missing-tracks-done-subtitle;
+
+        clicked => { root.missing-tracks-open = true; }
+        close => {
+            missing_tracks_pill_dismiss_timer.running = false;
+            root.missing-tracks-pill-dismissed = true;
+            root.missing-tracks-finished = false;
         }
     }
 

@@ -14,6 +14,8 @@ export global TooltipHost {
     in-out property <length> anchor-x: 0px;
     in-out property <length> anchor-y: 0px;
     in-out property <bool> above: true;
+    // Bumped on every show() so MainWindow can restart its auto-hide timer.
+    in-out property <int> generation: 0;
 
     public function show(message: string, anchor_x: length, anchor_y: length, is_above: bool) {
         root.text = message;
@@ -21,6 +23,7 @@ export global TooltipHost {
         root.anchor-y = anchor_y;
         root.above = is_above;
         root.visible = true;
+        root.generation += 1;
     }
 
     public function hide() {
@@ -117,6 +120,7 @@ export component IconButton inherits Rectangle {
         enabled: root.enabled;
         mouse-cursor: root.enabled ? pointer : default;
         clicked => {
+            TooltipHost.hide();
             key_focus.focus();
             root.clicked();
         }
@@ -651,7 +655,7 @@ export component ToolbarButton inherits Rectangle {
     ta := TouchArea {
         enabled: !root.in-progress;
         mouse-cursor: !root.in-progress ? pointer : default;
-        clicked => { root.clicked(); }
+        clicked => { TooltipHost.hide(); root.clicked(); }
         changed has-hover => {
             if (self.has-hover && root.icon-only && root.tooltip != "") {
                 TooltipHost.show(
