@@ -272,7 +272,15 @@ flagged — before anything moves.
 
 **Missing covers:** the Albums grid's *No cover only* filter lists albums
 without artwork; *Fetch missing covers* (or *Fetch Album Cover* on one
-album) embeds the MusicBrainz front cover into every track of the album.
+album) opens a live batch dialog — percentage, elapsed/ETA, current album,
+Filled/Not found/Errors/Left counters, a per-source activity log, and
+Pause/Resume/Stop — and embeds the cover into every track of each album.
+Closing the dialog keeps the fetch running in the background (a floating
+pill above the player bar brings it back; it can run alongside a batch
+lyrics download). Each album is queried in parallel across
+MusicBrainz/Cover Art Archive, iTunes and Deezer, plus Spotify, Last.fm
+and Discogs when those keys are configured in Settings; a source that
+keeps failing is skipped for the rest of the run.
 
 **Embedded lyrics:** the editor shows an *Embedded synced/plain lyrics ·
 size* line when the tags carry lyrics, with *Extract to .lrc* (writes the
@@ -434,8 +442,8 @@ Restore Center reverses). Headless:
 `synced-lyrics-cli organize <root> --template '…' [--apply]`.
 
 **Watched-folder automation:** Settings → *Performance & Scanning* can
-auto-download missing lyrics, fetch MusicBrainz covers, and measure
-loudness (optionally writing ReplayGain tags) for newly scanned files,
+auto-download missing lyrics, fetch covers (MusicBrainz/iTunes/Deezer),
+and measure loudness (optionally writing ReplayGain tags) for newly scanned files,
 and an optional *Inbox folder* is watched/scanned like a library folder
 so dropped songs get processed automatically, then organized with the
 tools above.
@@ -493,8 +501,17 @@ The **Health** tab audits the whole library:
 
 - Playback via the built-in engine (Rodio/Symphonia): queue drawer (`Q`),
   shuffle/repeat (Off/All/One), click-to-seek waveform, click a lyric line to
-  jump, media keys / MPRIS / SMTC integration, mini-player (`P`), fullscreen
-  Now Playing stage (`F`).
+  jump, media keys / MPRIS / SMTC integration, mini-player (`P` / `Ctrl+P` or
+  the player-bar button), fullscreen Now Playing stage (`F`).
+- **Mini-player:** opens a separate always-on-top window and hides the main
+  window so the two never overlap; closing the mini-player (its × button or
+  the tray menu) brings the main window back.
+- **System tray:** Settings → *Performance & Scanning* has *System tray icon*,
+  *Close button hides to tray* and *Minimize to tray* toggles (all on by
+  default). The tray menu offers Show/Hide window, Open/Close mini-player,
+  Play/Pause, Next/Previous track and Quit; left-clicking the tray icon
+  toggles the main window. Works on Linux (StatusNotifierItem), Windows
+  (notification area) and macOS (menu bar).
 - **Speed pill:** 0.5×–2×, remembered across sessions.
 - **Crossfade pill (`F…`):** 0 s = gapless (next track is preloaded so there
   is no gap); 2–12 s equal-power crossfades.
@@ -527,7 +544,7 @@ Press **`?`** (or the header `?` button) in the app for this list anytime.
 | `M` | Mute |
 | `L` | Lyrics drawer |
 | `Q` | Queue drawer |
-| `P` | Mini-player |
+| `P` / `Ctrl+P` | Mini-player |
 | `F` | Fullscreen Now Playing |
 | `Ctrl+F` | Focus track search |
 | `1`–`6` | Switch tabs: Tracks, Albums, Artists, Health, Settings, Logs |

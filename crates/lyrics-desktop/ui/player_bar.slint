@@ -526,14 +526,14 @@ export component PlayerBar inherits Rectangle {
                 }
             }
 
-            // Mini Player Trigger (hidden on narrow windows; the queue and
-            // fullscreen buttons stay, the waveform gets the room instead)
-            if root.has-track && root.width >= 1400px: VerticalLayout {
+            // Mini Player Trigger (always available while a track is loaded;
+            // the same toggle as the P / Ctrl+P shortcut)
+            if root.has-track: VerticalLayout {
                 alignment: center;
 
                 IconButton {
                     icon: @image-url("../assets/mini_player.svg");
-                    tooltip: "Open mini-player";
+                    tooltip: "Mini-player (P / Ctrl+P)";
                     tooltip-above: true;
                     button-size: 32px;
                     icon-size: 15px;

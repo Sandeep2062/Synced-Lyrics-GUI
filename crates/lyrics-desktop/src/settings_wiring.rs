@@ -476,6 +476,9 @@ pub(crate) fn apply_settings_to_ui(window: &MainWindow, settings: &AppSettings) 
     };
     window.set_settings_cache_period_idx(cache_idx);
     window.set_settings_scan_on_startup(settings.scan_on_startup);
+    window.set_settings_tray_enabled(settings.tray_enabled);
+    window.set_settings_close_to_tray(settings.close_to_tray);
+    window.set_settings_minimize_to_tray(settings.minimize_to_tray);
     window.set_settings_backup_before_overwrite(settings.backup_lyrics_before_overwrite);
     window.set_is_dark(settings.is_dark);
     window.set_settings_embed_lyrics_in_tags(settings.embed_lyrics_in_tags);
@@ -768,6 +771,9 @@ pub(crate) fn wire_settings_and_updates(window: &MainWindow) {
                 window_width: 1280,
                 window_height: 820,
                 scan_on_startup: w.get_settings_scan_on_startup(),
+                tray_enabled: w.get_settings_tray_enabled(),
+                close_to_tray: w.get_settings_close_to_tray(),
+                minimize_to_tray: w.get_settings_minimize_to_tray(),
                 backup_lyrics_before_overwrite: w.get_settings_backup_before_overwrite(),
                 is_dark: w.get_is_dark(),
                 embed_lyrics_in_tags: w.get_settings_embed_lyrics_in_tags(),
@@ -801,6 +807,11 @@ pub(crate) fn wire_settings_and_updates(window: &MainWindow) {
                 Err(e) => format!("Could not save: {e}"),
             };
             if status == "Saved" {
+                crate::tray::apply_settings(
+                    settings.tray_enabled,
+                    settings.close_to_tray,
+                    settings.minimize_to_tray,
+                );
                 w.set_settings_album_catalog_status(album_catalog_status_text(&settings).into());
                 // Validate every configured key with a lightweight API call so
                 // a wrong/expired key (or a Spotify account without Premium)

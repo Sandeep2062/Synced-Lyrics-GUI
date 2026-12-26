@@ -1001,77 +1001,44 @@ pub fn rename_audio_file(old_path: &Path, new_stem: &str) -> Result<PathBuf, Str
     Ok(target)
 }
 
-/// Look up front-cover art for an artist/album on MusicBrainz: search
-/// releases by artist + title, then take the first release's front cover
-/// from the Cover Art Archive. `Ok(None)` means MusicBrainz has no such
-/// release (or no cover for it). One user-triggered lookup per call.
+/// Look up front-cover art for an artist/album across the keyless cover
+/// sources (MusicBrainz/Cover Art Archive, iTunes, Deezer) in parallel.
+/// `Ok(None)` means every source answered but none had a cover; `Err` means
+/// every source failed. One user-triggered lookup per call.
 pub fn fetch_cover_art(artist: &str, album: &str) -> Result<Option<Vec<u8>>, String> {
     let album = album.trim();
     let artist = artist.trim();
     if album.is_empty() {
         return Err("Enter an album name first, then fetch its cover.".to_string());
     }
-    // Lucene quotes would break the query syntax; flatten them.
-    let clean = |text: &str| text.replace('"', "'");
-    let query = if artist.is_empty() {
-        format!("release:{}", clean(album))
+    let result = crate::album_sources::fetch_cover_art_sources(
+        artist,
+        album,
+        &crate::album_sources::AlbumSourceCredentials::default(),
+        &["musicbrainz", "itunes", "deezer"],
+    );
+    if let Some((_, bytes)) = result.best() {
+        return Ok(Some(bytes.to_vec()));
+    }
+    if result.all_not_found() {
+        return Ok(None);
+    }
+    let errors: Vec<String> = result
+        .attempts
+        .iter()
+        .filter_map(|attempt| match &attempt.outcome {
+            Err(error) => Some(format!(
+                "{}: {error}",
+                crate::album_sources::cover_source_label(attempt.source)
+            )),
+            _ => None,
+        })
+        .collect();
+    Err(if errors.is_empty() {
+        "No cover source answered.".to_string()
     } else {
-        format!("artist:{} AND release:{}", clean(artist), clean(album))
-    };
-
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .user_agent(concat!("SyncedLyricsGUI/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .map_err(|error| format!("cover lookup setup failed: {error}"))?;
-
-    let response = client
-        .get("https://musicbrainz.org/ws/2/release/")
-        .query(&[("query", query.as_str()), ("fmt", "json"), ("limit", "5")])
-        .send()
-        .map_err(|error| format!("MusicBrainz search failed: {error}"))?;
-    if !response.status().is_success() {
-        return Err(format!(
-            "MusicBrainz search failed: HTTP {}",
-            response.status()
-        ));
-    }
-    let body: serde_json::Value = response
-        .json()
-        .map_err(|error| format!("MusicBrainz reply was not JSON: {error}"))?;
-    let Some(release_id) = body
-        .get("releases")
-        .and_then(|releases| releases.as_array())
-        .and_then(|releases| releases.first())
-        .and_then(|release| release.get("id"))
-        .and_then(|id| id.as_str())
-    else {
-        return Ok(None);
-    };
-
-    let response = client
-        .get(format!(
-            "https://coverartarchive.org/release/{release_id}/front-500"
-        ))
-        .send()
-        .map_err(|error| format!("Cover Art Archive request failed: {error}"))?;
-    if response.status() == reqwest::StatusCode::NOT_FOUND {
-        return Ok(None);
-    }
-    if !response.status().is_success() {
-        return Err(format!(
-            "Cover Art Archive request failed: HTTP {}",
-            response.status()
-        ));
-    }
-    let bytes = response
-        .bytes()
-        .map_err(|error| format!("cover download failed: {error}"))?
-        .to_vec();
-    if cover_info_for_bytes(&bytes).is_none() {
-        return Err("that cover is not a readable image".to_string());
-    }
-    Ok(Some(bytes))
+        errors.join("; ")
+    })
 }
 
 /// A Discogs release match: parsed artist/album plus its front cover.
@@ -1454,6 +1421,13 @@ pub fn fetch_cover_candidates(
             }
         }
     }
+
+    // Keyless album-artwork candidates (iTunes, Deezer) so the picker has more
+    // than MusicBrainz/Discogs to choose from.
+    candidates.extend(crate::album_sources::fetch_cover_candidates_keyless(
+        artist, album,
+    ));
+
     Ok(candidates)
 }
 

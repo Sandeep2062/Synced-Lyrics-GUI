@@ -30,13 +30,15 @@ pub mod tags;
 pub mod translation;
 
 pub use album_sources::{
-    active_album_source_labels, fetch_album_release, fetch_album_release_with_credentials,
+    active_album_source_labels, active_cover_sources, cover_source_label, fetch_album_release,
+    fetch_album_release_with_credentials, fetch_cover_art_sources, fetch_cover_candidates_keyless,
     fetch_deezer_album, fetch_discogs_album, fetch_genius_album, fetch_itunes_album,
     fetch_jiosaavn_album, fetch_lastfm_album, fetch_musixmatch_album, fetch_qq_album,
     fetch_spotify_album, release_source_label, search_deezer_albums, search_discogs_albums,
     search_genius_albums, search_itunes_albums, search_jiosaavn_albums, search_lastfm_albums,
     search_musixmatch_albums, search_qq_albums, search_spotify_albums,
-    validate_album_source_credentials, AlbumSourceCheck, AlbumSourceCredentials,
+    validate_album_source_credentials, AlbumSourceCheck, AlbumSourceCredentials, CoverFetchResult,
+    CoverSourceAttempt,
 };
 pub use art::{
     artwork_stamp, clear_folder_art_cache, extract_cover_art, extract_cover_art_with_fallback,

@@ -11,6 +11,10 @@ export component BatchDownloadPill inherits Rectangle {
     in property <string> current-track: "";
     in property <int> synced-count: 0;
     in property <int> plain-count: 0;
+    // Configurable wording so the same pill also reports cover fetches.
+    in property <string> verb: "Downloading";
+    in property <string> done-label: "Download Complete";
+    in property <string> done-subtitle: "";
 
     callback clicked();
     callback close();
@@ -88,10 +92,10 @@ export component BatchDownloadPill inherits Rectangle {
                 spacing: 6px;
                 Text {
                     text: root.is-finished
-                        ? "Download Complete"
+                        ? root.done-label
                         : (root.is-paused
                             ? ("Paused • " + Math.round(root.progress * 100) + "%")
-                            : ("Downloading • " + Math.round(root.progress * 100) + "%"));
+                            : (root.verb + " • " + Math.round(root.progress * 100) + "%"));
                     color: root.is-finished ? Theme.status-synced : (root.is-paused ? Theme.accent-amber : Theme.text-primary);
                     font-size: 12px;
                     font-weight: 700;
@@ -119,7 +123,7 @@ export component BatchDownloadPill inherits Rectangle {
             // Subtitle line: Current track or stats
             Text {
                 text: root.is-finished
-                    ? (root.synced-count + " synced, " + root.plain-count + " plain")
+                    ? (root.done-subtitle != "" ? root.done-subtitle : (root.synced-count + " synced, " + root.plain-count + " plain"))
                     : (root.current-track != "" ? root.current-track : "Searching providers...");
                 color: Theme.text-muted;
                 font-size: 10px;

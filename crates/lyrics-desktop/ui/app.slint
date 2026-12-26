@@ -21,14 +21,16 @@ import { OrganizeDialog } from "organize_dialog.slint";
 import { PreviewDialog } from "preview_dialog.slint";
 import { BatchDownloadDialog, BatchLogEntry, BatchStats } from "batch_download_dialog.slint";
 import { BatchDownloadPill } from "batch_download_pill.slint";
+import { CoverFetchDialog, CoverFetchStats } from "cover_fetch_dialog.slint";
 import { MissingTracksDialog, MissingTracksLogEntry } from "missing_tracks_dialog.slint";
 
 import { LogsView, LogEntry } from "logs_view.slint";
 import { BrowseView, BrowseGroupData } from "browse_view.slint";
 import { SmartPlaylistDialog, SmartPlaylistRow } from "smart_playlist_dialog.slint";
 import { MiniPlayerWindow } from "mini_player.slint";
+import { AppTray } from "tray.slint";
 
-export { TrackData, PlaylistData, AlbumData, ArtistData, LyricLine, LyricWord, BatchLogEntry, BatchStats, HealthTrackRow, HealthResultLog, PreviewDiffItem, LogEntry, ProviderCandidate, ProviderSearchState, EditorSyncedLine, EditorPlainLine, BrowseGroupData, SmartPlaylistRow, MiniPlayerWindow, CoverManagerRow, ActionListRow, MissingTracksLogEntry }
+export { TrackData, PlaylistData, AlbumData, ArtistData, LyricLine, LyricWord, BatchLogEntry, BatchStats, CoverFetchStats, HealthTrackRow, HealthResultLog, PreviewDiffItem, LogEntry, ProviderCandidate, ProviderSearchState, EditorSyncedLine, EditorPlainLine, BrowseGroupData, SmartPlaylistRow, MiniPlayerWindow, AppTray, CoverManagerRow, ActionListRow, MissingTracksLogEntry }
 
 export component MainWindow inherits Window {
     title: "Synced Lyrics";
@@ -69,7 +71,9 @@ export component MainWindow inherits Window {
     private property <bool> tracks-focus-pending: false;
     in-out property <bool> shortcuts-help-open: false;
 
-    private property <bool> batch-pill-visible: (root.batch-is-running || (root.batch-is-finished && root.batch-download-stage == 1 && !root.batch-pill-dismissed)) && !root.batch-download-open && !root.chooser-open && !root.editor-open && !root.tag-editor-open && !root.cover-manager-open && !root.restore-center-open && !root.insights-open && !root.playlist-import-open && !root.organize-open && !root.directories-open && !root.health-preview-modal-open && !root.preview-open && !root.missing-tracks-open;
+    private property <bool> batch-pill-visible: (root.batch-is-running || (root.batch-is-finished && root.batch-download-stage == 1 && !root.batch-pill-dismissed)) && !root.batch-download-open && !root.chooser-open && !root.editor-open && !root.tag-editor-open && !root.cover-manager-open && !root.restore-center-open && !root.insights-open && !root.playlist-import-open && !root.organize-open && !root.directories-open && !root.health-preview-modal-open && !root.preview-open && !root.missing-tracks-open && !root.cover-fetch-open;
+    private property <bool> cover-fetch-pill-visible: (root.cover-fetch-is-running || (root.cover-fetch-is-finished && !root.cover-fetch-pill-dismissed)) && !root.cover-fetch-open && !root.batch-download-open && !root.chooser-open && !root.editor-open && !root.tag-editor-open && !root.cover-manager-open && !root.restore-center-open && !root.insights-open && !root.playlist-import-open && !root.organize-open && !root.directories-open && !root.health-preview-modal-open && !root.preview-open && !root.missing-tracks-open;
+    private property <int> floating-pill-count: (root.batch-pill-visible ? 1 : 0) + (root.cover-fetch-pill-visible ? 1 : 0);
 
     private property <bool> tab-content-ready: true;
     changed active-tab => {
@@ -327,6 +331,10 @@ export component MainWindow inherits Window {
 
             // Escape key: exit fullscreen now-playing, mini player, or close side panels
             if event.text == Key.Escape {
+                if root.cover-fetch-open {
+                    root.cover-fetch-close();
+                    return EventResult.accept;
+                }
                 if root.now-playing-visible {
                     root.now-playing-visible = false;
                     return EventResult.accept;
@@ -352,7 +360,7 @@ export component MainWindow inherits Window {
             // Dialogs without their own transport must not start playback behind
             // their backdrop.
             if root.batch-download-open || root.directories-open || root.health-preview-modal-open
-                || root.missing-tracks-open {
+                || root.missing-tracks-open || root.cover-fetch-open {
                 return EventResult.reject;
             }
 
@@ -361,7 +369,7 @@ export component MainWindow inherits Window {
             // suppressed while a modal owns the keyboard.
             if !root.batch-download-open && !root.directories-open
                 && !root.health-preview-modal-open && !root.chooser-open && !root.editor-open
-                && !root.missing-tracks-open {
+                && !root.missing-tracks-open && !root.cover-fetch-open {
                 if event.modifiers.control && (event.text == "f" || event.text == "F") {
                     root.active-tab = 0;
                     root.tracks-focus-pending = true;
@@ -457,7 +465,7 @@ export component MainWindow inherits Window {
                 root.toggle-mute();
                 return EventResult.accept;
             }
-            if event.text == "p" || event.text == "P" {
+            if (event.text == "p" || event.text == "P") && !event.modifiers.alt {
                 root.mini-player-mode = !root.mini-player-mode;
                 return EventResult.accept;
             }
@@ -762,6 +770,9 @@ export component MainWindow inherits Window {
     in-out property <float> settings-request-interval: 1.0;
     in-out property <int> settings-cache-period-idx: 1;
     in-out property <bool> settings-scan-on-startup: false;
+    in-out property <bool> settings-tray-enabled: true;
+    in-out property <bool> settings-close-to-tray: true;
+    in-out property <bool> settings-minimize-to-tray: true;
     in-out property <bool> settings-backup-before-overwrite: true;
     in-out property <bool> settings-embed-lyrics-in-tags: false;
     in-out property <bool> settings-prefer-word-sync: true;
@@ -1179,6 +1190,45 @@ export component MainWindow inherits Window {
     callback batch-stop();
     callback batch-close();
 
+    // Batch cover fetch modal + background job
+    in-out property <bool> cover-fetch-open: false;
+    in-out property <string> cover-fetch-mode-title: "Fetch Missing Covers";
+    in-out property <string> cover-fetch-phase-text: "";
+    in-out property <string> cover-fetch-current-album: "";
+    in-out property <string> cover-fetch-live-status: "";
+    in-out property <float> cover-fetch-progress: 0.0;
+    in-out property <string> cover-fetch-progress-text: "0 / 0 albums";
+    in-out property <string> cover-fetch-elapsed-text: "Elapsed: 00:00";
+    in-out property <string> cover-fetch-eta-text: "Remaining: --:--";
+    in-out property <CoverFetchStats> cover-fetch-stats: { total: 0, processed: 0, remaining: 0, filled: 0, not-found: 0, errors: 0 };
+    in-out property <[BatchLogEntry]> cover-fetch-logs: [];
+    in-out property <bool> cover-fetch-is-running: false;
+    in-out property <bool> cover-fetch-is-paused: false;
+    in-out property <bool> cover-fetch-is-finished: false;
+    in-out property <bool> cover-fetch-pill-dismissed: false;
+
+    // The finished pill is informational, so it fades away on its own.
+    changed cover-fetch-is-finished => {
+        cover_fetch_pill_dismiss_timer.running = false;
+        if root.cover-fetch-is-finished {
+            cover_fetch_pill_dismiss_timer.running = true;
+        }
+    }
+    cover_fetch_pill_dismiss_timer := Timer {
+        interval: 10s;
+        running: false;
+        triggered() => {
+            self.running = false;
+            if !root.cover-fetch-is-running && root.cover-fetch-is-finished {
+                root.cover-fetch-pill-dismissed = true;
+            }
+        }
+    }
+
+    callback cover-fetch-pause-resume();
+    callback cover-fetch-stop();
+    callback cover-fetch-close();
+
     // Suspicious lyrics actions
     in-out property <bool> lyrics-is-suspicious: false;
     in-out property <string> lyrics-suspicious-reason: "";
@@ -1395,6 +1445,9 @@ export component MainWindow inherits Window {
                     request-interval <=> root.settings-request-interval;
                     cache-period-idx <=> root.settings-cache-period-idx;
                     scan-on-startup <=> root.settings-scan-on-startup;
+                    tray-enabled <=> root.settings-tray-enabled;
+                    close-to-tray <=> root.settings-close-to-tray;
+                    minimize-to-tray <=> root.settings-minimize-to-tray;
                     backup-before-overwrite <=> root.settings-backup-before-overwrite;
                     // `is-dark` is not passed here: both this window and the
                     // SettingsView alias `Theme.is-dark`, so one toggle repaints
@@ -1775,7 +1828,7 @@ export component MainWindow inherits Window {
                     "M — Mute",
                     "L — Lyrics drawer",
                     "Q — Queue drawer",
-                    "P — Mini-player",
+                    "P / Ctrl+P — Mini-player",
                     "F — Fullscreen Now Playing",
                     "Ctrl+F — Search tracks",
                     "1–6 — Switch tabs (Tracks … Logs)",
@@ -1892,6 +1945,31 @@ export component MainWindow inherits Window {
         // track; the batch dialog stays open underneath, so closing the chooser
         // returns the user to the run's log.
         open-chooser-for-track(path) => { root.health-choose-lyrics-by-path(path); }
+    }
+
+    // Batch cover fetch modal (live progress, source log, pause/stop)
+    if root.cover-fetch-open: CoverFetchDialog {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
+        mode-title: root.cover-fetch-mode-title;
+        phase-text: root.cover-fetch-phase-text;
+        current-album: root.cover-fetch-current-album;
+        live-status: root.cover-fetch-live-status;
+        progress: root.cover-fetch-progress;
+        progress-text: root.cover-fetch-progress-text;
+        elapsed-text: root.cover-fetch-elapsed-text;
+        eta-text: root.cover-fetch-eta-text;
+        stats: root.cover-fetch-stats;
+        logs: root.cover-fetch-logs;
+        is-running: root.cover-fetch-is-running;
+        is-paused: root.cover-fetch-is-paused;
+        is-finished: root.cover-fetch-is-finished;
+
+        pause-resume => { root.cover-fetch-pause-resume(); }
+        stop => { root.cover-fetch-stop(); }
+        close => { root.cover-fetch-close(); }
     }
 
     // Multi-provider lyrics chooser (compare what every provider offered)
@@ -2238,11 +2316,12 @@ export component MainWindow inherits Window {
         cancel-preview => { root.preview-cancel(); }
     }
 
-    // Floating minimized pill for background batch downloads. Hidden behind any
-    // modal so it can never cover a dialog's actions.
+    // Floating minimized pills for background jobs. Hidden behind any modal so
+    // they can never cover a dialog's actions, and stacked above the player bar
+    // (Theme.player-height) so they never overlap its controls.
     if root.batch-pill-visible: BatchDownloadPill {
         x: parent.width - self.width - 24px - (root.lyrics-visible ? root.lyrics-offset : 0px);
-        y: parent.height - 76px - self.height - 14px;
+        y: parent.height - Theme.player-height - 14px - self.height - (root.cover-fetch-pill-visible ? 54px : 0px);
         is-running: root.batch-is-running;
         is-paused: root.batch-is-paused;
         is-finished: root.batch-is-finished;
@@ -2260,6 +2339,31 @@ export component MainWindow inherits Window {
             root.batch-pill-dismissed = true;
             root.batch-is-finished = false;
             root.batch-download-stage = 0;
+        }
+    }
+
+    if root.cover-fetch-pill-visible: BatchDownloadPill {
+        x: parent.width - self.width - 24px - (root.lyrics-visible ? root.lyrics-offset : 0px);
+        y: parent.height - Theme.player-height - 14px - self.height;
+        is-running: root.cover-fetch-is-running;
+        is-paused: root.cover-fetch-is-paused;
+        is-finished: root.cover-fetch-is-finished;
+        progress: root.cover-fetch-progress;
+        progress-text: root.cover-fetch-progress-text;
+        elapsed-text: root.cover-fetch-elapsed-text;
+        eta-text: root.cover-fetch-eta-text;
+        current-track: root.cover-fetch-current-album;
+        synced-count: root.cover-fetch-stats.filled;
+        plain-count: root.cover-fetch-stats.not-found;
+        verb: "Fetching covers";
+        done-label: "Cover Fetch Complete";
+        done-subtitle: root.cover-fetch-stats.filled + " filled, " + root.cover-fetch-stats.not-found + " not found";
+
+        clicked => { root.cover-fetch-open = true; }
+        close => {
+            cover_fetch_pill_dismiss_timer.running = false;
+            root.cover-fetch-pill-dismissed = true;
+            root.cover-fetch-is-finished = false;
         }
     }
 
@@ -2290,7 +2394,7 @@ export component MainWindow inherits Window {
         width: min(root.width - 48px, 440px);
         height: 38px;
         x: (root.width - self.width) / 2;
-        y: root.batch-download-open ? 24px : (root.height - 124px - (root.batch-pill-visible ? 58px : 0px));
+        y: root.batch-download-open ? 24px : (root.height - Theme.player-height - 10px - 38px - (root.floating-pill-count * 54px));
         border-radius: 19px;
         background: root.lyrics-action-is-error
             ? Theme.status-missing-bg

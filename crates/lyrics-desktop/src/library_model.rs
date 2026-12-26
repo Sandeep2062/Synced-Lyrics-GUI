@@ -2200,28 +2200,28 @@ fn consider_fallback_source(
 /// Consecutive failures after which a fallback catalog is skipped for the
 /// rest of a scan. A catalog that is down, slow or rejecting credentials
 /// would otherwise cost a timeout on every single album.
-const CATALOG_FAILURE_LIMIT: u32 = 4;
+pub(crate) const CATALOG_FAILURE_LIMIT: u32 = 4;
 
 /// Tracks consecutive failures per fallback catalog so a broken catalog is
 /// dropped from the rest of a scan instead of slowing every album down.
-struct CatalogHealth {
+pub(crate) struct CatalogHealth {
     failures: std::collections::HashMap<&'static str, u32>,
     newly_disabled: Vec<&'static str>,
 }
 
 impl CatalogHealth {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             failures: std::collections::HashMap::new(),
             newly_disabled: Vec::new(),
         }
     }
 
-    fn allows(&self, catalog: &'static str) -> bool {
+    pub(crate) fn allows(&self, catalog: &'static str) -> bool {
         self.failures.get(catalog).copied().unwrap_or(0) < CATALOG_FAILURE_LIMIT
     }
 
-    fn record(&mut self, catalog: &'static str, ok: bool) {
+    pub(crate) fn record(&mut self, catalog: &'static str, ok: bool) {
         if ok {
             self.failures.remove(catalog);
             return;
@@ -2233,7 +2233,7 @@ impl CatalogHealth {
         }
     }
 
-    fn take_newly_disabled(&mut self) -> Vec<&'static str> {
+    pub(crate) fn take_newly_disabled(&mut self) -> Vec<&'static str> {
         std::mem::take(&mut self.newly_disabled)
     }
 }
