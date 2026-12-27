@@ -373,7 +373,11 @@ dialog (X or Esc) minimizes it to a floating pill above the player bar so the
 scan keeps running while you listen. When it finishes, the dialog switches to
 the **Results** list of missing tracks grouped by album (each row has a
 one-click YouTube search) with a summary line, and **View scan log** toggles
-back to the per-album lookup table.
+back to the per-album lookup table. The results header has **Export** chips
+for **CSV** (spreadsheet with album, artist, track, detail, catalog, search
+query and YouTube search URL), **TXT** (grouped list plus a plain
+`Artist - Title` search list for download tools), **HTML** (a styled report
+that prints/saves as PDF from the browser) and **JSON**.
 
 Catalogs that need a paid account are marked in Settings with an amber
 **Paid account required** badge and a note under the field, visible even when

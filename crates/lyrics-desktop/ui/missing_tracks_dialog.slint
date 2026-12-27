@@ -1,5 +1,5 @@
 import { Theme } from "theme.slint";
-import { IconButton } from "components.slint";
+import { IconButton, TooltipHost } from "components.slint";
 import { ListView } from "std-widgets.slint";
 import { ActionListRow } from "action_list_dialog.slint";
 
@@ -22,6 +22,46 @@ export struct MissingTracksStats {
     missing: int,
     not-found: int,
     errors: int,
+}
+
+// Small pill button used for the export format chips in the results header.
+component ExportChip inherits Rectangle {
+    in property <string> label;
+    in property <string> tooltip;
+    callback clicked();
+
+    width: 42px;
+    height: 22px;
+    border-radius: 11px;
+    background: chip_ta.has-hover ? Theme.bg-hover : transparent;
+    border-width: 1px;
+    border-color: Theme.stroke-soft;
+
+    chip_ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { TooltipHost.hide(); root.clicked(); }
+        changed has-hover => {
+            if (self.has-hover && root.tooltip != "") {
+                TooltipHost.show(
+                    root.tooltip,
+                    self.absolute-position.x + self.width / 2,
+                    self.absolute-position.y,
+                    true
+                );
+            } else {
+                TooltipHost.hide();
+            }
+        }
+    }
+
+    Text {
+        text: root.label;
+        color: Theme.accent-violet;
+        font-size: 10px;
+        font-weight: 700;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
 }
 
 // Album-completeness scan: live catalog progress (one album per row of the
@@ -55,6 +95,7 @@ export component MissingTracksDialog inherits Rectangle {
     callback close();
     callback next-edition();
     callback search-row(int);
+    callback export-missing(string);
 
     // While a scan runs the table shows the live catalog lookup; once it
     // finishes the missing-track results show first and the scan log stays one
@@ -366,6 +407,37 @@ export component MissingTracksDialog inherits Rectangle {
                     HorizontalLayout {
                         spacing: 10px;
                         alignment: end;
+                        if !root.showing-log && root.rows.length > 0: HorizontalLayout {
+                            spacing: 4px;
+                            alignment: center;
+                            Text {
+                                text: "Export:";
+                                color: Theme.text-dim;
+                                font-size: 10px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                            ExportChip {
+                                label: "CSV";
+                                tooltip: "Export missing list as CSV (spreadsheet)";
+                                clicked => { root.export-missing("csv"); }
+                            }
+                            ExportChip {
+                                label: "TXT";
+                                tooltip: "Export missing list as a text list";
+                                clicked => { root.export-missing("txt"); }
+                            }
+                            ExportChip {
+                                label: "HTML";
+                                tooltip: "Export as a printable HTML report (save as PDF from the browser)";
+                                clicked => { root.export-missing("html"); }
+                            }
+                            ExportChip {
+                                label: "JSON";
+                                tooltip: "Export missing list as JSON";
+                                clicked => { root.export-missing("json"); }
+                            }
+                        }
                         if root.scan-mode && !root.is-running: Rectangle {
                             width: 104px;
                             height: 22px;

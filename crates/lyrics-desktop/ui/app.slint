@@ -1140,6 +1140,7 @@ export component MainWindow inherits Window {
     callback missing-tracks-close();
     callback missing-tracks-next-edition();
     callback missing-tracks-search-row(int);
+    callback missing-tracks-export(string);
 
     // The finished scan pill is informational, so it fades away on its own.
     changed missing-tracks-finished => {
@@ -2297,6 +2298,7 @@ export component MainWindow inherits Window {
         close => { root.missing-tracks-close(); }
         next-edition => { root.missing-tracks-next-edition(); }
         search-row(idx) => { root.missing-tracks-search-row(idx); }
+        export-missing(format) => { root.missing-tracks-export(format); }
     }
 
     if root.playlist-import-open: ActionListDialog {

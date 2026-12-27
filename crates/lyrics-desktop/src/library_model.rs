@@ -185,6 +185,21 @@ pub(crate) struct AppState {
     pub(crate) missing_tracks_editions: Vec<lyrics_core::MusicBrainzReleaseSummary>,
     pub(crate) missing_tracks_edition_index: usize,
     pub(crate) missing_tracks_album: Option<String>,
+    /// Missing tracks from the latest scan or single-album lookup, kept so
+    /// the dialog can export them as CSV / TXT / HTML / JSON.
+    pub(crate) missing_tracks_entries: Vec<MissingTrackEntry>,
+}
+
+/// One missing track captured for export (CSV / TXT / HTML / JSON).
+#[derive(Debug, Clone)]
+pub(crate) struct MissingTrackEntry {
+    pub(crate) album: String,
+    pub(crate) album_artist: String,
+    pub(crate) title: String,
+    pub(crate) display_title: String,
+    pub(crate) detail: String,
+    pub(crate) catalog: String,
+    pub(crate) search_query: String,
 }
 
 /// One Genre/Year/Decade browse group: display name, counts, and the
@@ -236,6 +251,7 @@ impl AppState {
             missing_tracks_editions: Vec::new(),
             missing_tracks_edition_index: 0,
             missing_tracks_album: None,
+            missing_tracks_entries: Vec::new(),
         }
     }
 
@@ -2561,6 +2577,7 @@ struct AlbumMissingResult {
     subtitle: String,
     rows: Vec<crate::ActionListRow>,
     row_queries: Vec<String>,
+    entries: Vec<MissingTrackEntry>,
     missing_count: usize,
     source: &'static str,
     candidates: Vec<lyrics_core::MusicBrainzReleaseSummary>,
@@ -2628,6 +2645,21 @@ fn album_missing_result(
     candidate_index: usize,
 ) -> AlbumMissingResult {
     let (rows, row_queries, missing_count) = missing_tracks_rows(release, locals);
+    let source = lyrics_core::release_source_label(release);
+    let entries = lyrics_core::missing_release_tracks(release, locals)
+        .into_iter()
+        .map(|track| MissingTrackEntry {
+            album: album.to_string(),
+            album_artist: release.summary.artist.clone(),
+            title: track.title.clone(),
+            display_title: track.display_title(),
+            detail: track.display_detail(),
+            catalog: source.to_string(),
+            search_query: format!("{} {}", track.title, track.artist)
+                .trim()
+                .to_string(),
+        })
+        .collect();
     let subtitle = format!(
         "{} · {} local track(s) · {} missing of {} on the release",
         release.summary.display_text(),
@@ -2640,8 +2672,9 @@ fn album_missing_result(
         subtitle,
         rows,
         row_queries,
+        entries,
         missing_count,
-        source: lyrics_core::release_source_label(release),
+        source,
         candidates,
         candidate_index,
     }
@@ -2666,6 +2699,7 @@ fn publish_album_missing_result(
         guard.missing_tracks_editions = result.candidates;
         guard.missing_tracks_edition_index = result.candidate_index;
         guard.missing_tracks_album = Some(result.album.clone());
+        guard.missing_tracks_entries = result.entries;
     }
     w.set_missing_tracks_title(format!("Missing tracks — {}", result.album).into());
     w.set_missing_tracks_subtitle(result.subtitle.into());
@@ -2716,6 +2750,212 @@ fn publish_album_missing_result(
         }
         .into(),
     );
+}
+
+/// UTC calendar date (`YYYY-MM-DD`) for export filenames and report headers.
+fn current_date_string() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { year + 1 } else { year };
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+fn youtube_search_url(query: &str) -> String {
+    format!(
+        "https://www.youtube.com/results?search_query={}",
+        percent_encode_query(query.trim())
+    )
+}
+
+fn csv_escape(field: &str) -> String {
+    if field.contains(',') || field.contains('"') || field.contains('\n') || field.contains('\r') {
+        format!("\"{}\"", field.replace('"', "\"\""))
+    } else {
+        field.to_string()
+    }
+}
+
+fn html_escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn missing_tracks_csv(entries: &[MissingTrackEntry]) -> String {
+    let mut out = String::from(
+        "Album,Album Artist,Track,Title,Detail,Catalog,Search Query,YouTube Search URL\n",
+    );
+    for entry in entries {
+        out.push_str(&format!(
+            "{},{},{},{},{},{},{},{}\n",
+            csv_escape(&entry.album),
+            csv_escape(&entry.album_artist),
+            csv_escape(&entry.display_title),
+            csv_escape(&entry.title),
+            csv_escape(&entry.detail),
+            csv_escape(&entry.catalog),
+            csv_escape(&entry.search_query),
+            csv_escape(&youtube_search_url(&entry.search_query)),
+        ));
+    }
+    out
+}
+
+fn missing_tracks_txt(entries: &[MissingTrackEntry], date: &str) -> String {
+    let mut out = String::new();
+    out.push_str("Missing tracks\n");
+    out.push_str(&format!("Exported: {date} {} UTC\n", current_timestamp()));
+    let albums = missing_tracks_album_count(entries);
+    out.push_str(&format!(
+        "{albums} album(s) · {} missing song(s)\n",
+        entries.len()
+    ));
+    let mut current_album: Option<(&str, &str)> = None;
+    for entry in entries {
+        let key = (entry.album.as_str(), entry.album_artist.as_str());
+        if current_album != Some(key) {
+            current_album = Some(key);
+            let count = entries
+                .iter()
+                .filter(|e| e.album == entry.album && e.album_artist == entry.album_artist)
+                .count();
+            out.push_str(&format!(
+                "\n{} — {} ({} missing, {})\n",
+                entry.album, entry.album_artist, count, entry.catalog
+            ));
+        }
+        out.push_str(&format!(
+            "  {} — {}\n    {}\n",
+            entry.display_title,
+            entry.detail,
+            youtube_search_url(&entry.search_query)
+        ));
+    }
+    out.push_str("\nSearch list (Artist - Title)\n");
+    for entry in entries {
+        out.push_str(&format!(
+            "{} - {}\n",
+            entry.album_artist.trim(),
+            entry.title.trim()
+        ));
+    }
+    out
+}
+
+fn missing_tracks_html(entries: &[MissingTrackEntry], date: &str) -> String {
+    let albums = missing_tracks_album_count(entries);
+    let mut rows = String::new();
+    for entry in entries {
+        let url = youtube_search_url(&entry.search_query);
+        rows.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td><a href=\"{}\" target=\"_blank\" rel=\"noopener\">Search ↗</a></td></tr>\n",
+            html_escape(&entry.album),
+            html_escape(&entry.album_artist),
+            html_escape(&entry.display_title),
+            html_escape(&entry.detail),
+            html_escape(&entry.catalog),
+            html_escape(&url),
+        ));
+    }
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Missing tracks — {date}</title>
+<style>
+  :root {{ color-scheme: light dark; }}
+  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; margin: 32px auto; max-width: 1100px; padding: 0 20px; color: #1f2430; background: #ffffff; }}
+  h1 {{ font-size: 22px; margin: 0 0 4px; }}
+  .meta {{ color: #5b6475; font-size: 13px; margin-bottom: 20px; }}
+  table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
+  th {{ text-align: left; padding: 8px 10px; border-bottom: 2px solid #d7dbe4; font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase; color: #5b6475; }}
+  td {{ padding: 7px 10px; border-bottom: 1px solid #e6e9f0; vertical-align: top; }}
+  tr:nth-child(even) td {{ background: #f7f8fb; }}
+  a {{ color: #6d4aff; text-decoration: none; font-weight: 600; }}
+  @media print {{
+    body {{ margin: 0; max-width: none; }}
+    a {{ color: inherit; }}
+    tr {{ break-inside: avoid; }}
+  }}
+</style>
+</head>
+<body>
+<h1>Missing tracks</h1>
+<div class="meta">Exported {date} {time} UTC · {albums} album(s) · {total} missing song(s)</div>
+<table>
+<thead><tr><th>Album</th><th>Artist</th><th>Track</th><th>Detail</th><th>Catalog</th><th>Search</th></tr></thead>
+<tbody>
+{rows}</tbody>
+</table>
+</body>
+</html>
+"#,
+        date = html_escape(date),
+        time = current_timestamp(),
+        albums = albums,
+        total = entries.len(),
+        rows = rows,
+    )
+}
+
+fn missing_tracks_json(entries: &[MissingTrackEntry], date: &str) -> String {
+    let tracks: Vec<serde_json::Value> = entries
+        .iter()
+        .map(|entry| {
+            serde_json::json!({
+                "album": entry.album,
+                "album_artist": entry.album_artist,
+                "title": entry.title,
+                "track": entry.display_title,
+                "detail": entry.detail,
+                "catalog": entry.catalog,
+                "search_query": entry.search_query,
+                "youtube_url": youtube_search_url(&entry.search_query),
+            })
+        })
+        .collect();
+    let payload = serde_json::json!({
+        "exported_at": format!("{date} {} UTC", current_timestamp()),
+        "albums": missing_tracks_album_count(entries),
+        "total_missing": entries.len(),
+        "tracks": tracks,
+    });
+    serde_json::to_string_pretty(&payload).unwrap_or_default()
+}
+
+fn missing_tracks_album_count(entries: &[MissingTrackEntry]) -> usize {
+    let mut seen: Vec<(&str, &str)> = Vec::new();
+    for entry in entries {
+        let key = (entry.album.as_str(), entry.album_artist.as_str());
+        if !seen.contains(&key) {
+            seen.push(key);
+        }
+    }
+    seen.len()
 }
 
 fn percent_encode_query(text: &str) -> String {
@@ -3114,6 +3354,7 @@ pub(crate) fn wire_album_and_artist_views(
                 guard.missing_tracks_editions.clear();
                 guard.missing_tracks_edition_index = 0;
                 guard.missing_tracks_album = None;
+                guard.missing_tracks_entries.clear();
             }
             w.set_missing_tracks_open(false);
             w.set_missing_tracks_finished(false);
@@ -3175,6 +3416,7 @@ pub(crate) fn wire_album_and_artist_views(
                 guard.missing_tracks_editions.clear();
                 guard.missing_tracks_edition_index = 0;
                 guard.missing_tracks_album = None;
+                guard.missing_tracks_entries.clear();
             }
             let total = groups.len();
             let credentials = album_source_credentials();
@@ -3223,6 +3465,7 @@ pub(crate) fn wire_album_and_artist_views(
             std::thread::spawn(move || {
                 let mut rows: Vec<crate::ActionListRow> = Vec::new();
                 let mut row_queries: Vec<String> = Vec::new();
+                let mut entries: Vec<MissingTrackEntry> = Vec::new();
                 let mut logs: Vec<crate::MissingTracksLogEntry> = Vec::new();
                 let mut albums_with_missing = 0usize;
                 let mut albums_checked = 0usize;
@@ -3498,15 +3741,23 @@ pub(crate) fn wire_album_and_artist_views(
                         });
                         row_queries.push(String::new());
                         for track in &missing {
+                            let query = format!("{} {}", track.title, track.artist)
+                                .trim()
+                                .to_string();
                             rows.push(crate::ActionListRow {
                                 title: format!("    {}", track.display_title()).into(),
                                 subtitle: format!("    {}", track.display_detail()).into(),
                             });
-                            row_queries.push(
-                                format!("{} {}", track.title, track.artist)
-                                    .trim()
-                                    .to_string(),
-                            );
+                            entries.push(MissingTrackEntry {
+                                album: album.clone(),
+                                album_artist: artist.clone(),
+                                title: track.title.clone(),
+                                display_title: track.display_title(),
+                                detail: track.display_detail(),
+                                catalog: source.to_string(),
+                                search_query: query.clone(),
+                            });
+                            row_queries.push(query);
                         }
                     }
                     push_skipped_catalogs(&mut logs, &mut catalog_health);
@@ -3539,6 +3790,7 @@ pub(crate) fn wire_album_and_artist_views(
                 if let Ok(mut guard) = state_bg.lock() {
                     guard.missing_tracks_cancel = None;
                     guard.missing_tracks_paused = None;
+                    guard.missing_tracks_entries = entries;
                 }
                 let checked = albums_checked;
                 let total_done = if stopped { checked } else { total };
@@ -3653,6 +3905,76 @@ pub(crate) fn wire_album_and_artist_views(
                     if let Some(w) = weak.upgrade() {
                         w.set_missing_tracks_paused(!was_paused);
                     }
+                }
+            }
+        });
+    }
+    {
+        // Export the missing-track list (whole-library scan or single album)
+        // as CSV, TXT, HTML (printable to PDF) or JSON.
+        let weak = window.as_weak();
+        let state = Arc::clone(app_state);
+        window.on_missing_tracks_export(move |format| {
+            let Some(w) = weak.upgrade() else { return };
+            let entries = state
+                .lock()
+                .map(|guard| guard.missing_tracks_entries.clone())
+                .unwrap_or_default();
+            if entries.is_empty() {
+                w.set_lyrics_action_is_busy(false);
+                w.set_lyrics_action_is_error(true);
+                w.set_lyrics_action_sticky(true);
+                w.set_lyrics_action_status("No missing tracks to export.".into());
+                return;
+            }
+            let format = format.to_string();
+            let (filter_name, extension) = match format.as_str() {
+                "txt" => ("Text list", "txt"),
+                "html" => ("HTML report", "html"),
+                "json" => ("JSON data", "json"),
+                _ => ("CSV spreadsheet", "csv"),
+            };
+            let date = current_date_string();
+            let default_name = format!("missing-tracks-{date}.{extension}");
+            let Some(destination) = rfd::FileDialog::new()
+                .set_title("Export missing tracks")
+                .set_file_name(&default_name)
+                .add_filter(filter_name, &[extension])
+                .save_file()
+            else {
+                return;
+            };
+            let content = match format.as_str() {
+                "txt" => missing_tracks_txt(&entries, &date),
+                "html" => missing_tracks_html(&entries, &date),
+                "json" => missing_tracks_json(&entries, &date),
+                _ => missing_tracks_csv(&entries),
+            };
+            match std::fs::write(&destination, content) {
+                Ok(()) => {
+                    crate::applog_info!(
+                        "Exported {} missing track(s) to {}",
+                        entries.len(),
+                        destination.display()
+                    );
+                    w.set_lyrics_action_is_busy(false);
+                    w.set_lyrics_action_is_error(false);
+                    w.set_lyrics_action_sticky(false);
+                    w.set_lyrics_action_status(
+                        format!(
+                            "Exported {} missing track(s) to {}",
+                            entries.len(),
+                            destination.display()
+                        )
+                        .into(),
+                    );
+                }
+                Err(error) => {
+                    crate::applog_error!("Could not export missing tracks: {error}");
+                    w.set_lyrics_action_is_busy(false);
+                    w.set_lyrics_action_is_error(true);
+                    w.set_lyrics_action_sticky(true);
+                    w.set_lyrics_action_status(format!("Export failed: {error}").into());
                 }
             }
         });
@@ -4495,5 +4817,99 @@ pub(crate) mod tests {
         assert_eq!(health.take_newly_disabled(), vec!["JioSaavn"]);
         assert!(health.take_newly_disabled().is_empty());
         assert!(health.allows("Deezer"));
+    }
+
+    fn sample_missing_entries() -> Vec<MissingTrackEntry> {
+        vec![
+            MissingTrackEntry {
+                album: "After Hours".into(),
+                album_artist: "The Weeknd".into(),
+                title: "Alone Again".into(),
+                display_title: "01 · Alone Again".into(),
+                detail: "Disc 1 · 4:12 · The Weeknd".into(),
+                catalog: "Deezer".into(),
+                search_query: "Alone Again The Weeknd".into(),
+            },
+            MissingTrackEntry {
+                album: "After Hours".into(),
+                album_artist: "The Weeknd".into(),
+                title: "Too, \"Late\"".into(),
+                display_title: "02 · Too, \"Late\"".into(),
+                detail: "Disc 1 · 3:59 · The Weeknd".into(),
+                catalog: "Deezer".into(),
+                search_query: "Too, \"Late\" The Weeknd".into(),
+            },
+            MissingTrackEntry {
+                album: "Discovery".into(),
+                album_artist: "Daft Punk".into(),
+                title: "One More Time".into(),
+                display_title: "01 · One More Time".into(),
+                detail: "Disc 1 · 5:20 · Daft Punk".into(),
+                catalog: "MusicBrainz".into(),
+                search_query: "One More Time Daft Punk".into(),
+            },
+        ]
+    }
+
+    #[test]
+    fn missing_tracks_csv_escapes_fields_and_includes_search_url() {
+        let csv = missing_tracks_csv(&sample_missing_entries());
+        let mut lines = csv.lines();
+        assert_eq!(
+            lines.next(),
+            Some("Album,Album Artist,Track,Title,Detail,Catalog,Search Query,YouTube Search URL")
+        );
+        let first = lines.next().unwrap();
+        assert!(first.starts_with("After Hours,The Weeknd,01 · Alone Again,Alone Again,"));
+        assert!(
+            first.ends_with("https://www.youtube.com/results?search_query=Alone+Again+The+Weeknd")
+        );
+        let second = lines.next().unwrap();
+        assert!(second.contains("\"02 · Too, \"\"Late\"\"\""));
+        assert!(second.contains("\"Too, \"\"Late\"\" The Weeknd\""));
+        assert_eq!(lines.count(), 1);
+    }
+
+    #[test]
+    fn missing_tracks_txt_groups_albums_and_lists_search_terms() {
+        let txt = missing_tracks_txt(&sample_missing_entries(), "2026-12-26");
+        assert!(txt.starts_with("Missing tracks\nExported: 2026-12-26 "));
+        assert!(txt.contains("2 album(s) · 3 missing song(s)"));
+        assert!(txt.contains("\nAfter Hours — The Weeknd (2 missing, Deezer)\n"));
+        assert!(txt.contains("\nDiscovery — Daft Punk (1 missing, MusicBrainz)\n"));
+        assert!(
+            txt.contains("https://www.youtube.com/results?search_query=One+More+Time+Daft+Punk")
+        );
+        assert!(txt.contains("\nSearch list (Artist - Title)\n"));
+        assert!(txt.contains("The Weeknd - Alone Again\n"));
+        assert!(txt.contains("Daft Punk - One More Time\n"));
+    }
+
+    #[test]
+    fn missing_tracks_html_escapes_markup_and_links_search() {
+        let html = missing_tracks_html(&sample_missing_entries(), "2026-12-26");
+        assert!(html.contains("<title>Missing tracks — 2026-12-26</title>"));
+        assert!(html.contains("2 album(s) · 3 missing song(s)"));
+        assert!(html.contains("02 · Too, &quot;Late&quot;"));
+        assert!(html.contains(
+            "href=\"https://www.youtube.com/results?search_query=One+More+Time+Daft+Punk\""
+        ));
+        assert!(!html.contains("Too, \"Late\""));
+    }
+
+    #[test]
+    fn missing_tracks_json_has_tracks_and_urls() {
+        let json = missing_tracks_json(&sample_missing_entries(), "2026-12-26");
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(value["albums"], 2);
+        assert_eq!(value["total_missing"], 3);
+        let tracks = value["tracks"].as_array().unwrap();
+        assert_eq!(tracks.len(), 3);
+        assert_eq!(tracks[0]["title"], "Alone Again");
+        assert_eq!(tracks[0]["catalog"], "Deezer");
+        assert_eq!(
+            tracks[2]["youtube_url"],
+            "https://www.youtube.com/results?search_query=One+More+Time+Daft+Punk"
+        );
     }
 }
