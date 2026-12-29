@@ -527,7 +527,6 @@ Licensed under the [Creative Commons Attribution-NonCommercial 4.0 International
 
 See [LICENSE](LICENSE) for the full text.
 
-
 ---
 
 <div align="center">
