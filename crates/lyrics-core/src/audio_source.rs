@@ -277,6 +277,12 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct LiveLevel(Arc<AtomicU32>);
 
+impl Default for LiveLevel {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl LiveLevel {
     pub fn new() -> Self {
         Self(Arc::new(AtomicU32::new(0u32)))
@@ -637,7 +643,7 @@ mod tests {
     #[test]
     fn decodes_a_real_m4a_file() {
         let Ok(path) = std::env::var("LYRICS_TEST_M4A") else {
-            crate::applog_warn!("skipping: set LYRICS_TEST_M4A=<file.m4a> to run");
+            eprintln!("skipping: set LYRICS_TEST_M4A=<file.m4a> to run");
             return;
         };
         let path = Path::new(&path);

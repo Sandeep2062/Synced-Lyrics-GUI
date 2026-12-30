@@ -302,14 +302,14 @@ their `_Duplicates` destinations) and only moves files on confirm.
 
 **Library tag export:** *Export Tags…* in the Tracks toolbar writes every
 track's full tag set to a CSV or JSON file (chosen by the save dialog's
-extension); `synced-lyrics-cli export-tags [--json] [--export <path>]`
+extension); `synced-lyrics-cli export-tags [--json] [--format csv|json] [--export <path>]`
 does the same headless.
 
 **Undo Tags:** every batch save, Filename → Tags conversion, AcoustID
 apply, and embedded-lyrics removal first snapshots the affected files'
 tags + covers (last 10 kept in the data dir's `tag-undo/`). *Undo Tags*
 (Tracks toolbar, or `synced-lyrics-cli undo-tags`) restores the newest
-snapshot. Batch renames are not covered — filenames don't move back.
+snapshot. Renames have their own undo (`undo-rename` / Restore Center).
 
 **Batch AcoustID identification:** multi-select tracks (Ctrl/Cmd+click),
 then *Identify (AcoustID)…* on the Tracks toolbar fingerprints each file
@@ -319,7 +319,9 @@ is cached in the library database, which powers two more views: Health
 flags confident fingerprint/tag disagreements as wrong-song issues, and
 the duplicates cleanup also groups *same audio by fingerprint* (not just
 same artist+title) — keepers are the largest files, extras move to
-`_Duplicates` like the title groups.
+`_Duplicates` like the title groups. Headless: `synced-lyrics-cli identify
+--acoustid <file|dir...>` previews matches and `--apply` writes them with
+a snapshot.
 
 **Fingerprint without a key:** right-click a track (or a multi-selection)
 → *Fingerprint (fpcalc, no key)…* caches fingerprints locally without any
@@ -333,11 +335,14 @@ Debian/Ubuntu, `chromaprint` on macOS Homebrew.
 every selected track up by its current title/artist/album, previews the
 matches (flagging tag changes), and applies on confirm — handy for
 untagged or mistagged files. No API key needed (rate-limited to ~1
-request/second by design).
+request/second by design). Headless: `synced-lyrics-cli autotag
+<file|dir...> [--apply]`.
 
 **Undo Rename:** batch and single renames record their `(old, new)` pairs;
 *Undo Rename* (Tracks toolbar) moves files and their `.lrc` companions
-back, refusing collisions.
+back, refusing collisions. Headless: `synced-lyrics-cli filename-tags
+<file|dir...> [--apply]`, `rename <file|dir...> --template '…' [--apply]`,
+and `undo-rename`.
 
 **Discogs covers:** the tag editor's *Fetch cover from Discogs…* fills
 cover art (and parsed artist/album/year) from Discogs — add a free token
@@ -377,7 +382,9 @@ back to the per-album lookup table. The results header has **Export** chips
 for **CSV** (spreadsheet with album, artist, track, detail, catalog, search
 query and YouTube search URL), **TXT** (grouped list plus a plain
 `Artist - Title` search list for download tools), **HTML** (a styled report
-that prints/saves as PDF from the browser) and **JSON**.
+that prints/saves as PDF from the browser) and **JSON**. Headless:
+`synced-lyrics-cli missing-tracks [dir…] [--album/--artist/--query]
+[--export report.html --format csv|txt|html|json]`.
 
 Catalogs that need a paid account are marked in Settings with an amber
 **Paid account required** badge and a note under the field, visible even when
@@ -410,7 +417,9 @@ dimensions). *Use cover* stages the pick into the editor — Save embeds
 it. *Shrink oversized cover* downscales an embedded image larger than
 1000px in place (snapshot first). Headless:
 `synced-lyrics-cli covers <file>` lists candidates, `covers apply <file>
-<n>` embeds one, `covers optimize <files…>` shrinks oversized covers.
+<n>` embeds one, `covers optimize <files…>` shrinks oversized covers, and
+`covers fetch [dir|file…] [--all] [--dry-run]` fills missing album covers
+across the configured/keyless cover sources.
 
 **Match album to a MusicBrainz release…** (tag editor, album batch
 mode) searches releases for the album, takes the best release, and
@@ -475,7 +484,8 @@ the library (artist/title/duration, version-aware), matched and
 unmatched/ambiguous entries are listed for review, and *Create
 playlist* adds only confident matches. Headless:
 `synced-lyrics-cli playlist import <file>` does the same, with fuzzy
-fallback for unresolved `.m3u` entries too.
+fallback for unresolved `.m3u` entries too; `playlist create-from <name>
+[find filters]` saves the current library filter as a playlist.
 
 **Insights & media-server report:** *Insights* (Tracks toolbar)
 summarizes play history — totals, streaks, top tracks/artists/albums/
@@ -608,27 +618,55 @@ synced-lyrics-cli tags "~/Music/01. Song.mp3"
 synced-lyrics-cli tags "~/Music/01. Song.mp3" --set track=1/12 --set album-artist="Nils Frahm"
 synced-lyrics-cli tags "~/Music/01. Song.mp3" --cover ~/cover.jpg   # or --remove-cover / --fetch-cover
 synced-lyrics-cli tags "~/Music/01. Song.mp3" --rename-template '{track} - {title}'
+# Batch tag edits (dirs/globs), lyrics tag moves, lookups, snapshots
+synced-lyrics-cli tags ~/Music/Album --set genre=Rock
+synced-lyrics-cli tags ~/Music/Album --remove-embedded-lyrics
+synced-lyrics-cli tags ~/Music/Album --musicbrainz --dry-run
+synced-lyrics-cli tags ~/Music/Album --acoustid --apply
+synced-lyrics-cli undo-tags
+synced-lyrics-cli export-tags --format json --export ~/tags.json
+
+# Batch identification / tagging / renaming (preview, then --apply)
+synced-lyrics-cli identify --acoustid ~/Music/Album
+synced-lyrics-cli identify --acoustid --apply ~/Music/Album
+synced-lyrics-cli autotag ~/Music/Album --apply
+synced-lyrics-cli filename-tags ~/Music/Album --apply
+synced-lyrics-cli rename ~/Music/Album --template '{track} - {title}' --apply
+synced-lyrics-cli undo-rename
 
 # Health audit without the GUI; --apply fixes safe issues in place
 # (timing offsets rewritten locally, missing/wrong-song re-downloaded)
 synced-lyrics-cli health ~/Music
 synced-lyrics-cli health --apply --dry-run ~/Music
 synced-lyrics-cli health --apply --offset-only ~/Music
+synced-lyrics-cli health --approve "~/Music/Artist/Album/01. Song.flac"
 
-# Print a track's current lyrics (sidecar or embedded tags)
+# Print a track's current lyrics (sidecar or embedded tags), optionally with translation
 synced-lyrics-cli show "~/Music/Artist/Album/01. Song.flac"
+synced-lyrics-cli show "~/Music/Artist/Album/01. Song.flac" --lang es
 
 # One file: fetch best lyrics, or apply a specific provider candidate
 synced-lyrics-cli fetch "~/Music/Artist/Album/01. Song.flac" --dry-run
 synced-lyrics-cli fetch "~/Music/Artist/Album/01. Song.flac"
 synced-lyrics-cli apply "~/Music/Artist/Album/01. Song.flac" --provider lrcmux --rank 1
 
-# Favorites, deleting lyrics, writing your own lyrics, timing shifts
+# Favorites, ratings, deleting lyrics, writing your own lyrics, timing shifts
 synced-lyrics-cli favorite "~/Music/Artist/Album/01. Song.flac"
 synced-lyrics-cli favorite --unset "~/Music/Artist/Album/01. Song.flac"
+synced-lyrics-cli rating "~/Music/Artist/Album/01. Song.flac" 5
 synced-lyrics-cli delete-lyrics --dry-run "~/Music/Artist/Album/01. Song.flac"
 synced-lyrics-cli write "~/Music/Artist/Album/01. Song.flac" --lyrics-file ~/my-lyrics.lrc
 synced-lyrics-cli offset "~/Music/Artist/Album/01. Song.flac" -250
+synced-lyrics-cli offset "~/Music/Artist/Album/01. Song.flac" -250 --rewrite
+
+# Auto-translate lyrics (one file or a folder/album; MyMemory free API)
+synced-lyrics-cli translate "~/Music/Artist/Album/01. Song.flac" --lang es
+synced-lyrics-cli translate ~/Music/Album --lang es --json
+
+# Terminal playback with synced lyric lines (queue/shuffle/repeat/volume/speed)
+synced-lyrics-cli play "~/Music/Artist/Album/01. Song.flac" --lyrics
+synced-lyrics-cli play --playlist favourites --shuffle --repeat all --volume 0.8
+synced-lyrics-cli play --queue --duration 30 --no-record-play
 
 # Library folders + settings without opening the GUI
 synced-lyrics-cli directories list
@@ -638,16 +676,21 @@ synced-lyrics-cli settings show
 synced-lyrics-cli settings get prefer_word_sync
 synced-lyrics-cli settings set lrclib.enabled false
 synced-lyrics-cli settings set musixmatch_api_key -          # reads stdin
+synced-lyrics-cli settings set lastfm_api_key -              # catalog keys too
+synced-lyrics-cli settings verify                           # live-check configured keys
+synced-lyrics-cli cache stats                               # covers/waveforms/lyrics cache
+synced-lyrics-cli cache clean --dry-run
 
 # Logs tail / export, and update check
 synced-lyrics-cli logs --lines 100
 synced-lyrics-cli logs --export ~/logs-export.txt
 synced-lyrics-cli update
 
-# Playlists (M3U import/export), manual queue, duplicates, lyrics bundle
+# Playlists (M3U import/export, save a find filter), manual queue, duplicates, lyrics bundle
 synced-lyrics-cli playlist import ~/playlists/favs.m3u
 synced-lyrics-cli playlist export favourites ~/favs.m3u
 synced-lyrics-cli playlist show favourites
+synced-lyrics-cli playlist create-from "Road Trip" --status synced --genre rock --min-rating 4
 synced-lyrics-cli queue add "~/Music/Artist/Album/01. Song.flac"
 synced-lyrics-cli queue list
 synced-lyrics-cli duplicates            # list groups (keeper marked)
@@ -655,10 +698,14 @@ synced-lyrics-cli duplicates --apply   # move extras into _Duplicates/
 synced-lyrics-cli bundle export ~/lyrics-bundle.tar
 synced-lyrics-cli bundle import ~/lyrics-bundle.tar --dest ~/Music
 
-# Per-folder coverage + richer find filters/sorts
+# Per-folder coverage + richer find filters/sorts (fuzzy text, ratings, playlists)
 synced-lyrics-cli status --by-folder /mnt/data/Music
 synced-lyrics-cli find --genre rock --year 1990s --sort plays --desc
 synced-lyrics-cli find --status word-synced --min-bitrate 1000
+synced-lyrics-cli find --status rated --min-rating 4 --sort rating --desc
+synced-lyrics-cli find --album Anxiety --playlist favourites --json
+synced-lyrics-cli albums --no-cover
+synced-lyrics-cli artists
 
 # Measure loudness for ReplayGain playback (stores LUFS in the library DB)
 synced-lyrics-cli replaygain scan ~/Music
@@ -675,10 +722,11 @@ synced-lyrics-cli tag-health ~/Music --apply          # safe local fixes only
 synced-lyrics-cli history
 synced-lyrics-cli history restore 1
 
-# Cover candidates / shrink oversized embedded covers
+# Cover candidates / shrink oversized embedded covers / batch missing-cover fetch
 synced-lyrics-cli covers "~/Music/Artist/Album/01. Song.flac"
 synced-lyrics-cli covers apply "~/Music/Artist/Album/01. Song.flac" 1
 synced-lyrics-cli covers optimize "~/Music/Artist/Album/01. Song.flac"
+synced-lyrics-cli covers fetch ~/Music --album Anxiety --dry-run
 
 # Whole-album MusicBrainz release tagging (picker when ambiguous)
 synced-lyrics-cli release-tag ~/Music/Artist/Album/*.flac --dry-run
@@ -699,10 +747,19 @@ synced-lyrics-cli playlist import ~/Downloads/Playlist1.csv
 synced-lyrics-cli insights
 synced-lyrics-cli media-report --json ~/Music
 
+# Album completeness (missing tracks) + report export
+synced-lyrics-cli missing-tracks ~/Music --json
+synced-lyrics-cli missing-tracks --album Anxiety --export ~/missing.html --format html
+
 # Library database backup / restore
 synced-lyrics-cli backup ~/backups/
 synced-lyrics-cli restore ~/backups/library-1734000000.sqlite3 --yes
 ```
+
+The CLI covers every terminal-scriptable feature of the GUI. The remaining
+GUI-only surfaces are inherently interactive/desktop: the visual lyrics/tag
+editors, tray icon, mini-player, themes, folder watcher, OS media keys, and
+the in-app update installer (the CLI's `update` only checks for a release).
 
 Exit codes: `0` ok · `1` failures (downloads with errors, unreadable files,
 fatal errors) · `2` bad command line. Most commands accept `--json` for

@@ -4,7 +4,6 @@ slint::include_modules!();
 
 mod applog;
 mod art_loader;
-mod audio_source;
 pub(crate) use art_loader::*;
 mod library_model;
 pub(crate) use library_model::*;

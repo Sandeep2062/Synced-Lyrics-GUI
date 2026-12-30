@@ -1,5 +1,4 @@
 use crate::art_loader::{album_cover_image, track_cover_now, ArtLoader};
-use crate::audio_source;
 use crate::library_model::{
     detail_indices, format_time, note_track_played, open_database, same_audio_path, AppState,
     DetailSource,
@@ -7,6 +6,7 @@ use crate::library_model::{
 use crate::lyrics_sync::*;
 use crate::MainWindow;
 use lofty::prelude::AudioFile;
+use lyrics_core::audio_source;
 use lyrics_core::{
     find_active_line_index, find_active_word_index, AudioEngine, LrcLine, MutexExt, Track,
     WaveformStore,

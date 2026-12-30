@@ -12,6 +12,7 @@ image.workspace = true
 keyring.workspace = true
 lofty.workspace = true
 reqwest.workspace = true
+rodio.workspace = true
 rusqlite.workspace = true
 scraper.workspace = true
 serde.workspace = true

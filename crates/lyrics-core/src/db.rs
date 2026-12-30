@@ -865,6 +865,28 @@ impl LibraryDb {
         Ok(())
     }
 
+    /// Replace a track's genre/year exactly, including clearing them when
+    /// the edited tags no longer carry a value (unlike the COALESCE upsert
+    /// used by scans, which keeps prior metadata for partial rows).
+    pub fn set_track_genre_year(
+        &self,
+        audio_path: &str,
+        genre: Option<&str>,
+        year: Option<i32>,
+    ) -> Result<(), RepositoryError> {
+        self.connection.execute(
+            r#"
+            INSERT INTO track_metadata (audio_path, genre, year)
+            VALUES (?1, ?2, ?3)
+            ON CONFLICT(audio_path) DO UPDATE SET
+                genre = excluded.genre,
+                year = excluded.year
+            "#,
+            params![audio_path, genre, year],
+        )?;
+        Ok(())
+    }
+
     /// Convenience: upsert tracks and their scanner metadata together.
     pub fn upsert_scan(
         &self,

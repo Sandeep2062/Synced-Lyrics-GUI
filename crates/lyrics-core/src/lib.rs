@@ -1,6 +1,7 @@
 pub mod album_sources;
 pub mod art;
 pub mod audio;
+pub mod audio_source;
 pub mod autosync;
 pub mod bundle;
 pub mod config;
