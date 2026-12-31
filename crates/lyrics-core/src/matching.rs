@@ -528,9 +528,6 @@ pub fn score_duration(track_dur: Option<f64>, cand_dur: Option<f64>) -> (f64, bo
 /// match alone is not evidence that the lyrics belong to this track.
 pub const ARTIST_MATCH_FLOOR: f64 = 0.62;
 
-/// Tokens too common to prove anything about the artist ("the", "feat", …).
-const ARTIST_STOPWORD_LEN: usize = 4;
-
 /// Whether a candidate's artist plausibly names the same act as the track.
 ///
 /// A missing artist on either side is treated as "cannot disprove" instead of "no
@@ -544,15 +541,19 @@ pub fn artist_matches(track_artist: &str, candidate_artist: &str) -> bool {
     if left == right || left.contains(&right) || right.contains(&left) {
         return true;
     }
-    let shares_token = |a: &str, b: &str| {
-        a.split(' ')
-            .filter(|token| token.len() >= ARTIST_STOPWORD_LEN)
-            .any(|token| b.split(' ').any(|other| other == token))
-    };
-    if shares_token(&left, &right) || shares_token(&right, &left) {
-        return true;
+    let left_tokens: HashSet<&str> = left.split_whitespace().collect();
+    let right_tokens: HashSet<&str> = right.split_whitespace().collect();
+    let shared = left_tokens.intersection(&right_tokens).count();
+    if shared > 0 {
+        if shared == left_tokens.len() && shared == right_tokens.len() {
+            return true;
+        }
+        let union = left_tokens.union(&right_tokens).count();
+        if shared * 2 < union {
+            return false;
+        }
     }
-    similarity(track_artist, candidate_artist) >= ARTIST_MATCH_FLOOR
+    jaro_winkler(&left, &right).max(normalized_levenshtein(&left, &right)) >= ARTIST_MATCH_FLOOR
 }
 
 /// Comprehensive candidate scoring matching track metadata against candidate metadata.
@@ -837,6 +838,10 @@ mod tests {
             "Cold Hart",
             "Frank Carter & The Rattlesnakes"
         ));
+        assert!(!artist_matches("Cold Hart", "Pink, Willow Sage Hart"));
+        assert!(!artist_matches("Cold Hart", "Stone Cold"));
+        assert!(!artist_matches("Cold Hart", "Letters From The Cold"));
+        assert!(!artist_matches("Lil Peep", "Lil Tracy"));
 
         // Same act, different spelling/casing/spacing.
         assert!(artist_matches("Cold Hart", "coldhart"));

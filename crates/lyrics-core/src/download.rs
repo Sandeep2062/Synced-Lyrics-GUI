@@ -1295,16 +1295,14 @@ fn provider_rejection_summary(
         .collect()
 }
 
-/// Whether a candidate must never be written: time-synced lyrics that our own audit
-/// says belong to a different song or run past the end of the audio file.
+/// Whether a candidate must never be written: time-synced lyrics that our own
+/// audit would immediately classify as suspicious (wrong song, metadata/title
+/// mismatch, bad timing, offset, out-of-order lines, or too few timestamps).
 fn is_rejected_synced_lyrics(track: &Track, candidate: &Candidate) -> bool {
     let Some(ref synced) = candidate.synced else {
         return false;
     };
-    audit_lrc(synced, track.duration_seconds, &track.title, &[])
-        .issues
-        .iter()
-        .any(|issue| matches!(issue, LrcIssue::TooLong | LrcIssue::WrongSong))
+    audit_lrc(synced, track.duration_seconds, &track.title, &[]).is_suspicious()
 }
 
 fn score_existing_lyrics(track: &Track) -> Option<f64> {
@@ -1394,7 +1392,7 @@ mod tests {
                     artist: track.artist.clone(),
                     album: Some(track.album.clone()),
                     duration_seconds: track.duration_seconds,
-                    synced: Some("[00:01]retried".to_string()),
+                    synced: Some(valid_synced_lyrics("retried")),
                     plain: None,
                     provider: ProviderName::Lrclib,
                 }])
@@ -1441,6 +1439,10 @@ mod tests {
             lyrics_offset_ms: 0,
             audit_approved: false,
         }
+    }
+
+    fn valid_synced_lyrics(line: &str) -> String {
+        format!("[00:10.00]{line} 1\n[00:15.00]{line} 2\n[02:20.00]{line} 3")
     }
 
     #[test]
@@ -1553,7 +1555,7 @@ mod tests {
                     artist: "Artist".to_string(),
                     album: Some("Album".to_string()),
                     duration_seconds: Some(200.0),
-                    synced: Some("[00:01]synced".to_string()),
+                    synced: Some(valid_synced_lyrics("synced")),
                     plain: None,
                     provider: ProviderName::Lrclib,
                 }]),
@@ -1579,7 +1581,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_to_string(&target.lrc_path).unwrap(),
-            "[00:01]synced"
+            valid_synced_lyrics("synced")
         );
         assert!(events
             .borrow()
@@ -1840,7 +1842,7 @@ mod tests {
                     artist: "Artist".to_string(),
                     album: None,
                     duration_seconds: Some(150.0),
-                    synced: Some("[00:01]acoustic".to_string()),
+                    synced: Some(valid_synced_lyrics("acoustic")),
                     plain: None,
                     provider: ProviderName::Lrclib,
                 },
@@ -1849,7 +1851,7 @@ mod tests {
                     artist: "Artist".to_string(),
                     album: Some("Album".to_string()),
                     duration_seconds: Some(200.0),
-                    synced: Some("[00:01]exact match".to_string()),
+                    synced: Some(valid_synced_lyrics("exact match")),
                     plain: None,
                     provider: ProviderName::Lrclib,
                 },
@@ -1858,7 +1860,7 @@ mod tests {
                     artist: "Different Artist".to_string(),
                     album: None,
                     duration_seconds: Some(300.0),
-                    synced: Some("[00:01]wrong".to_string()),
+                    synced: Some(valid_synced_lyrics("wrong")),
                     plain: None,
                     provider: ProviderName::Lrclib,
                 },
@@ -1884,7 +1886,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_to_string(&target.lrc_path).unwrap(),
-            "[00:01]exact match"
+            valid_synced_lyrics("exact match")
         );
         let _ = std::fs::remove_file(target.lrc_path);
     }
@@ -1914,7 +1916,7 @@ mod tests {
                     artist: "Artist".to_string(),
                     album: None,
                     duration_seconds: Some(198.0),
-                    synced: Some("[00:01]synced text".to_string()),
+                    synced: Some(valid_synced_lyrics("synced text")),
                     plain: None,
                     provider: ProviderName::Netease,
                 }]),
@@ -1939,7 +1941,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_to_string(&target.lrc_path).unwrap(),
-            "[00:01]synced text"
+            valid_synced_lyrics("synced text")
         );
         let _ = std::fs::remove_file(target.lrc_path);
     }
@@ -1957,7 +1959,7 @@ mod tests {
                     artist: "Artist".to_string(),
                     album: None,
                     duration_seconds: Some(240.0),
-                    synced: Some("[00:01]remix".to_string()),
+                    synced: Some(valid_synced_lyrics("remix")),
                     plain: None,
                     provider: ProviderName::Megalobiz,
                 }]),
@@ -1969,7 +1971,7 @@ mod tests {
                     artist: "Artist".to_string(),
                     album: Some("Album".to_string()),
                     duration_seconds: Some(200.0),
-                    synced: Some("[00:01]best match".to_string()),
+                    synced: Some(valid_synced_lyrics("best match")),
                     plain: None,
                     provider: ProviderName::Musixmatch,
                 }]),
@@ -1994,7 +1996,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_to_string(&target.lrc_path).unwrap(),
-            "[00:01]best match"
+            valid_synced_lyrics("best match")
         );
         let _ = std::fs::remove_file(target.lrc_path);
     }
@@ -2133,10 +2135,7 @@ mod tests {
                     artist: "Artist".to_string(),
                     album: Some("Album".to_string()),
                     duration_seconds: Some(200.0),
-                    synced: Some(
-                        "[00:10.00]synced line 1\n[00:15.00]synced line 2\n[00:20.00]synced line 3"
-                            .to_string(),
-                    ),
+                    synced: Some(valid_synced_lyrics("synced line")),
                     plain: None,
                     provider: ProviderName::Lrclib,
                 }]),
@@ -2181,7 +2180,7 @@ mod tests {
                     artist: "Artist".to_string(),
                     album: Some("Album".to_string()),
                     duration_seconds: Some(200.0),
-                    synced: Some("[00:01]lyrics from working provider".to_string()),
+                    synced: Some(valid_synced_lyrics("lyrics from working provider")),
                     plain: None,
                     provider: ProviderName::Lrclib,
                 }]),
@@ -2273,7 +2272,7 @@ mod tests {
                     artist: "Artist".to_string(),
                     album: Some("Album".to_string()),
                     duration_seconds: Some(200.0),
-                    synced: Some("[00:14.00]Line one text\n[00:19.00]Line two text\n[00:24.00]Line three text".to_string()),
+                    synced: Some("[01:44.00]Line one text\n[01:49.00]Line two text\n[02:24.00]Line three text".to_string()),
                     plain: None,
                     provider: ProviderName::Megalobiz,
                 }]),
@@ -2285,7 +2284,7 @@ mod tests {
                     artist: "Artist".to_string(),
                     album: Some("Album".to_string()),
                     duration_seconds: Some(200.0),
-                    synced: Some("[00:10.00]Line one text\n[00:15.00]Line two text\n[00:20.00]Line three text".to_string()),
+                    synced: Some("[01:40.00]Line one text\n[01:45.00]Line two text\n[02:20.00]Line three text".to_string()),
                     plain: None,
                     provider: ProviderName::Lrclib,
                 }]),
@@ -2297,7 +2296,7 @@ mod tests {
                     artist: "Artist".to_string(),
                     album: Some("Album".to_string()),
                     duration_seconds: Some(200.0),
-                    synced: Some("[00:10.10]Line one text\n[00:15.10]Line two text\n[00:20.10]Line three text".to_string()),
+                    synced: Some("[01:40.10]Line one text\n[01:45.10]Line two text\n[02:20.10]Line three text".to_string()),
                     plain: None,
                     provider: ProviderName::Netease,
                 }]),
@@ -2439,7 +2438,7 @@ mod tests {
                     artist: "Artist".to_string(),
                     album: Some("Album".to_string()),
                     duration_seconds: Some(200.0),
-                    synced: Some("[00:10.00]synced line".to_string()),
+                    synced: Some(valid_synced_lyrics("synced line")),
                     plain: None,
                     provider: ProviderName::Lrclib,
                 }]),
@@ -2495,7 +2494,7 @@ mod tests {
                 artist: "Artist".to_string(),
                 album: Some("Album".to_string()),
                 duration_seconds: Some(200.0),
-                synced: Some("[00:10.00]new downloaded synced lyrics".to_string()),
+                synced: Some(valid_synced_lyrics("new downloaded synced lyrics")),
                 plain: None,
                 provider: ProviderName::Lrclib,
             }]),
@@ -2524,7 +2523,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read_to_string(&lrc_path).unwrap(),
-            "[00:10.00]new downloaded synced lyrics"
+            valid_synced_lyrics("new downloaded synced lyrics")
         );
 
         let _ = std::fs::remove_dir_all(root);
@@ -2566,7 +2565,7 @@ mod tests {
                     artist: "Artist".to_string(),
                     album: Some("Album".to_string()),
                     duration_seconds: Some(200.0),
-                    synced: Some("[00:10.00]high confidence synced line 1\n[00:15.00]high confidence synced line 2\n[00:20.00]high confidence synced line 3".to_string()),
+                    synced: Some(valid_synced_lyrics("high confidence synced line")),
                     plain: None,
                     provider: ProviderName::Lrclib,
                 }]),
@@ -2716,6 +2715,52 @@ mod tests {
 
         let reasons = rejected_reasons(&target, &providers);
         assert_eq!(reasons, vec!["bad timing audit".to_string()]);
+    }
+
+    #[test]
+    fn rejects_synced_candidates_that_audit_as_suspicious() {
+        let target = track("reject-suspicious-audit");
+        let providers: Vec<Box<dyn LyricsProvider>> = vec![
+            Box::new(FakeProvider {
+                provider: ProviderName::Megalobiz,
+                result: Ok(vec![Candidate {
+                    title: "Song".to_string(),
+                    artist: "Artist".to_string(),
+                    album: Some("Album".to_string()),
+                    duration_seconds: Some(200.0),
+                    synced: Some(
+                        "[00:10.00]first line\n[00:15.00]second line\n[00:20.00]ends too early"
+                            .to_string(),
+                    ),
+                    plain: None,
+                    provider: ProviderName::Megalobiz,
+                }]),
+            }),
+            Box::new(FakeProvider {
+                provider: ProviderName::Netease,
+                result: Ok(vec![Candidate {
+                    title: "Song".to_string(),
+                    artist: "Artist".to_string(),
+                    album: Some("Album".to_string()),
+                    duration_seconds: Some(200.0),
+                    synced: Some(format!(
+                        "[ti:Cover Me In Sunshine]\n{}",
+                        valid_synced_lyrics("line")
+                    )),
+                    plain: None,
+                    provider: ProviderName::Netease,
+                }]),
+            }),
+        ];
+
+        let reasons = rejected_reasons(&target, &providers);
+        assert_eq!(
+            reasons,
+            vec![
+                "bad timing audit".to_string(),
+                "bad timing audit".to_string()
+            ]
+        );
     }
 
     /// A provider that owns its limiter, so tests can exhaust a quota without

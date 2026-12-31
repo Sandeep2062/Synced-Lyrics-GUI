@@ -124,19 +124,15 @@ impl LyricsProvider for MegalobizProvider {
                 continue;
             };
 
-            if let Some(lrc_text) = lrc_data.lrc.filter(|t| !t.trim().is_empty()) {
+            if let Some(lrc_text) = lrc_data.lrc.as_deref().filter(|t| !t.trim().is_empty()) {
+                let (title, artist, album) =
+                    resolve_candidate_metadata(track, &item, &lrc_data, lrc_text);
                 candidates.push(Candidate {
-                    title: item
-                        .title
-                        .or(lrc_data.title)
-                        .unwrap_or_else(|| track.title.clone()),
-                    artist: item
-                        .artist
-                        .or(lrc_data.artist)
-                        .unwrap_or_else(|| track.artist.clone()),
-                    album: None,
+                    title,
+                    artist,
+                    album,
                     duration_seconds: item.duration.or(lrc_data.duration),
-                    synced: Some(lrc_text),
+                    synced: Some(lrc_text.to_string()),
                     plain: None,
                     provider: ProviderName::Megalobiz,
                 });
@@ -145,6 +141,28 @@ impl LyricsProvider for MegalobizProvider {
 
         Ok(candidates)
     }
+}
+
+fn resolve_candidate_metadata(
+    track: &Track,
+    item: &MegalobizSearchResult,
+    lrc_data: &MegalobizLrcResponse,
+    lrc_text: &str,
+) -> (String, String, Option<String>) {
+    let metadata = crate::lrc::parse_metadata(lrc_text);
+    let title = item
+        .title
+        .clone()
+        .or_else(|| lrc_data.title.clone())
+        .or(metadata.title)
+        .unwrap_or_else(|| track.title.clone());
+    let artist = item
+        .artist
+        .clone()
+        .or_else(|| lrc_data.artist.clone())
+        .or(metadata.artist)
+        .unwrap_or_else(|| track.artist.clone());
+    (title, artist, metadata.album)
 }
 
 fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<u64> {
@@ -225,5 +243,47 @@ mod tests {
             let res = serde_json::from_str::<MegalobizSearchResponse>(s);
             assert!(res.is_ok());
         }
+    }
+
+    #[test]
+    fn resolves_missing_metadata_from_lrc_tags() {
+        let track = Track {
+            audio_path: String::new(),
+            lrc_path: String::new(),
+            artist: "Cold Hart".to_string(),
+            title: "Cuts On My Hands".to_string(),
+            album: "Album".to_string(),
+            duration_seconds: Some(200.0),
+            status: crate::model::LyricsStatus::Missing,
+            mtime: None,
+            last_checked: None,
+            suspicious_reason: None,
+            lyrics_offset_ms: 0,
+            audit_approved: false,
+        };
+        let item = MegalobizSearchResult {
+            id: 1,
+            title: None,
+            artist: None,
+            duration: Some(141.0),
+            url: None,
+            lrc_url: None,
+        };
+        let lrc_data = MegalobizLrcResponse {
+            id: Some(1),
+            title: None,
+            artist: None,
+            duration: None,
+            lrc: None,
+        };
+        let (title, artist, album) = resolve_candidate_metadata(
+            &track,
+            &item,
+            &lrc_data,
+            "[ar:Pink, Willow Sage Hart]\n[ti:Cover Me In Sunshine]\n[00:01.00]line",
+        );
+        assert_eq!(title, "Cover Me In Sunshine");
+        assert_eq!(artist, "Pink, Willow Sage Hart");
+        assert_eq!(album, None);
     }
 }
